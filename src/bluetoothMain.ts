@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { app, ipcMain } from "electron";
-import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	MAC_PATTERN,
@@ -33,23 +33,56 @@ const lastLine = (text: string) => text.split("\n").map((l) => l.trim()).filter(
 
 let scan: ChildProcess | null = null;
 const rememberedFile = () => join(app.getPath("userData"), "last-bluetooth-speaker");
+const powerFile = () => join(app.getPath("userData"), "bluetooth-power");
 function remember(mac: string) { try { writeFileSync(rememberedFile(), mac, { mode: 0o600 }); } catch { /* Connection still works without persistence. */ } }
-function remembered(): string | null { try { const mac = readFileSync(rememberedFile(), "utf8").trim(); return MAC_PATTERN.test(mac) ? mac : null; } catch { return null; } }
-let reconnecting = false;
-async function reconnectSpeaker() {
-	const mac = remembered();
-	if (!mac || reconnecting || scan) return;
-	reconnecting = true;
+function saved(path: string): string { try { return readFileSync(path, "utf8").trim(); } catch { return ""; } }
+function remembered(): string | null { const mac = saved(rememberedFile()); return MAC_PATTERN.test(mac) ? mac.toUpperCase() : null; }
+function isAudio(icon: string | null, info: string): boolean {
+	return /audio|headset|headphone/i.test(icon ?? "") || /audio sink|0000110b-0000-1000-8000-00805f9b34fb/i.test(info);
+}
+let reconnecting: Promise<void> | null = null;
+let manualActions = 0;
+function reconnectSpeaker(): Promise<void> {
+	if (reconnecting || scan || manualActions) return reconnecting ?? Promise.resolve();
+	reconnecting = reconnectSpeakerNow().finally(() => { reconnecting = null; });
+	return reconnecting;
+}
+async function reconnectSpeakerNow() {
 	try {
+		if (saved(powerFile()) === "off") return;
 		const show = parseController((await ctl(["show"])).out);
-		if (!show?.powered) return;
+		if (!show || manualActions) return;
+		if (!show.powered && !(await ctl(["power", "on"])).ok) return;
+		if (manualActions || scan) return;
+		let mac = remembered();
+		if (!mac && saved(rememberedFile()) !== "disabled") {
+			const found = parseDeviceList((await ctl(["devices", "Paired"])).out).slice(0, MAX_DEVICES);
+			const audio = (await Promise.all(found.map(async device => {
+				const raw = (await ctl(["info", device.mac])).out;
+				const info = parseDeviceInfo(device.mac, device.name, raw);
+				return info.paired && info.trusted && isAudio(info.icon, raw) ? info : null;
+			}))).filter((device): device is NonNullable<typeof device> => device !== null);
+			const selected = audio.find(device => device.connected) ?? (audio.length === 1 ? audio[0] : null);
+			if (manualActions || scan || !selected) return;
+			mac = selected.mac;
+			remember(mac);
+		}
+		if (!mac || manualActions || scan) return;
 		const info = parseDeviceInfo(mac, "", (await ctl(["info", mac])).out);
-		if (info.paired && !info.connected) await ctl(["connect", mac], 20000);
-	} finally { reconnecting = false; }
+		if (!manualActions && !scan && info.paired && !info.connected && remembered() === mac) await ctl(["connect", mac], 20000);
+	} catch { /* Retry on the next interval when BlueZ or the adapter is ready. */ }
 }
 async function rememberAudio(mac: string) {
-	const info = parseDeviceInfo(mac, "", (await ctl(["info", mac])).out);
-	if (info.paired && info.connected && /audio|headset|headphone/i.test(info.icon ?? "")) remember(mac);
+	const raw = (await ctl(["info", mac])).out;
+	const info = parseDeviceInfo(mac, "", raw);
+	if (info.paired && isAudio(info.icon, raw)) { await ctl(["trust", mac]); remember(mac); }
+}
+async function stopRemembering(mac: string) {
+	const selected = remembered();
+	if (selected === mac) { remember("disabled"); return; }
+	if (selected || saved(rememberedFile()) === "disabled") return;
+	const raw = (await ctl(["info", mac])).out;
+	if (isAudio(parseDeviceInfo(mac, "", raw).icon, raw)) remember("disabled");
 }
 
 function stopScan() {
@@ -100,12 +133,12 @@ async function runAction(mac: string, action: BluetoothAction): Promise<Bluetoot
 			return r.ok ? { ok: true, message: "Connected." } : { ok: false, message: lastLine(r.out) || "Could not connect." };
 		}
 		case "disconnect": {
-			if (remembered() === mac) { try { unlinkSync(rememberedFile()); } catch { /* Already removed. */ } }
+			await stopRemembering(mac);
 			const r = await ctl(["disconnect", mac]);
 			return r.ok ? { ok: true, message: "Disconnected." } : { ok: false, message: lastLine(r.out) || "Could not disconnect." };
 		}
 		case "forget": {
-			if (remembered() === mac) { try { unlinkSync(rememberedFile()); } catch { /* Already removed. */ } }
+			await stopRemembering(mac);
 			const r = await ctl(["remove", mac]);
 			return r.ok ? { ok: true, message: "Removed." } : { ok: false, message: lastLine(r.out) || "Could not remove." };
 		}
@@ -121,13 +154,19 @@ export function registerBluetoothIpc(): void {
 		ipcMain.handle("bt:action", () => ({ ok: false, message: none.error } as BluetoothResult));
 		return;
 	}
-	const timer = setInterval(() => void reconnectSpeaker(), 30000);
-	setTimeout(() => void reconnectSpeaker(), 5000);
-	app.on("before-quit", () => clearInterval(timer));
+	const timer = setInterval(() => void reconnectSpeaker(), 10000);
+	const initial = setTimeout(() => void reconnectSpeaker(), 5000);
+	app.on("before-quit", () => { clearInterval(timer); clearTimeout(initial); });
 	ipcMain.handle("bt:state", () => readState());
 	ipcMain.handle("bt:power", async (_event, on: boolean) => {
-		if (!on) stopScan();
-		return (await ctl(["power", on ? "on" : "off"])).ok;
+		manualActions++;
+		try {
+			if (!on) stopScan();
+			if (reconnecting) await reconnecting;
+			const ok = (await ctl(["power", on ? "on" : "off"])).ok;
+			if (ok) try { writeFileSync(powerFile(), on ? "on" : "off", { mode: 0o600 }); } catch { /* Power still changed. */ }
+			return ok;
+		} finally { manualActions--; if (on) void reconnectSpeaker(); }
 	});
 	ipcMain.handle("bt:scan", async (_event, on: boolean) => {
 		if (!on) { stopScan(); return true; }
@@ -136,6 +175,10 @@ export function registerBluetoothIpc(): void {
 		startScan();
 		return true;
 	});
-	ipcMain.handle("bt:action", (_event, mac: string, action: BluetoothAction) => runAction(String(mac).toUpperCase(), action));
+	ipcMain.handle("bt:action", async (_event, mac: string, action: BluetoothAction) => {
+		manualActions++;
+		try { if (reconnecting) await reconnecting; return await runAction(String(mac).toUpperCase(), action); }
+		finally { manualActions--; }
+	});
 	app.on("before-quit", stopScan);
 }

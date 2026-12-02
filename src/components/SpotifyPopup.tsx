@@ -13,13 +13,13 @@ import WarningAmberRounded from "@mui/icons-material/WarningAmberRounded";
 import LibraryMusicRounded from "@mui/icons-material/LibraryMusicRounded";
 import FavoriteRounded from "@mui/icons-material/FavoriteRounded";
 import FavoriteBorderRounded from "@mui/icons-material/FavoriteBorderRounded";
-import { UseSpotifyReturn } from "../hooks/useSpotify";
+import { UseSpotifyReturn, SpotifyQueueItem } from "../hooks/useSpotify";
 import DriveButton from "./DriveButton";
 import SpotifyLibrary from "./SpotifyLibrary";
 import MasterVolume from "./MasterVolume";
 import { useKeyboard } from "../contexts/KeyboardContext";
 
-interface Props { spotify: UseSpotifyReturn; isDriving: boolean; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void }
+interface Props { spotify: UseSpotifyReturn; isDriving: boolean; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void; onLocal?: () => void; onDownload?: (name: string, tracks: SpotifyQueueItem[]) => Promise<void>; downloadRunning?: boolean }
 function formatTime(ms: number) {
  const seconds = Math.max(0, Math.floor(ms / 1000));
  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -27,7 +27,7 @@ function formatTime(ms: number) {
 // The same filled, rounded look as the steppers in the dock below.
 const STEP_BUTTON = { bgcolor: "surface.main", borderRadius: 3, "&:hover": { bgcolor: "surface.main" }, "& .MuiSvgIcon-root": { fontSize: 34 } } as const;
 const TRANSPORT = { minHeight: 72, minWidth: 0, borderRadius: 3, "& .MuiSvgIcon-root": { fontSize: 44 } } as const;
-export default function SpotifyPopup({ spotify, isDriving, onClose }: Props) {
+export default function SpotifyPopup({ spotify, isDriving, onClose, onLocal, onDownload, downloadRunning }: Props) {
  const [libraryOpen, setLibraryOpen] = useState(false);
  const [error, setError] = useState<string | null>(null);
  const { hideKeyboard } = useKeyboard();
@@ -39,7 +39,7 @@ export default function SpotifyPopup({ spotify, isDriving, onClose }: Props) {
  const { track } = spotify;
  const problem = error || spotify.error;
  return <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, minHeight: 0 }}>
-  {libraryOpen ? <Box sx={{ height: "min(42vh, 650px)", minHeight: 240 }}><SpotifyLibrary spotify={spotify} isDriving={isDriving} onBack={() => { hideKeyboard(); setLibraryOpen(false); }} /></Box> : <>
+  {libraryOpen ? <Box sx={{ height: "min(42vh, 650px)", minHeight: 240 }}><SpotifyLibrary spotify={spotify} onDownload={onDownload} downloadRunning={downloadRunning} isDriving={isDriving} onBack={() => { hideKeyboard(); setLibraryOpen(false); }} /></Box> : <>
    {/* Header: artwork, what is playing, the library, and the way out, all on one row. */}
    <Box sx={{ display: "flex", gap: 2, alignItems: "center", minWidth: 0 }}>
     <Box sx={{ width: 80, height: 80, borderRadius: 2, bgcolor: "action.hover", flexShrink: 0, overflow: "hidden", display: "grid", placeItems: "center" }}>
@@ -51,6 +51,7 @@ export default function SpotifyPopup({ spotify, isDriving, onClose }: Props) {
     </Box>
     {spotify.isConnected && track && spotify.trackLiked !== null && <DriveButton color={spotify.trackLiked ? "primary" : "inherit"} aria-label={spotify.trackLiked ? "Remove from Liked Songs" : "Add to Liked Songs"} aria-pressed={spotify.trackLiked} onClick={() => void run(spotify.toggleLikeCurrent)} sx={{ ...STEP_BUTTON, flexShrink: 0, minHeight: 72, minWidth: 72 }}>{spotify.trackLiked ? <FavoriteRounded /> : <FavoriteBorderRounded />}</DriveButton>}
     {spotify.isConnected && <DriveButton aria-label="Browse library" onClick={() => setLibraryOpen(true)} startIcon={<LibraryMusicRounded />} sx={{ ...STEP_BUTTON, flexShrink: 0, minHeight: 72, px: 2, fontSize: 22, fontWeight: 700 }}>Library</DriveButton>}
+    {onLocal && <DriveButton onClick={onLocal}>Offline music</DriveButton>}
     {onClose && <DriveButton color="inherit" aria-label="Close music player" onClick={onClose} sx={{ ...STEP_BUTTON, flexShrink: 0, minHeight: 72, minWidth: 72 }}><KeyboardArrowDownRounded /></DriveButton>}
    </Box>
    {/* Problems are a quiet line under the header, with a way to fix them when parked. */}

@@ -60,3 +60,17 @@ import { ipcRenderer } from "electron";
 		return () => ipcRenderer.removeListener("phone:message", handler);
 	},
 };
+// Offline files are selected explicitly; the audio itself stays on disk.
+(window as any).electronLocalMusic = {
+ files: () => ipcRenderer.invoke("local-music:files"),
+ playlist: () => ipcRenderer.invoke("local-music:playlist"),
+ read: (path: string) => ipcRenderer.invoke("local-music:read", path),
+};
+(window as any).electronMusicDownload = {
+ start: (name: string, tracks: unknown[]) => ipcRenderer.invoke("music-download:start", name, tracks),
+ status: () => ipcRenderer.invoke("music-download:status"),
+ ack: (id: string) => ipcRenderer.invoke("music-download:ack", id),
+ dismiss: (id: string) => ipcRenderer.invoke("music-download:dismiss", id),
+ cancel: () => ipcRenderer.invoke("music-download:cancel"),
+ remove: (id: string) => ipcRenderer.invoke("music-download:delete", id),
+};

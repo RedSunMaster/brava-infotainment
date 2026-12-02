@@ -5,6 +5,7 @@
   `sudo apt install fonts-noto-color-emoji` (Debian/Ubuntu) or `sudo dnf install google-noto-emoji-color-fonts` (Fedora),
   then restart the app.
 - **Spotify player.** See `SPOTIFY_PLAYER.md`.
+- **Bluetooth speakers.** Brava reconnects the last speaker connected through its Bluetooth settings and retries while it is unavailable. On an existing setup with no saved choice, it can select an already connected trusted speaker or the only paired trusted speaker. If several are paired, connect the one you want in Settings > Bluetooth once. Disconnecting it in Brava disables automatic reconnection until it is connected again; switching Bluetooth off in Brava keeps it off across restarts. BlueZ and a working PipeWire/PulseAudio setup are still required.
 
 ## Globe clouds
 

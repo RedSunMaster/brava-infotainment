@@ -1,0 +1,22 @@
+# Offline music
+
+Open Media > Offline music. While parked, import audio files or an M3U/M3U8 playlist. Playlist entries can be absolute paths or paths relative to the playlist file; online URLs are ignored. Importing saves references to the original files, so keep the files in place and available on the car computer. Removing a playlist does not delete its audio files.
+
+Select a playlist to play it, add tracks to the queue, or remove queued tracks. Shuffle randomizes the upcoming queue. Offline playback does not require Spotify or an internet connection. Switching back to Spotify pauses offline playback; starting local playback attempts to pause an active Spotify player (which may be unreachable while offline).
+
+MP3, M4A, AAC, WAV, OGG and FLAC files are accepted; playback depends on the codecs in the installed Electron build. Track names come from filenames. Missing or unreadable files report an error. M3U files with paths from another computer may need their paths adjusted before importing.
+
+## Spotify playlist downloads
+
+Brava uses the separate CSVMusic headless downloader. Install Python 3.10 or newer, Git, FFmpeg and Deno, then create a virtual environment and install the tested CSVMusic version:
+
+```sh
+python3 -m venv brava-csvmusic
+brava-csvmusic/bin/python -m pip install 'git+https://github.com/angall1/CSVMusic.git@877603adfd51a3972f4ffd0ace6ae3703126f3b9'
+```
+
+On Windows, use `python -m venv brava-csvmusic` and `brava-csvmusic\Scripts\python.exe -m pip install` with the same Git URL. Start Brava with `CSVMUSIC_PYTHON` set to the absolute path of that virtual environment's Python executable. FFmpeg and Deno must be on the app's PATH; Brava adds the Python executable's directory to PATH for yt-dlp.
+
+While connected to Spotify and parked, open a Spotify playlist in the library and select Download. Brava retrieves its available track pages and sends titles, artists and durations to CSVMusic. When the download completes, the resulting playlist appears in Offline music; progress and partial failures are shown there. Files are stored in the app-data directory under `offline-music`. CSVMusic searches YouTube Music, so matches may be incorrect or missing. Restarting Brava during a download may interrupt it; imported playlists remain in the library.
+
+A running download can be cancelled from Offline music, and stops by itself if CSVMusic produces no output for 10 minutes. Finished downloads that were not yet saved to the library are recovered on the next start. Removing a downloaded playlist also deletes its audio files; playlists you imported yourself are never deleted from disk.
