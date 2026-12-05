@@ -31,7 +31,7 @@ const EVENT_TEXT: Record<DriveEvent, string> = { brake: "Hard braking", accel: "
 export const flashText = (flash: DriveFlash) => EVENT_TEXT[flash.kind];
 
 /**
- * Records every drive as trips (real GPS fixes and simulated drives), keeps them in a file per profile, scores how smoothly each
+ * Records every real drive as trips (from GPS fixes, never simulated ones), keeps them in a file per profile, scores how smoothly each
  * was driven, finds the earlier run of the same route to race as a ghost, and announces trip results, finished challenges and streaks.
  */
 export function useDrives(
@@ -114,7 +114,7 @@ export function useDrives(
 		publish();
 	}, [notify, publish, save]);
 
-	/** Every real or simulated fix. */
+	/** Every real fix. */
 	const recordFix = useCallback((pos: LngLat, speed: number, bearing: number | null) => {
 		const now = Date.now();
 		const limit = limitSource.current?.() ?? null;

@@ -1,7 +1,7 @@
 import { distanceM, type LngLat } from "./exploration";
 
 /**
- * Trip recording. Every drive, real or simulated, is cut into trips from the stream of position fixes: a trip starts when the
+ * Trip recording. A drive is cut into trips from the stream of position fixes: a trip starts when the
  * car moves, ends after a few minutes standing still (or when the fixes stop), and keeps its distance, time, a thinned track
  * and how smoothly it was driven (hard braking, hard acceleration, hard cornering, and time over the posted limit).
  */
@@ -120,7 +120,7 @@ interface Current {
 
 /**
  * Cuts a stream of fixes into trips. Feed it every fix with `fix()`; a finished trip comes back from the call that ends it
- * (or from `finish()` when the app is closing). The clock is the fix's own time, so it is the same for real and simulated drives.
+ * (or from `finish()` when the app is closing). The clock is the fix's own time.
  */
 export class TripRecorder {
 	private current: Current | null = null;

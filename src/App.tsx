@@ -566,7 +566,7 @@ export default function App() {
 			(pos: [number, number], bearing: number, speed: number) => {
 				lastFixRef.current = { pos, time: Date.now(), speed };
 				lastPosRef.current = pos;
-				// Real fixes explore (so do simulated drives, recorded where the simulation reports; never dead reckoning).
+				// Real fixes explore and are recorded as trips; dead reckoning is neither.
 				recordExploreFix(pos, speed, bearing);
 				updatePosition(pos);
 				lastBearingRef.current = bearing;
@@ -718,13 +718,14 @@ export default function App() {
 		if (fasterOffer) dismissedFaster.current.add(fasterOffer.key);
 		setFasterOffer(null);
 	}
-	// Simulated drives explore too (the dead-reckoning guesses during GPS gaps do not: they go straight to trackedPositionUpdate).
+	// Simulated drives explore and play too, but are never filed as trips: they would fill the history, scores and streaks with
+	// drives nobody made. (The dead-reckoning guesses during GPS gaps do not: they go straight to trackedPositionUpdate.)
 	const simulatedPositionUpdate = useCallback(
 		(pos: [number, number], bearing: number, speed: number, prov: RoutingProvider, trusted?: boolean) => {
-			recordExploreFix(pos, speed, bearing);
+			exploreFix(pos); pacmanFix(pos);
 			return trackedPositionUpdate(pos, bearing, speed, prov, trusted);
 		},
-		[recordExploreFix, trackedPositionUpdate],
+		[exploreFix, pacmanFix, trackedPositionUpdate],
 	);
 	const { startSimulation, stopSimulation } = useSimulation(
 		coordsRef,
