@@ -1,0 +1,13 @@
+name = "brava-relay"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "brava.mcnut.net", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "brava-relay"
+database_id = "ff298889-a5ac-482c-a9fe-9ffc22d9dabe"
+
+[assets]
+directory = "./public"

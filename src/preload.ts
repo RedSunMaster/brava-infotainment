@@ -45,6 +45,18 @@ import { ipcRenderer } from "electron";
 	setMuted: (muted: boolean) => ipcRenderer.invoke("audio:set-muted", muted),
 };
 
+// ── Destinations sent from the phone (see remoteDestinationMain.ts) ──────────
+(window as any).electronRemote = {
+	getState: () => ipcRenderer.invoke("remote:state"),
+	pair: () => ipcRenderer.invoke("remote:pair"),
+	unpair: () => ipcRenderer.invoke("remote:unpair"),
+	fetch: () => ipcRenderer.invoke("remote:fetch"),
+	done: (id: string) => ipcRenderer.invoke("remote:done", id),
+	sendStats: (body: string) => ipcRenderer.invoke("remote:send-stats", body),
+	sendLocation: (body: string) => ipcRenderer.invoke("remote:send-location", body),
+	sendFog: (body: string) => ipcRenderer.invoke("remote:send-fog", body),
+};
+
 // ── Phone link: notifications from the phone (see phoneLinkMain.ts) ──────────
 (window as any).electronPhone = {
 	getState: () => ipcRenderer.invoke("phone:state"),

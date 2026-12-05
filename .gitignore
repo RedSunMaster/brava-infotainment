@@ -91,3 +91,6 @@ typings/
 
 # Electron-Forge
 out/
+
+# Built phone web app
+relay/public/

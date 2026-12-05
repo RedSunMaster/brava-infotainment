@@ -1,0 +1,44 @@
+/** Runs the relay on this computer for testing, with the database in memory: node relay/local.mjs */
+import { createServer } from "node:http";
+import { existsSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { handle } from "./worker.mjs";
+
+const TYPES = { html: "text/html", js: "text/javascript", svg: "image/svg+xml", webmanifest: "application/manifest+json", glb: "model/gltf-binary", jpg: "image/jpeg" };
+
+/** The part of Cloudflare's D1 interface the worker uses. */
+export function memoryDb() {
+	const db = new DatabaseSync(":memory:");
+	db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+	return {
+		prepare: (sql) => ({
+			bind: (...values) => ({
+				run: async () => db.prepare(sql).run(...values),
+				first: async () => db.prepare(sql).get(...values) ?? null,
+			}),
+		}),
+	};
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+	const env = { DB: memoryDb(), MAPBOX_WEB_TOKEN: process.env.MAPBOX_WEB_TOKEN };
+	const port = Number(process.env.PORT) || 8787;
+	createServer(async (req, res) => {
+		// The phone web app, if it has been built (Cloudflare serves these itself when deployed).
+		const name = new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
+		const file = new URL(`./public/${name}`, import.meta.url);
+		if (req.method === "GET" && /^[\w.-]+$/.test(name) && existsSync(file)) {
+			res.writeHead(200, { "content-type": TYPES[name.split(".").pop()] ?? "application/octet-stream" });
+			res.end(readFileSync(file));
+			return;
+		}
+		const chunks = [];
+		let size = 0;
+		for await (const chunk of req) { size += chunk.length; if (size <= 2000000) chunks.push(chunk); }
+		const body = ["GET", "HEAD", "DELETE"].includes(req.method) ? undefined : Buffer.concat(chunks);
+		const response = await handle(new Request(`http://localhost${req.url}`, { method: req.method, headers: req.headers, body }), env);
+		res.writeHead(response.status, Object.fromEntries(response.headers));
+		res.end(await response.text());
+	}).listen(port, "127.0.0.1", () => console.log(`Brava relay on http://127.0.0.1:${port}`));
+}

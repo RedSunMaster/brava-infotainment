@@ -3,6 +3,7 @@ import { Box, Typography } from "@mui/material";
 import DriveButton from "./DriveButton";
 import { usePhoneLink } from "../hooks/usePhoneLink";
 import VoiceVolumes from "./VoiceVolumes";
+import RemotePairing from "./RemotePairing";
 import { timeAgo } from "../lib/phoneLink";
 
 function Section({ title, hint, children }: { title: string; hint?: string; children?: React.ReactNode }) {
@@ -27,6 +28,7 @@ export default function PhoneSettings() {
 	// Every app seen so far, plus any switched off that were not seen this time.
 	const apps = Object.entries({ ...Object.fromEntries(settings.blocked.map((app) => [app, app])), ...settings.apps }).sort(([, a], [, b]) => a.localeCompare(b));
 	return <>
+		<RemotePairing />
 		<Section title="Phone" hint={connection.connected
 			? `Connected${connection.device ? ` to ${connection.device}` : ""}.`
 			: connection.lastSeen ? `Not connected. Last heard ${timeAgo(connection.lastSeen)} ago.` : "Not connected. Pair the phone in Settings > Bluetooth on this computer, then pick it in the Brava Phone Link app."} />

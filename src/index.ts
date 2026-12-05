@@ -19,6 +19,7 @@ import { registerPacmanIpc } from "./pacmanMain";
 import { registerDrivesIpc } from "./drivesMain";
 import { registerLocalMusicIpc } from "./localMusicMain";
 import { registerMusicDownloadIpc } from "./musicDownloadMain";
+import { registerRemoteDestinationIpc } from "./remoteDestinationMain";
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
@@ -158,6 +159,7 @@ registerPacmanIpc();
 registerDrivesIpc();
 registerLocalMusicIpc();
 registerMusicDownloadIpc();
+registerRemoteDestinationIpc();
 
 // ── App lifecycle (quit via renderer) ────────────────────────────────────────
 ipcMain.on("app-quit", () => app.quit());

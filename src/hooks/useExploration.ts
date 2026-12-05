@@ -452,5 +452,9 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const shareAround = useCallback((center: LngLat, radiusM: number) => explorerRef.current?.shareAround(center, radiusM) ?? 0, []);
 	const dismissNotice = useCallback((key: string) => setNotices(list => list.filter(item => item.key !== key)), []);
 
-	return { recordFix, stats, notices, dismissNotice, reset, shareAround };
+	// For the phone (see useFogSync). Nothing while the saved map is unread.
+	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}` : null; }, [profileId]);
+	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells } = explorer.toJSON(); return { v, cells }; }, []);
+
+	return { recordFix, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
 }

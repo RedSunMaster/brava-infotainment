@@ -33,6 +33,11 @@ import { usePositionPuck } from "./hooks/usePuckPosition";
 import CarControls from "./components/CarControls";
 import { useMapStyle } from "./hooks/useMapStyle";
 import { useGps } from "./hooks/useGps";
+import { useRemoteDestination } from "./hooks/useRemoteDestination";
+import { useStatsSync } from "./hooks/useStatsSync";
+import { useLocationSync } from "./hooks/useLocationSync";
+import { useFogSync } from "./hooks/useFogSync";
+import { carStats } from "./lib/carStats";
 import { isUsableMapPoint } from "./lib/mapTapZone";
 import { useKeyboard } from "./contexts/KeyboardContext";
 import { locateOnRoute, routeCache } from "./lib/routeLocate";
@@ -311,6 +316,8 @@ export default function App() {
 		route: NormalizedRoute;
 		routes: NormalizedRoute[];
 		stops: [number, number][];
+		/** Sent from the phone: starts by itself unless cancelled. */
+		autoStart?: boolean;
 	} | null>(null);
 
 	const { mapRef, mapLoaded } = useMapbox(mapContainer);
@@ -730,7 +737,7 @@ export default function App() {
 	}
 
 	const handleSearchSelect = useCallback(
-		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails) => {
+		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false) => {
 			// A passenger can search and choose a destination while the car is moving.
 			const request = ++routeRequest.current;
 			setSelectingBuilding(buildingCoords);
@@ -749,7 +756,7 @@ export default function App() {
 					{ avoid: routePreferences },
 				);
 				const route = routes[0];
-				if (request !== routeRequest.current) return;
+				if (request !== routeRequest.current) return false;
 				if (!route.maneuvers.length)
 					throw new Error("No drivable route was found.");
 				drawRoute(route.coords, route.congestion);
@@ -764,7 +771,9 @@ export default function App() {
 					route,
 					routes,
 					stops,
+					autoStart,
 				});
+				return true;
 			} finally {
 				if (request === routeRequest.current) { setRouteBusy(false); setSelectingBuilding(null); }
 			}
@@ -892,6 +901,18 @@ export default function App() {
 			),
 		);
 	}
+	useStatsSync(drives.loaded, () => carStats(activeProfile.name, drives.trips, explore.stats, pacman.stats, Date.now()));
+	// Only a real position (or the preview's), never a guess.
+	useLocationSync(() => gpsStatus === "fix" || previewMode ? { lng: lastPosRef.current[0], lat: lastPosRef.current[1], heading: lastBearingRef.current } : null);
+	useFogSync(explore.fogVersion, explore.fogMap);
+	// A destination sent from the phone is offered once the car knows where it is and nothing else is going on.
+	useRemoteDestination(
+		mapLoaded && (gpsStatus === "fix" || previewMode) && !navActive && !pendingDest && !routeBusy && !selectingBuilding && openPanel === null,
+		async ({ coords, name }) => {
+			setArrivedAt(null);
+			return handleSearchSelect(coords, name, coords, undefined, true);
+		},
+	);
 	function handleSetPlace(slot: PlaceTarget) {
 		setPlaceSlot(slot);
 		setOpenPanel("search");
@@ -1146,7 +1167,7 @@ export default function App() {
 									else setSavedPlaces(savePlace(placeSlot, placeName, coords, buildingCoords));
 									setOpenPanel("settings");
 								}
-							: handleSearchSelect
+							: async (...args: Parameters<typeof handleSearchSelect>) => { await handleSearchSelect(...args); }
 					}
 					searchTitle={placeSlot ? (placeSlot === "home" ? "Set Home address" : placeSlot === "work" ? "Set Work address" : "Add a favourite") : undefined}
 					onSetPlace={navActive ? undefined : handleSetPlace}
@@ -1240,6 +1261,7 @@ export default function App() {
 							onConfirm={handleConfirmNav}
 							onCancel={handleCancelSearch}
 							disabled={false}
+							autoConfirmSeconds={pendingDest.autoStart ? 10 : undefined}
 						/>
 					) : navActive ? (
 						<Box sx={{ display: "grid", gap: 1 }}>
