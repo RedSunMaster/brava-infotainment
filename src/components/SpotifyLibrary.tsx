@@ -26,6 +26,7 @@ import {
 import { describeProgress } from "../lib/spotifyShows";
 import QuietNotice from "./QuietNotice";
 import DriveButton from "./DriveButton";
+import { fetchAllTracks, type DownloadSource } from "../lib/offlineLibrary";
 import { useKeyboard } from "../contexts/KeyboardContext";
 
 const SPOTIFY_GREEN = "#1DB954";
@@ -245,7 +246,7 @@ interface SpotifyLibraryProps {
 	spotify: UseSpotifyReturn;
 	onBack: () => void;
 	isDriving: boolean;
- onDownload?: (name: string, tracks: SpotifyQueueItem[]) => Promise<void>;
+ onDownload?: (name: string, tracks: SpotifyQueueItem[], source: DownloadSource) => Promise<void>;
  downloadRunning?: boolean;
 }
 
@@ -332,13 +333,11 @@ const SpotifyLibrary = ({
 	const [startingPlayback, setStartingPlayback] = useState(false);
  const [preparingDownload, setPreparingDownload] = useState(false);
  async function downloadCollection() {
-  if (!collection || collection.kind !== "playlist" || !onDownload || preparingDownload) return;
+  if (!collection || !onDownload || preparingDownload) return;
   setPreparingDownload(true); setActionError(null);
   try {
-   const all: SpotifyQueueItem[] = []; let offset: number | null = 0;
-   do { const page = await fetchCollectionTracks("playlist", collection.id, collection.imageUrl, offset); all.push(...page.items.filter(item => item.uri.startsWith("spotify:track:"))); offset = page.nextOffset; } while (offset !== null);
-   if (!all.length) throw new Error("No downloadable songs were found in this playlist.");
-   await onDownload(collection.name, all);
+   const source: DownloadSource = collection.kind === "liked" ? { kind: "liked", id: "liked", name: "Liked Songs" } : { kind: collection.kind, id: collection.id, name: collection.name };
+   await onDownload(source.name, await fetchAllTracks(fetchCollectionTracks, source, collection.kind === "liked" ? "" : collection.imageUrl), source);
    setActionError("Download started. Open Offline music to see its progress.");
   } catch (error) { setActionError(error instanceof Error ? error.message : "Could not start the download."); }
   finally { setPreparingDownload(false); }
@@ -521,7 +520,7 @@ const SpotifyLibrary = ({
 								<Typography noWrap sx={{ fontSize: 26, fontWeight: 800 }}>{collection.kind === "liked" ? "Liked Songs" : collection.name}</Typography>
 								<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{collection.kind === "liked" ? `${songs.length}${nextOffset !== null ? "+" : ""} songs loaded` : collection.subtitle}</Typography>
 							</Box>
-							{collection.kind === "playlist" && onDownload && <DriveButton disabled={isDriving || preparingDownload || downloadRunning} onClick={() => void downloadCollection()}>{preparingDownload ? "Preparing…" : downloadRunning ? "Downloading…" : "Download"}</DriveButton>}
+							{onDownload && <DriveButton disabled={isDriving || preparingDownload || downloadRunning} onClick={() => void downloadCollection()}>{preparingDownload ? "Preparing…" : downloadRunning ? "Downloading…" : "Download"}</DriveButton>}
 							<DriveButton variant="contained" disabled={songs.length === 0} onClick={() => void playItem(() => (collection.kind === "liked" ? playLiked(songs, 0) : playContext(collection.uri)), true)} startIcon={<PlayArrowRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 3, fontSize: 24, fontWeight: 700 }}>Play</DriveButton>
 						</Box>
 						{loading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /></Box>

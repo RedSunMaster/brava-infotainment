@@ -51,10 +51,14 @@ loaded.exports.registerMusicDownloadIpc();
  assert.equal(second.state, "failed");
  assert.equal(second.message, "Download cancelled.");
  assert.equal(second.playlist, undefined);
+ // Storage is reported per download, and clearing removes every finished one.
+ assert.ok((await handlers["music-download:storage"]())[job.id] > 0);
  // Removing a playlist deletes its files.
  assert.equal(await handlers["music-download:delete"]({}, "../x"), false);
  assert.equal(await handlers["music-download:delete"]({}, job.id), true);
  assert.ok(!fs.existsSync(dir));
+ await handlers["music-download:clear"]();
+ assert.deepEqual(await handlers["music-download:storage"](), {});
  console.log("CSVMusic handoff and partial import passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
  if (!path.resolve(testDir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error("Unexpected test directory");

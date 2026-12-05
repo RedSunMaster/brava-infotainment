@@ -153,6 +153,7 @@ export interface SpotifyTrack {
 	isPlaying: boolean;
 	shuffle: boolean;
 	repeat: "off" | "track" | "context";
+	contextUri?: string | null;
 }
 export interface SpotifyQueueItem {
 	id: string;
@@ -274,6 +275,7 @@ function trackFromSdkState(state: any): SpotifyTrack | null {
 		progressMs: state.position ?? 0,
 		isPlaying: !state.paused,
 		shuffle: !!state.shuffle,
+		contextUri: state.context?.uri ?? null,
 		repeat: state.repeat_mode === 2 ? "track" : state.repeat_mode === 1 ? "context" : "off",
 	};
 }
@@ -634,6 +636,7 @@ export function useSpotify(): UseSpotifyReturn {
 			isPlaying: data.is_playing,
 			shuffle: data.shuffle_state,
 			repeat: data.repeat_state as SpotifyTrack["repeat"],
+			contextUri: data.context?.uri ?? null,
 		});
 		if (!volumeSettleRef.current) {
 			setVolumeState(data.device?.volume_percent ?? 50);

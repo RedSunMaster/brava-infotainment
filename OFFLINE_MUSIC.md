@@ -20,3 +20,11 @@ On Windows, use `python -m venv brava-csvmusic` and `brava-csvmusic\Scripts\pyth
 While connected to Spotify and parked, open a Spotify playlist in the library and select Download. Brava retrieves its available track pages and sends titles, artists and durations to CSVMusic. When the download completes, the resulting playlist appears in Offline music; progress and partial failures are shown there. Files are stored in the app-data directory under `offline-music`. CSVMusic searches YouTube Music, so matches may be incorrect or missing. Restarting Brava during a download may interrupt it; imported playlists remain in the library.
 
 A running download can be cancelled from Offline music, and stops by itself if CSVMusic produces no output for 10 minutes. Finished downloads that were not yet saved to the library are recovered on the next start. Removing a downloaded playlist also deletes its audio files; playlists you imported yourself are never deleted from disk.
+
+## Playing and managing offline music
+
+Previous restarts the current song after three seconds, otherwise goes back one. The seek bar and Repeat (off, all, one) are in Offline music. Title, artist, album and cover art are read from MP3 (ID3v2.3/2.4), M4A and FLAC tags; other files show their filename.
+
+Playlists, albums and Liked Songs can be downloaded. Re-sync downloads the whole collection again and replaces the old copy when it finishes; a partial result with fewer songs is kept alongside instead. Downloads made before this feature have no Spotify link, so download them again to enable Re-sync. The library shows the space downloads use, and Clear downloads deletes them all.
+
+If the car loses its network connection while Spotify was playing a downloaded collection, Brava offers to play the offline copy. It never switches by itself. A Wi-Fi network with no internet access is not detected.

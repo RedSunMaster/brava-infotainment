@@ -6,7 +6,8 @@ import { randomUUID } from "crypto";
 import { parsePlaylist, type LocalPlaylist } from "./localMusicMain";
 
 interface DownloadTrack { name: string; artists: string; durationMs: number; uri: string }
-interface Job { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist }
+interface Source { kind: "playlist" | "album" | "liked"; id: string; name: string }
+interface Job { source?: Source; id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist }
 let job: Job | null = null;
 let activeChild: { kill: () => unknown } | null = null;
 const IDLE_LIMIT_MS = 10 * 60 * 1000;
@@ -25,6 +26,19 @@ async function findUnimported(): Promise<Job | null> {
  return null;
 }
 const csvValue = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+function parseSource(value: unknown): Source | undefined {
+ const s = value as Source | undefined;
+ return s && ["playlist", "album", "liked"].includes(s.kind) && typeof s.id === "string" && typeof s.name === "string" ? { kind: s.kind, id: s.id, name: s.name } : undefined;
+}
+async function folderSize(dir: string): Promise<number> {
+ let total = 0;
+ for (const entry of await readdir(dir, { withFileTypes: true })) {
+  const path = join(dir, entry.name);
+  total += entry.isDirectory() ? await folderSize(path) : (await stat(path)).size;
+ }
+ return total;
+}
+const downloadIds = async () => (await readdir(root()).catch((): string[] => [])).filter(id => ID_PATTERN.test(id));
 export function playlistCsv(tracks: DownloadTrack[]): string {
  return ["Track name,Artist name,Playlist name,Duration (ms),Track uri", ...tracks.map(t => [t.name, t.artists, "Playlist", t.durationMs, t.uri].map(csvValue).join(","))].join("\r\n") + "\r\n";
 }
@@ -41,16 +55,25 @@ export function registerMusicDownloadIpc() {
   job.state = "failed"; job.message = "Download cancelled.";
   activeChild?.kill();
  });
+ ipcMain.handle("music-download:storage", async () => {
+  const sizes: Record<string, number> = {};
+  for (const id of await downloadIds()) sizes[id] = await folderSize(join(root(), id)).catch(() => 0);
+  return sizes;
+ });
+ ipcMain.handle("music-download:clear", async () => {
+  if (job?.state !== "running") job = null;
+  for (const id of await downloadIds()) if (job?.id !== id) await rm(join(root(), id), { recursive: true, force: true });
+ });
  ipcMain.handle("music-download:delete", async (_event, id: unknown) => {
   if (typeof id !== "string" || !ID_PATTERN.test(id) || (job?.id === id && job.state === "running")) return false;
   if (job?.id === id) job = null;
   try { await rm(join(root(), id), { recursive: true, force: true }); return true; } catch { return false; }
  });
- ipcMain.handle("music-download:start", async (_event, name: unknown, tracks: unknown) => {
+ ipcMain.handle("music-download:start", async (_event, name: unknown, tracks: unknown, source: unknown) => {
   if (job?.state === "running") throw new Error("A playlist is already downloading.");
   if (typeof name !== "string" || !name.trim() || !Array.isArray(tracks) || !tracks.length || tracks.length > 10000 || !tracks.every(t => t && typeof t.name === "string" && typeof t.artists === "string" && typeof t.uri === "string" && Number.isFinite(t.durationMs))) throw new Error("Invalid playlist.");
   const id = randomUUID();
-  const active: Job = { id, name: name.trim(), state: "running", message: "Starting CSVMusic…" };
+  const active: Job = { source: parseSource(source), id, name: name.trim(), state: "running", message: "Starting CSVMusic…" };
   job = active;
   const dir = join(root(), id);
   const csv = join(dir, "playlist.csv");
@@ -75,7 +98,7 @@ export function registerMusicDownloadIpc() {
     if (!file) throw new Error("No downloaded playlist was produced.");
     const playlist = parsePlaylist(await readFile(join(folder, file), "utf8"), join(folder, file));
     if (!playlist.tracks.length) throw new Error("No songs were downloaded.");
-    active.playlist = { ...playlist, name: active.name };
+    active.playlist = { ...playlist, name: active.name, ...(active.source ? { source: active.source } : {}) };
     active.state = code === 0 ? "complete" : "partial";
     active.message = code === 0 ? `${playlist.tracks.length} songs downloaded.` : `${playlist.tracks.length} songs downloaded; some were skipped or failed. Details: ${folder}`;
     await writeFile(join(dir, "result.json"), JSON.stringify(active), "utf8").catch((): void => {});

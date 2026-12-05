@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpotifyQueueItem } from "./useSpotify";
+import { advance, nextRepeat, shuffled, upcoming, type RepeatMode } from "../lib/localQueue";
+import { sameSource, type DownloadSource } from "../lib/offlineLibrary";
 
 export interface LocalTrack { path: string; name: string }
-export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string }
+export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string; source?: DownloadSource }
+export interface TrackTags { title?: string; artist?: string; album?: string }
 export interface DownloadJob { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist }
-interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[]): Promise<DownloadJob>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
+interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
 const downloads = () => (window as unknown as { electronMusicDownload?: DownloadBridge }).electronMusicDownload;
-interface Bridge { files(): Promise<LocalTrack[]>; playlist(): Promise<LocalPlaylist | null>; read(path: string): Promise<Uint8Array> }
+interface Bridge { files(): Promise<LocalTrack[]>; playlist(): Promise<LocalPlaylist | null>; read(path: string): Promise<Uint8Array>; tags(paths: string[]): Promise<TrackTags[]>; art(path: string): Promise<{ mime: string; data: Uint8Array } | null> }
 const bridge = () => (window as unknown as { electronLocalMusic?: Bridge }).electronLocalMusic;
 const KEY = "brava-local-music-v1";
 function load(): LocalPlaylist[] {
@@ -24,20 +27,51 @@ export function useLocalMusic(volume: number) {
  const [error, setError] = useState<string | null>(null);
  const [progress, setProgress] = useState(0);
  const audio = useRef<HTMLAudioElement | null>(null);
+ const [repeat, setRepeat] = useState<RepeatMode>("off");
+ const [duration, setDuration] = useState(0);
+ const [tags, setTags] = useState<Record<string, TrackTags>>({});
+ const [artUrl, setArtUrl] = useState<string | null>(null);
+ const [storage, setStorage] = useState<Record<string, number>>({});
  const queueRef = useRef<LocalTrack[]>([]);
+ const listRef = useRef<LocalTrack[]>([]);
+ const history = useRef<LocalTrack[]>([]);
+ const currentRef = useRef<LocalTrack | null>(null);
+ const repeatRef = useRef(repeat); repeatRef.current = repeat;
+ const shuffleRef = useRef(shuffle); shuffleRef.current = shuffle;
+ const playlistsRef = useRef(playlists); playlistsRef.current = playlists;
+ const requestedTags = useRef(new Set<string>());
  const url = useRef<string | null>(null);
  const request = useRef(0);
  const updateQueue = (next: LocalTrack[]) => { queueRef.current = next; setQueue(next); };
  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(playlists)); } catch { setError("Could not save the library. Check storage space."); } }, [playlists]);
  useEffect(() => { const player = new Audio(); audio.current = player; return () => { request.current++; player.pause(); if (url.current) URL.revokeObjectURL(url.current); audio.current = null; }; }, []);
  useEffect(() => { if (audio.current) audio.current.volume = Math.max(0, Math.min(1, volume / 100)); }, [volume]);
- useEffect(() => { let live = true; const refresh = async () => { try { const result = await downloads()?.status(); if (!live || !result) return; if (result.id !== dismissedJob.current) setDownload(result); if (result.playlist && importedJob.current !== result.id) { importedJob.current = result.id; setPlaylists(p => p.some(item => item.downloadId === result.id) ? p : [...p, { ...result.playlist!, downloadId: result.id }]); void downloads()?.ack(result.id).catch((): void => {}); } } catch { /* Retry when the next status check runs. */ } }; void refresh(); const timer = window.setInterval((): void => { void refresh(); }, 2000); return () => { live = false; window.clearInterval(timer); }; }, []);
+ const importDownload = (id: string, state: DownloadJob["state"], incoming: LocalPlaylist) => {
+  const existing = playlistsRef.current;
+  if (existing.some(item => item.downloadId === id)) return;
+  const old = existing.find(item => item.downloadId && sameSource(item.source, incoming.source));
+  const added = { ...incoming, downloadId: id };
+  // A partial re-sync never replaces a fuller copy.
+  if (old?.downloadId && (state === "complete" || incoming.tracks.length >= old.tracks.length)) {
+   forget(new Set(old.tracks.map(t => t.path)));
+   setPlaylists(p => p.map(item => item.downloadId === old.downloadId ? added : item));
+   void downloads()?.remove(old.downloadId).catch((): void => {});
+  } else setPlaylists(p => [...p, added]);
+ };
+ // Drops deleted files from playback; stops if one of them is playing.
+ const forget = (stale: Set<string>) => {
+  if (currentRef.current && stale.has(currentRef.current.path)) { request.current++; audio.current?.pause(); audio.current?.removeAttribute("src"); currentRef.current = null; setCurrent(null); setPlaying(false); }
+  updateQueue(queueRef.current.filter(t => !stale.has(t.path)));
+  listRef.current = listRef.current.filter(t => !stale.has(t.path));
+  history.current = history.current.filter(t => !stale.has(t.path));
+ };
+ useEffect(() => { let live = true; const refresh = async () => { try { const result = await downloads()?.status(); if (!live || !result) return; if (result.id !== dismissedJob.current) setDownload(result); if (result.playlist && importedJob.current !== result.id) { importedJob.current = result.id; importDownload(result.id, result.state, result.playlist); void downloads()?.ack(result.id).catch((): void => {}); } } catch { /* Retry when the next status check runs. */ } }; void refresh(); const timer = window.setInterval((): void => { void refresh(); }, 2000); return () => { live = false; window.clearInterval(timer); }; }, []);
  const cancelDownload = async () => { try { await downloads()?.cancel(); } catch { setError("Could not cancel the download."); } };
  const dismissDownload = async () => { const job = download; if (!job) return; dismissedJob.current = job.id; setDownload(null); try { await downloads()?.dismiss(job.id); } catch { /* The message stays hidden for this session. */ } };
- const downloadPlaylist = async (name: string, tracks: SpotifyQueueItem[]) => { const api = downloads(); if (!api) throw new Error("Music downloads are unavailable."); const result = await api.start(name, tracks); setDownload(result); };
+ const downloadPlaylist = async (name: string, tracks: SpotifyQueueItem[], source?: DownloadSource) => { const api = downloads(); if (!api) throw new Error("Music downloads are unavailable."); const result = await api.start(name, tracks, source); setDownload(result); };
  const start = useCallback(async (track: LocalTrack) => {
   const player = audio.current; const api = bridge(); if (!player || !api) return;
-  const id = ++request.current; player.pause(); player.removeAttribute("src"); setPlaying(false); setCurrent(track); setError(null); setProgress(0);
+  const id = ++request.current; currentRef.current = track; player.pause(); player.removeAttribute("src"); setPlaying(false); setCurrent(track); setError(null); setProgress(0); setDuration(0);
   try {
    const bytes = await api.read(track.path); if (id !== request.current) return;
    const nextUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
@@ -45,17 +79,57 @@ export function useLocalMusic(volume: number) {
    await player.play(); if (id === request.current) setPlaying(true);
   } catch { if (id === request.current) setError(`Could not play ${track.name}. Check that the file is still available.`); }
  }, []);
- const next = useCallback(async () => { const [first, ...rest] = queueRef.current; if (!first) { setPlaying(false); return; } updateQueue(rest); await start(first); }, [start]);
- useEffect(() => { const player = audio.current; if (!player) return; const ended = (): void => { void next(); }; const time = () => setProgress(player.currentTime); const failed = () => { setPlaying(false); setError("This audio file could not be played."); }; player.addEventListener("ended", ended); player.addEventListener("timeupdate", time); player.addEventListener("error", failed); return () => { player.removeEventListener("ended", ended); player.removeEventListener("timeupdate", time); player.removeEventListener("error", failed); }; }, [next]);
+ const next = useCallback(async () => {
+  const step = advance(queueRef.current, listRef.current, repeatRef.current, shuffleRef.current);
+  if (!step.track) { setPlaying(false); return; }
+  if (currentRef.current) history.current = [...history.current.slice(-199), currentRef.current];
+  updateQueue(step.queue); await start(step.track);
+ }, [start]);
+ // Restarts the song after a few seconds, otherwise goes back one.
+ const previous = async () => {
+  const player = audio.current; if (!player || !currentRef.current) return;
+  const last = history.current[history.current.length - 1];
+  if (player.currentTime > 3 || !last) { if (!player.src) { await start(currentRef.current); return; } player.currentTime = 0; setProgress(0); return; }
+  history.current = history.current.slice(0, -1);
+  updateQueue([currentRef.current, ...queueRef.current]); await start(last);
+ };
+ const seek = (seconds: number) => { const player = audio.current; if (!player || !Number.isFinite(player.duration)) return; player.currentTime = Math.max(0, Math.min(seconds, player.duration)); setProgress(player.currentTime); };
+ useEffect(() => { const player = audio.current; if (!player) return; const ended = (): void => { if (repeatRef.current === "one") { player.currentTime = 0; void player.play().catch((): void => setPlaying(false)); return; } void next(); };
+  const length = () => setDuration(Number.isFinite(player.duration) ? player.duration : 0); const time = () => setProgress(player.currentTime); const failed = () => { setPlaying(false); setError("This audio file could not be played."); }; player.addEventListener("durationchange", length); player.addEventListener("ended", ended); player.addEventListener("timeupdate", time); player.addEventListener("error", failed); return () => { player.removeEventListener("durationchange", length); player.removeEventListener("ended", ended); player.removeEventListener("timeupdate", time); player.removeEventListener("error", failed); }; }, [next]);
  const playList = async (tracks: LocalTrack[], index = 0) => {
-  const remaining = [...tracks.slice(index + 1), ...tracks.slice(0, index)];
-  if (shuffle) for (let i = remaining.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [remaining[i], remaining[j]] = [remaining[j], remaining[i]]; }
-  updateQueue(remaining); if (tracks[index]) await start(tracks[index]);
+  listRef.current = tracks; history.current = [];
+  updateQueue(upcoming(tracks, index, shuffle)); if (tracks[index]) await start(tracks[index]);
+ };
+ const loadTags = useCallback(async (tracks: LocalTrack[]) => {
+  const api = bridge(); if (!api?.tags) return;
+  const wanted = tracks.map(t => t.path).filter(path => !requestedTags.current.has(path));
+  wanted.forEach(path => requestedTags.current.add(path));
+  for (let i = 0; i < wanted.length; i += 100) {
+   const paths = wanted.slice(i, i + 100);
+   try { const result = await api.tags(paths); setTags(known => ({ ...known, ...Object.fromEntries(paths.map((path, j) => [path, result[j] ?? {}])) })); }
+   catch { paths.forEach(path => requestedTags.current.delete(path)); }
+  }
+ }, []);
+ useEffect(() => {
+  setArtUrl(null);
+  if (!current) return;
+  void loadTags([current]);
+  let live = true; let made: string | null = null;
+  void bridge()?.art?.(current.path).then(picture => { if (!live || !picture) return; made = URL.createObjectURL(new Blob([new Uint8Array(picture.data)], { type: picture.mime })); setArtUrl(made); }).catch((): void => {});
+  return () => { live = false; if (made) URL.revokeObjectURL(made); };
+ }, [current, loadTags]);
+ const refreshStorage = useCallback(async () => { try { const sizes = await downloads()?.storage(); if (sizes) setStorage(sizes); } catch { /* Size is informational. */ } }, []);
+ useEffect(() => { void refreshStorage(); }, [playlists, download?.state, refreshStorage]);
+ const clearDownloads = async () => {
+  forget(new Set(playlistsRef.current.filter(p => p.downloadId).flatMap(p => p.tracks.map(t => t.path))));
+  setPlaylists(p => p.filter(item => !item.downloadId));
+  try { await downloads()?.clear(); } catch { setError("Could not delete the downloads."); }
+  await refreshStorage();
  };
  const importFiles = async () => { try { const files = await bridge()?.files(); if (files?.length) setPlaylists(p => [...p, { name: "Imported music", tracks: files }]); } catch { setError("Could not import the music files."); } };
  const importPlaylist = async () => { try { const playlist = await bridge()?.playlist(); if (playlist) { if (!playlist.tracks.length) setError("The playlist contains no supported local audio files."); else setPlaylists(p => [...p, playlist]); } } catch { setError("Could not import the playlist."); } };
  const pause = async () => { request.current++; audio.current?.pause(); setPlaying(false); };
  const play = async () => { if (!current) return; if (!audio.current?.src) { await start(current); return; } try { await audio.current.play(); setPlaying(true); } catch { await start(current); } };
- return { playlists, download, downloadPlaylist, cancelDownload, dismissDownload, queue, current, playing, shuffle, error, progress, importFiles, importPlaylist, playList, pause, play, next, toggleShuffle: () => { if (!shuffle) { const shuffled = [...queueRef.current]; for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]; } updateQueue(shuffled); } setShuffle(!shuffle); }, enqueue: (track: LocalTrack) => updateQueue([...queueRef.current, track]), removeQueue: (index: number) => updateQueue(queueRef.current.filter((_, i) => i !== index)), removePlaylist: (index: number) => { const id = playlists[index]?.downloadId; setPlaylists(p => p.filter((_, i) => i !== index)); if (id) void downloads()?.remove(id).catch((): void => {}); }, setError };
+ return { previous, seek, duration, repeat, cycleRepeat: () => setRepeat(nextRepeat), tags, loadTags, artUrl, storage, clearDownloads, playlists, download, downloadPlaylist, cancelDownload, dismissDownload, queue, current, playing, shuffle, error, progress, importFiles, importPlaylist, playList, pause, play, next, toggleShuffle: () => { if (!shuffle) updateQueue(shuffled(queueRef.current)); setShuffle(!shuffle); }, enqueue: (track: LocalTrack) => updateQueue([...queueRef.current, track]), removeQueue: (index: number) => updateQueue(queueRef.current.filter((_, i) => i !== index)), removePlaylist: (index: number) => { const id = playlists[index]?.downloadId; if (id) forget(new Set(playlists[index].tracks.map(t => t.path))); setPlaylists(p => p.filter((_, i) => i !== index)); if (id) void downloads()?.remove(id).catch((): void => {}); }, setError };
 }
 export type LocalMusic = ReturnType<typeof useLocalMusic>;

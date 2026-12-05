@@ -17,9 +17,10 @@ import { UseSpotifyReturn, SpotifyQueueItem } from "../hooks/useSpotify";
 import DriveButton from "./DriveButton";
 import SpotifyLibrary from "./SpotifyLibrary";
 import MasterVolume from "./MasterVolume";
+import type { DownloadSource } from "../lib/offlineLibrary";
 import { useKeyboard } from "../contexts/KeyboardContext";
 
-interface Props { spotify: UseSpotifyReturn; isDriving: boolean; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void; onLocal?: () => void; onDownload?: (name: string, tracks: SpotifyQueueItem[]) => Promise<void>; downloadRunning?: boolean }
+interface Props { spotify: UseSpotifyReturn; isDriving: boolean; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void; onLocal?: () => void; onDownload?: (name: string, tracks: SpotifyQueueItem[], source: DownloadSource) => Promise<void>; downloadRunning?: boolean }
 function formatTime(ms: number) {
  const seconds = Math.max(0, Math.floor(ms / 1000));
  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;

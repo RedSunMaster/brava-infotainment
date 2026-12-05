@@ -65,9 +65,13 @@ import { ipcRenderer } from "electron";
  files: () => ipcRenderer.invoke("local-music:files"),
  playlist: () => ipcRenderer.invoke("local-music:playlist"),
  read: (path: string) => ipcRenderer.invoke("local-music:read", path),
+ tags: (paths: string[]) => ipcRenderer.invoke("local-music:tags", paths),
+ art: (path: string) => ipcRenderer.invoke("local-music:art", path),
 };
 (window as any).electronMusicDownload = {
- start: (name: string, tracks: unknown[]) => ipcRenderer.invoke("music-download:start", name, tracks),
+ start: (name: string, tracks: unknown[], source?: unknown) => ipcRenderer.invoke("music-download:start", name, tracks, source),
+ storage: () => ipcRenderer.invoke("music-download:storage"),
+ clear: () => ipcRenderer.invoke("music-download:clear"),
  status: () => ipcRenderer.invoke("music-download:status"),
  ack: (id: string) => ipcRenderer.invoke("music-download:ack", id),
  dismiss: (id: string) => ipcRenderer.invoke("music-download:dismiss", id),
