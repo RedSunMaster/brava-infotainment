@@ -1,9 +1,10 @@
 import { app, ipcMain } from "electron";
 import { spawn } from "child_process";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises";
-import { delimiter, dirname, isAbsolute, join } from "path";
+import { join } from "path";
 import { randomUUID } from "crypto";
 import { parsePlaylist, type LocalPlaylist } from "./localMusicMain";
+import { downloaderCommand } from "./downloaderSetupMain";
 
 interface DownloadTrack { name: string; artists: string; durationMs: number; uri: string }
 interface Source { kind: "playlist" | "album" | "liked"; id: string; name: string }
@@ -79,8 +80,8 @@ export function registerMusicDownloadIpc() {
   const csv = join(dir, "playlist.csv");
   try { await mkdir(dir, { recursive: true }); await writeFile(csv, playlistCsv(tracks), "utf8"); }
   catch { active.state = "failed"; active.message = "Could not create the download folder."; throw new Error(active.message); }
-  const python = process.env.CSVMUSIC_PYTHON || (process.platform === "win32" ? "python" : "python3");
-  const child = spawn(python, ["-u", "-m", "csvmusic.download_csv", "--csv", csv, "--out", dir, "--format", "mp3"], { windowsHide: true, env: { ...process.env, PATH: isAbsolute(python) ? `${dirname(python)}${delimiter}${process.env.PATH || ""}` : process.env.PATH, PYTHONUNBUFFERED: "1" } });
+  const { python, env } = downloaderCommand();
+  const child = spawn(python, ["-u", "-m", "csvmusic.download_csv", "--csv", csv, "--out", dir, "--format", "mp3"], { windowsHide: true, env });
   let output = "";
   activeChild = child;
   let idle: NodeJS.Timeout | undefined;
@@ -89,7 +90,7 @@ export function registerMusicDownloadIpc() {
   watch();
   const collect = (chunk: Buffer) => { watch(); output = (output + chunk.toString("utf8")).slice(-8000); const lines = output.trim().split(/\r?\n/); active.message = lines[lines.length - 1]?.slice(0, 250) || active.message; };
   child.stdout.on("data", collect); child.stderr.on("data", collect);
-  child.on("error", () => { finish(); active.state = "failed"; active.message = "Could not start CSVMusic. Check the offline music setup."; });
+  child.on("error", () => { finish(); active.state = "failed"; active.message = "Could not start CSVMusic. Install it in Settings > System."; });
   child.on("close", code => { finish(); void (async () => {
    if (active.state !== "running") return;
    try {
@@ -102,7 +103,7 @@ export function registerMusicDownloadIpc() {
     active.state = code === 0 ? "complete" : "partial";
     active.message = code === 0 ? `${playlist.tracks.length} songs downloaded.` : `${playlist.tracks.length} songs downloaded; some were skipped or failed. Details: ${folder}`;
     await writeFile(join(dir, "result.json"), JSON.stringify(active), "utf8").catch((): void => {});
-   } catch { active.state = "failed"; active.message = output.includes("No module named") ? "CSVMusic is not installed. Check the offline music setup." : `Download failed. ${output.trim().split(/\r?\n/).slice(-1)[0] || "No songs were saved."}`; }
+   } catch { active.state = "failed"; active.message = output.includes("No module named") ? "CSVMusic is not installed. Install it in Settings > System." : `Download failed. ${output.trim().split(/\r?\n/).slice(-1)[0] || "No songs were saved."}`; }
   })(); });
   return active;
  });

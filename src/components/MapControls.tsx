@@ -36,6 +36,7 @@ import SportsEsportsRounded from "@mui/icons-material/SportsEsportsRounded";
 import HistoryRounded from "@mui/icons-material/HistoryRounded";
 import VoiceVolumes from "./VoiceVolumes";
 import PhoneSettings from "./PhoneSettings";
+import DownloaderSettings from "./DownloaderSettings";
 import PhoneAndroidRounded from "@mui/icons-material/PhoneAndroidRounded";
 import GpsDebugPanel from "./GpsDebugPanel";
 import BluetoothPanel from "./BluetoothPanel";
@@ -396,6 +397,7 @@ export default function MapControls({
 							{tab === "wifi" && <WifiPanel isDriving={isDriving} />}
 							{tab === "phone" && <PhoneSettings />}
 							{tab === "system" && <>
+								<DownloaderSettings isDriving={isDriving} />
 								<Section title="Routing" hint="Local routing requires Valhalla. Place search needs internet.">
 									<DriveButton className="settings-option" variant="outlined" onClick={onToggleProvider}>{provider === "mapbox" ? "Mapbox online" : "Valhalla local"}</DriveButton>
 								</Section>

@@ -17,6 +17,7 @@ const originalRequire = loaded.require.bind(loaded);
 loaded.require = name => {
  if (name === "electron") return { app: { getPath: () => testDir }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
  if (name === "child_process") return { spawn: () => { child = new EventEmitter(); child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", null)); }; child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); return child; } };
+ if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
  if (name === "./localMusicMain") return { parsePlaylist: () => ({ name: "Playlist", tracks: [{ path: "song.mp3", name: "Song" }] }) };
  return originalRequire(name);
 };

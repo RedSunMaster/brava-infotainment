@@ -32,7 +32,8 @@ import { useKeyboard } from "../contexts/KeyboardContext";
 import type { LocalMusic, LocalPlaylist, LocalTrack } from "../hooks/useLocalMusic";
 import type { Music } from "../hooks/useMusic";
 import { useOnline } from "../hooks/useOnline";
-import { findDownload, localItem, playlistKey, searchLocal } from "../lib/localLibrary";
+import { useCover } from "../hooks/useCover";
+import { coverOf, findDownload, localItem, playlistKey, searchLocal } from "../lib/localLibrary";
 
 const SPOTIFY_GREEN = "#1DB954";
 
@@ -75,7 +76,7 @@ const rowSx = {
 	"&:active": { backgroundColor: "rgba(255,255,255,0.13)" },
 } as const;
 
-const ArtBox = ({
+const ArtImage = ({
 	src,
 	alt,
 	size = 88,
@@ -117,6 +118,13 @@ const ArtBox = ({
 			/>
 		</Box>
 	);
+
+/** Artwork from an address, or the cover inside a file on the car. */
+const ArtBox = ({ src, alt, size = 88 }: { src: string; alt: string; size?: number }) => {
+	const holder = useRef<HTMLDivElement>(null);
+	const url = useCover(src, holder);
+	return <Box ref={holder} sx={{ width: size, height: size, flexShrink: 0 }}><ArtImage src={url} alt={alt} size={size} /></Box>;
+};
 
 /** A button at the end of a song row. It shows a tick for a moment once it has worked. */
 interface RowAction { label: string; icon: React.ReactNode; run: () => Promise<void> }
@@ -423,7 +431,7 @@ const MusicLibrary = ({
 	const savedMark = (found?: LocalPlaylist) => found ? "Downloaded" : undefined;
 	const total = Object.values(local.storage).reduce((sum, bytes) => sum + bytes, 0);
 	const localSubtitle = (p: LocalPlaylist) => [`${p.tracks.length} ${p.tracks.length === 1 ? "song" : "songs"}`, p.downloadId && local.storage[p.downloadId] ? size(local.storage[p.downloadId]) : ""].filter(Boolean).join(" · ");
-	const localCard = (p: LocalPlaylist) => <CollectionCard key={playlistKey(p)} name={p.name} imageUrl="" subtitle={localSubtitle(p)} saved={p.downloadId ? "Downloaded" : "On this car"} onOpen={() => setCollection({ kind: "local", key: playlistKey(p) })} />;
+	const localCard = (p: LocalPlaylist) => <CollectionCard key={playlistKey(p)} name={p.name} imageUrl={p.tracks[0] ? coverOf(p.tracks[0].path) : ""} subtitle={localSubtitle(p)} saved={p.downloadId ? "Downloaded" : "On this car"} onOpen={() => setCollection({ kind: "local", key: playlistKey(p) })} />;
 	const localActions = (track: LocalTrack): RowAction[] => [
 		{ label: "Add to queue", icon: <PlaylistAddRounded />, run: async () => local.enqueue(track) },
 		{ label: "Play next", icon: <QueuePlayNextRounded />, run: async () => local.playNext(track) },

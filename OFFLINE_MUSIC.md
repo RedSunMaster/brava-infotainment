@@ -14,7 +14,10 @@ MP3, M4A, AAC, WAV, OGG and FLAC files are accepted; playback depends on the cod
 
 ## Spotify playlist downloads
 
-Brava uses the separate CSVMusic headless downloader. Install Python 3.10 or newer, Git, FFmpeg and Deno, then create a virtual environment and install the tested CSVMusic version:
+Brava uses the separate CSVMusic headless downloader. To set it up, open **Settings > System > Music downloads** while parked and tap **Install downloader**. It needs the internet and Python 3.10 to 3.13 (on Ubuntu or Debian also the `python3-venv` package), and no administrator password. CSVMusic, FFmpeg and Deno are installed with pip into `downloader` in the app-data directory.
+
+To set it up by hand instead, install Python 3.10 or newer, Git, FFmpeg and Deno, then create a virtual environment and install the tested CSVMusic version:
+
 
 ```sh
 python3 -m venv brava-csvmusic

@@ -80,6 +80,10 @@ import { ipcRenderer } from "electron";
  tags: (paths: string[]) => ipcRenderer.invoke("local-music:tags", paths),
  art: (path: string) => ipcRenderer.invoke("local-music:art", path),
 };
+(window as any).electronDownloader = {
+ status: () => ipcRenderer.invoke("downloader:status"),
+ install: () => ipcRenderer.invoke("downloader:install"),
+};
 (window as any).electronMusicDownload = {
  start: (name: string, tracks: unknown[], source?: unknown) => ipcRenderer.invoke("music-download:start", name, tracks, source),
  storage: () => ipcRenderer.invoke("music-download:storage"),

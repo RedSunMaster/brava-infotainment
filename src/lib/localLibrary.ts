@@ -3,12 +3,16 @@ import type { LocalPlaylist, LocalTrack, TrackTags } from "../hooks/useLocalMusi
 import type { SpotifyQueueItem } from "../hooks/useSpotify";
 import type { DownloadSource } from "./offlineLibrary";
 
+/** An image address standing for "the cover inside this file" (see useCover). */
+export const COVER_PREFIX = "local:";
+export const coverOf = (path: string): string => COVER_PREFIX + path;
+
 type Tags = Record<string, TrackTags>;
 
 export const trackTitle = (track: LocalTrack, tags: Tags): string => tags[track.path]?.title || track.name;
 
 /** A song on the car, shaped like a Spotify song so both use the same rows. */
-export const localItem = (track: LocalTrack, tags: Tags): SpotifyQueueItem => ({ id: track.path, uri: "", name: trackTitle(track, tags), artists: tags[track.path]?.artist ?? "", albumArt: "", durationMs: 0 });
+export const localItem = (track: LocalTrack, tags: Tags): SpotifyQueueItem => ({ id: track.path, uri: "", name: trackTitle(track, tags), artists: tags[track.path]?.artist ?? "", albumArt: coverOf(track.path), durationMs: 0 });
 
 export const playlistKey = (playlist: LocalPlaylist): string => playlist.downloadId ?? `${playlist.name}\n${playlist.tracks[0]?.path ?? ""}`;
 
