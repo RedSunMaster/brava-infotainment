@@ -1,5 +1,5 @@
-import type mapboxgl from "mapbox-gl";
-import { Explorer } from "../src/lib/exploration";
+import mapboxgl from "mapbox-gl";
+import { Explorer, cellCenter } from "../src/lib/exploration";
 import { FOG_LAYER_ID, FogLayer } from "../src/lib/fogLayer";
 
 /** Names would show through the fog, so these are off while it is on. */
@@ -16,6 +16,8 @@ export function fogView(map: mapboxgl.Map, api: (path: string) => Promise<Respon
 	let on = false;
 	let shown: number | null = null;
 	let timer = 0;
+	// Turning the fog on goes to the explored ground, which may be nowhere near what is on screen.
+	let frame = false;
 
 	const labels = (visible: boolean) => { for (const name of LABELS) map.setConfigProperty("basemap", name, visible); };
 	const remove = () => {
@@ -38,6 +40,12 @@ export function fogView(map: mapboxgl.Map, api: (path: string) => Promise<Respon
 			layer.setCells(cells);
 			if (!map.getLayer(FOG_LAYER_ID)) map.addLayer(layer);
 			labels(false);
+			if (frame && cells.size) {
+				const bounds = new mapboxgl.LngLatBounds();
+				for (const key of cells) bounds.extend(cellCenter(key));
+				map.fitBounds(bounds, { padding: 40, maxZoom: 14, pitch: 0 });
+				frame = false;
+			}
 			shown = updated;
 			say("");
 		} catch {
@@ -47,6 +55,7 @@ export function fogView(map: mapboxgl.Map, api: (path: string) => Promise<Respon
 
 	button.addEventListener("click", () => {
 		on = !on;
+		frame = on;
 		button.setAttribute("aria-pressed", String(on));
 		window.clearInterval(timer);
 		if (on) {

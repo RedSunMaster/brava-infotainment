@@ -15,7 +15,7 @@
 <body>
 	<section id="pair" hidden>
 		<header>
-			<svg id="wordmark" viewBox="0 0 29 7" role="img" aria-label="Brava"></svg>
+			<svg id="wordmark"></svg>
 			<p>Your car, on your phone</p>
 		</header>
 		<ol>
@@ -30,30 +30,90 @@
 			<button id="pair-button" class="primary" disabled>Pair with car</button>
 		</form>
 		<footer>
-			<button id="install" type="button" hidden>Install app</button>
-			<p id="ios-hint" hidden>To install: tap Share, then Add to Home Screen.</p>
+			<button class="install" type="button" hidden>Install app</button>
+			<p class="ios-hint" hidden>To install: tap Share, then Add to Home Screen.</p>
 		</footer>
 	</section>
+
 	<main id="main" hidden>
-		<section id="map-view">
-			<div id="map"></div>
-			<form id="search" role="search">
-				<input id="query" type="search" placeholder="Search for a destination" aria-label="Search for a destination">
-				<button class="primary">Search</button>
-			</form>
-			<ul id="results" hidden></ul>
-			<div id="chosen" hidden>
-				<strong id="chosen-name"></strong>
-				<button id="send" class="primary">Send to car</button>
+		<section id="car-view">
+			<div id="map-area">
+				<div id="map"></div>
+				<button id="fog" class="chip" aria-pressed="false" hidden>Fog of War</button>
+				<p id="status" role="status" hidden></p>
 			</div>
-			<p id="status" role="status" hidden></p>
-			<button id="find-car" hidden></button>
-			<button id="fog" aria-pressed="false" hidden>Fog of War</button>
+			<div id="sheet">
+				<div id="car-row">
+					<div>
+						<strong>Your car</strong>
+						<small id="car-seen">Looking for it…</small>
+					</div>
+					<button id="find-car" class="chip" disabled>Show on map</button>
+				</div>
+
+				<div id="sent" hidden>
+					<div role="status">
+						<strong id="sent-title"></strong>
+						<small id="sent-detail"></small>
+					</div>
+					<button id="sent-close" class="icon close" aria-label="Dismiss"></button>
+				</div>
+
+				<div id="finder">
+					<form id="search" role="search">
+						<input id="query" type="search" placeholder="Where should the car go?" aria-label="Search for a destination" enterkeyhint="search">
+						<button class="primary icon" aria-label="Search" data-icon="search"></button>
+					</form>
+					<p id="hint" class="muted">Or press and hold the map to drop a pin.</p>
+					<ul id="results" class="places" hidden></ul>
+					<div id="recents" hidden>
+						<h2>Recent</h2>
+						<ul id="recent-list" class="places"></ul>
+					</div>
+				</div>
+
+				<div id="chosen" hidden>
+					<div class="row">
+						<div>
+							<strong id="chosen-name"></strong>
+							<small id="chosen-address"></small>
+							<small id="chosen-distance"></small>
+						</div>
+						<button id="chosen-close" class="icon close" aria-label="Close"></button>
+					</div>
+					<button id="send" class="primary">Send to car</button>
+				</div>
+			</div>
 		</section>
-		<section id="stats-view" hidden></section>
+
+		<section id="trips-view" class="page" hidden></section>
+		<section id="explore-view" class="page" hidden></section>
+
+		<section id="settings-view" class="page" hidden>
+			<header><svg id="settings-title"></svg></header>
+			<article>
+				<h2>This phone</h2>
+				<p id="profile" class="muted"></p>
+				<button class="install" type="button" hidden>Install app</button>
+				<p class="ios-hint muted" hidden>To install: tap Share, then Add to Home Screen.</p>
+			</article>
+			<article>
+				<h2>Pairing</h2>
+				<p class="muted">Unpairing forgets the car on this phone. To delete the online copy too, unpair on the car.</p>
+				<button id="unpair" type="button">Unpair this phone</button>
+				<div id="unpair-confirm" hidden>
+					<p>Unpair? You will need the code from the car to pair again.</p>
+					<button id="unpair-no" type="button">Keep paired</button>
+					<button id="unpair-yes" type="button" class="danger">Unpair</button>
+				</div>
+			</article>
+		</section>
+
 		<nav>
-			<button id="tab-map" aria-pressed="true">Map</button>
-			<button id="tab-stats" aria-pressed="false">Car stats</button>
+			<button data-tab="car" data-icon="car" aria-current="page">Car</button>
+			<button data-tab="trips" data-icon="trips">Trips</button>
+			<button data-tab="explore" data-icon="explore">Explore</button>
+			<button data-tab="settings" data-icon="settings">Settings</button>
 		</nav>
 	</main>
 </body>
