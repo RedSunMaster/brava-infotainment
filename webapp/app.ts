@@ -12,6 +12,11 @@ import type { CarStats } from "../src/lib/carStats";
 import { shuttleLayer, type CarPosition } from "./shuttle";
 import { fogView } from "./fog";
 import { setupPairing } from "./pairing";
+import { leaderboard, music, notifications, replay, stopNotifications, stopReplay, tripList, type SharedTrip } from "./extras";
+import { liveShare, savedPlaces, stopList, STOPS_KEY, walkUrl } from "./journey";
+import { logbook } from "./logbook";
+import { readShared } from "./shared";
+import { watchDrive } from "./watch";
 
 const KEY = "brava-pairing-code";
 const RECENT = "brava-recent";
@@ -29,6 +34,10 @@ let marker: mapboxgl.Marker | null = null;
 let showPlace: (place: Place) => void = () => say("The map is still loading.");
 let searching: AbortController | null = null;
 let sent: (id: string, name: string) => void;
+let mapRef: mapboxgl.Map | null = null;
+let stops: ReturnType<typeof stopList>;
+let trips: SharedTrip[] = [];
+let loadPlaces: () => Promise<void> = async () => {};
 
 const api = (path: string, init: RequestInit = {}) =>
 	fetch(path, { ...init, headers: { authorization: `Bearer ${code}` }, signal: AbortSignal.timeout(10000) });
@@ -54,6 +63,7 @@ function startMap() {
 	locate.on("geolocate", (event) => { const { longitude, latitude } = (event as unknown as GeolocationPosition).coords; position = [longitude, latitude]; });
 	map.once("load", () => locate.trigger());
 	marker = new mapboxgl.Marker({ color: "#ffa032" });
+	mapRef = map;
 	followCar(map);
 	map.once("load", () => fogView(map, api, say, $<HTMLButtonElement>("fog")));
 
@@ -110,6 +120,7 @@ function startMap() {
 
 	// Press and hold the map to choose a spot that has no name.
 	onHold(map, ({ lng, lat }) => showPlace({ name: "Dropped pin", address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, coords: [lng, lat] }));
+	map.once("load", () => void receiveShared());
 }
 
 /** A right click, or a finger held still. iPhones send no "contextmenu" for a held finger, so touches are timed here. */
@@ -145,6 +156,9 @@ function followCar(map: mapboxgl.Map) {
 			map.triggerRepaint();
 		} catch { failed = true; /* The last known place stays shown. */ }
 		button.disabled = !car;
+		const walk = $<HTMLAnchorElement>("walk");
+		walk.hidden = !car;
+		if (car) walk.href = walkUrl(car);
 		const minutes = Math.round((Date.now() - seen) / 60000);
 		const ago = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} d`;
 		$("car-seen").textContent = car ? (minutes < 1 ? "Seen just now" : `Last seen ${ago} ago`)
@@ -195,6 +209,36 @@ function closePlace() {
 }
 $("chosen-close").addEventListener("click", closePlace);
 
+$("add-stop").addEventListener("click", () => {
+	if (!chosen) return;
+	if (!stops.add(chosen)) { say("That is as many stops as a trip can have."); return; }
+	$<HTMLInputElement>("query").value = "";
+	$("results").hidden = true;
+	closePlace();
+});
+
+/** A place shared to the app from somewhere else on the phone. */
+async function receiveShared() {
+	const params = new URLSearchParams(location.search);
+	let shared = readShared(params.get("title") ?? "", params.get("text") ?? "", params.get("url") ?? "");
+	if (location.search) history.replaceState(null, "", "/");
+	if (shared?.kind === "short") {
+		say("Reading the link…");
+		const name: string = shared.name;
+		try {
+			const response = await api(`/resolve?url=${encodeURIComponent(shared.url)}`);
+			if (!response.ok) throw new Error();
+			shared = readShared(name, name, ((await response.json()) as { url: string }).url);
+		} catch { shared = name ? { kind: "search", query: name } : null; }
+		say(shared ? "" : "Couldn't read that link. Search for the place instead.");
+	}
+	if (shared?.kind === "place") showPlace({ name: shared.name, address: "Shared to Brava", coords: shared.coords });
+	else if (shared?.kind === "search") {
+		$<HTMLInputElement>("query").value = shared.query;
+		$<HTMLFormElement>("search").requestSubmit();
+	}
+}
+
 $("send").addEventListener("click", async () => {
 	const place = chosen;
 	if (!place) return;
@@ -204,12 +248,13 @@ $("send").addEventListener("click", async () => {
 	button.textContent = "Sending…";
 	say("");
 	try {
-		const response = await api("/destination", { method: "PUT", body: JSON.stringify({ name: place.name, lat, lng }) });
+		const response = await api("/destination", { method: "PUT", body: JSON.stringify({ name: place.name, lat, lng, stops: stops.all() }) });
 		if (!response.ok) throw new Error();
 		sent(((await response.json()) as { id: string }).id, place.name);
 		localStorage.setItem(RECENT, JSON.stringify([place, ...recent().filter((other) => other.coords.join() !== place.coords.join())].slice(0, 5)));
 		$<HTMLInputElement>("query").value = "";
 		$("results").hidden = true;
+		stops.clear();
 		closePlace();
 	} catch {
 		say("Could not send. Check your internet and try again.");
@@ -233,6 +278,7 @@ function drawPage(name: "trips" | "explore", failed = false) {
 			show("car");
 			if ($("fog").getAttribute("aria-pressed") !== "true") $("fog").click();
 		});
+		if (name === "trips") body.push(...leaderboard(stats.stats.drivers ?? []), ...tripList(trips, playTrip), book.card);
 	} else {
 		const message = failed ? "Could not load. Check your internet."
 			: stats ? "Nothing from the car yet. It arrives within a minute or so of the car running with internet." : "Loading…";
@@ -241,8 +287,28 @@ function drawPage(name: "trips" | "explore", failed = false) {
 	$(`${name}-view`).replaceChildren(header, ...body);
 }
 
+const book = logbook(api, () => stats?.stats?.carDistanceM ?? null);
+const musicCard = music(api);
+const notifyCard = notifications(api);
+$("settings-view").append(musicCard.card, notifyCard.card);
+
+function playTrip(trip: SharedTrip) {
+	if (!mapRef) return;
+	show("car");
+	$("replay-stop").hidden = false;
+	// After the tab is on screen again, so the map has its size.
+	requestAnimationFrame(() => { mapRef!.resize(); replay(mapRef!, trip, () => { $("replay-stop").hidden = true; }); });
+}
+$("replay-stop").addEventListener("click", stopReplay);
+
+async function loadTrips() {
+	const response = await api("/tracks").catch((): null => null);
+	if (response?.ok) trips = ((await response.json()) as { value: { trips: SharedTrip[] } | null }).value?.trips ?? [];
+}
+
 async function loadStats() {
 	let failed = false;
+	await loadTrips().catch((): void => undefined);
 	try {
 		const response = await api("/stats");
 		if (!response.ok) throw new Error();
@@ -252,6 +318,8 @@ async function loadStats() {
 	}
 	$("profile").textContent = stats?.stats ? `Showing ${stats.stats.profile}'s car.` : "Paired.";
 	if (tab === "trips" || tab === "explore") drawPage(tab, failed);
+	// After the stats, which say how far the car has driven.
+	if (tab === "trips") void book.load();
 }
 
 function show(next: Tab) {
@@ -264,6 +332,8 @@ function show(next: Tab) {
 	}
 	if (next === "trips" || next === "explore") drawPage(next);
 	if (next !== "car") void loadStats();
+	else void loadPlaces();
+	if (next === "settings") { void musicCard.load(); void notifyCard.load(); }
 }
 for (const button of document.querySelectorAll<HTMLButtonElement>("nav button")) button.addEventListener("click", () => show(button.dataset.tab as Tab));
 dots("settings", $("settings-title") as unknown as SVGSVGElement);
@@ -271,9 +341,10 @@ dots("settings", $("settings-title") as unknown as SVGSVGElement);
 const confirmUnpair = (asking: boolean) => { $("unpair").hidden = asking; $("unpair-confirm").hidden = !asking; };
 $("unpair").addEventListener("click", () => confirmUnpair(true));
 $("unpair-no").addEventListener("click", () => confirmUnpair(false));
-$("unpair-yes").addEventListener("click", () => {
+$("unpair-yes").addEventListener("click", async () => {
+	await stopNotifications(api).catch((): void => undefined);
 	// Nothing about this car stays behind for the next one.
-	for (const key of [KEY, RECENT, SENT_KEY]) localStorage.removeItem(key);
+	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY]) localStorage.removeItem(key);
 	location.reload();
 });
 
@@ -282,6 +353,10 @@ function start() {
 	$("pair").hidden = true;
 	$("main").hidden = false;
 	sent = sendTracker(api);
+	stops = stopList();
+	liveShare(api, say);
+	loadPlaces = savedPlaces(api, (place) => showPlace(place));
+	void loadPlaces();
 	showRecent();
 	void loadMap();
 }
@@ -296,10 +371,14 @@ async function loadMap() {
 	}
 }
 
-setupPairing((typed) => {
-	code = typed;
-	localStorage.setItem(KEY, code);
+// A live link shows only the drive it was made for, whether or not this phone is paired.
+const watching = /^#watch=([a-f0-9]{32})$/.exec(location.hash)?.[1];
+if (watching) void watchDrive(watching);
+else {
+	setupPairing((typed) => {
+		code = typed;
+		localStorage.setItem(KEY, code);
+		start();
+	});
 	start();
-});
-
-start();
+}

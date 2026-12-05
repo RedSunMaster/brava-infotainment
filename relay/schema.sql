@@ -21,3 +21,16 @@ CREATE TABLE IF NOT EXISTS fog (
 	body TEXT NOT NULL,
 	updated INTEGER NOT NULL
 );
+-- One JSON document per car and kind (see extras.mjs), and the further stops of a waiting destination.
+CREATE TABLE IF NOT EXISTS docs (
+	car TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	body TEXT NOT NULL,
+	updated INTEGER NOT NULL,
+	PRIMARY KEY (car, kind)
+);
+CREATE TABLE IF NOT EXISTS watches (
+	token TEXT PRIMARY KEY,
+	car TEXT NOT NULL,
+	expires INTEGER NOT NULL
+);

@@ -26,6 +26,7 @@ import Marquee from "./Marquee";
 import MusicPlayer from "./MusicPlayer";
 import { useLocalMusic } from "../hooks/useLocalMusic";
 import { useMusic } from "../hooks/useMusic";
+import { usePhoneMusic } from "../hooks/usePhoneMusic";
 import OfflineOffer from "./OfflineOffer";
 import QuietNotice from "./QuietNotice";
 import { useSpotify } from "../hooks/useSpotify";
@@ -180,6 +181,7 @@ export default function CarControls({ overlay, isDriving, panel: tab, setPanel: 
  const musicTarget = master.system ? 100 : outputLevel(master.level);
  const local = useLocalMusic(localDucked ? duckedVolume(musicTarget, voiceLevels.get().music) : musicTarget);
  const music = useMusic(spotify, local);
+ usePhoneMusic(spotify, local);
  const musicTargetRef = useRef(musicTarget);
  musicTargetRef.current = musicTarget;
  // True while a spoken prompt has the music lowered.

@@ -22,7 +22,7 @@ export function memoryDb() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-	const env = { DB: memoryDb(), MAPBOX_WEB_TOKEN: process.env.MAPBOX_WEB_TOKEN };
+	const env = { DB: memoryDb(), MAPBOX_WEB_TOKEN: process.env.MAPBOX_WEB_TOKEN, VAPID_PUBLIC: process.env.VAPID_PUBLIC, VAPID_PRIVATE: process.env.VAPID_PRIVATE };
 	const port = Number(process.env.PORT) || 8787;
 	createServer(async (req, res) => {
 		// The phone web app, if it has been built (Cloudflare serves these itself when deployed).
@@ -36,7 +36,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 		const chunks = [];
 		let size = 0;
 		for await (const chunk of req) { size += chunk.length; if (size <= 2000000) chunks.push(chunk); }
-		const body = ["GET", "HEAD", "DELETE"].includes(req.method) ? undefined : Buffer.concat(chunks);
+		const body = ["GET", "HEAD"].includes(req.method) || !size ? undefined : Buffer.concat(chunks);
 		const response = await handle(new Request(`http://localhost${req.url}`, { method: req.method, headers: req.headers, body }), env);
 		res.writeHead(response.status, Object.fromEntries(response.headers));
 		res.end(await response.text());

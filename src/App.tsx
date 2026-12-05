@@ -37,6 +37,7 @@ import { useRemoteDestination } from "./hooks/useRemoteDestination";
 import { useStatsSync } from "./hooks/useStatsSync";
 import { useLocationSync } from "./hooks/useLocationSync";
 import { useFogSync } from "./hooks/useFogSync";
+import { usePhoneSync } from "./hooks/usePhoneSync";
 import { carStats } from "./lib/carStats";
 import { isUsableMapPoint } from "./lib/mapTapZone";
 import { useKeyboard } from "./contexts/KeyboardContext";
@@ -323,7 +324,7 @@ export default function App() {
 	const { mapRef, mapLoaded } = useMapbox(mapContainer);
 	useSplash(mapLoaded);
 	// Explore mode: fog of war over everywhere this profile has not driven.
-	const { active: activeProfile } = useProfiles();
+	const { active: activeProfile, profiles } = useProfiles();
 	// One game mode at a time. Fog of War was a switch before there were modes, so that switch carries over.
 	const [gameMode, setGameMode] = usePersistentState<GameMode>(GAME_MODE_KEY, initialGameMode((() => { try { return localStorage; } catch { return null; } })()), isGameMode);
 	const fogOn = gameMode === "fog";
@@ -737,14 +738,14 @@ export default function App() {
 	}
 
 	const handleSearchSelect = useCallback(
-		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false) => {
+		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false, via: [number, number][] = []) => {
 			// A passenger can search and choose a destination while the car is moving.
 			const request = ++routeRequest.current;
 			setSelectingBuilding(buildingCoords);
 			setRouteBusy(true);
 			setRouteError(null);
 			try {
-				const stops = navActive ? [...navStopsRef.current, coords] : [];
+				const stops = navActive ? [...navStopsRef.current, coords] : via;
 				const destination =
 					navActive && navDestRef.current ? navDestRef.current : coords;
 				const routes = await getRoutes(
@@ -901,16 +902,20 @@ export default function App() {
 			),
 		);
 	}
-	useStatsSync(drives.loaded, () => carStats(activeProfile.name, drives.trips, explore.stats, pacman.stats, Date.now()));
+	const family = usePhoneSync({
+		saved: savedPlaces, favourites, trips: drives.trips, tripsLoaded: drives.loaded, profiles,
+		readTrip: () => navActive && navDestNameRef.current ? { destination: navDestNameRef.current, etaMs: Date.now() + remainingSeconds(maneuvers, currentStep, timeToNextS) * 1000 } : null,
+	});
+	useStatsSync(drives.loaded, () => carStats(activeProfile.name, drives.trips, explore.stats, pacman.stats, Date.now(), family));
 	// Only a real position (or the preview's), never a guess.
 	useLocationSync(() => gpsStatus === "fix" || previewMode ? { lng: lastPosRef.current[0], lat: lastPosRef.current[1], heading: lastBearingRef.current } : null);
 	useFogSync(explore.fogVersion, explore.fogMap);
 	// A destination sent from the phone is offered once the car knows where it is and nothing else is going on.
 	useRemoteDestination(
 		mapLoaded && (gpsStatus === "fix" || previewMode) && !navActive && !pendingDest && !routeBusy && !selectingBuilding && openPanel === null,
-		async ({ coords, name }) => {
+		async ({ coords, name, stops }) => {
 			setArrivedAt(null);
-			return handleSearchSelect(coords, name, coords, undefined, true);
+			return handleSearchSelect(coords, name, coords, undefined, true, stops);
 		},
 	);
 	function handleSetPlace(slot: PlaceTarget) {

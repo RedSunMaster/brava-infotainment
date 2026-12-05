@@ -99,3 +99,28 @@ button.icon { flex: none; width: 48px; padding: 0; }
 nav { display: grid; grid-template-columns: repeat(4, 1fr); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
 nav button { min-height: 56px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
 nav button[aria-current="page"] { color: var(--primary); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+a.chip { display: inline-flex; align-items: center; padding: 0 16px; border: 1px solid var(--line); background: var(--raised); color: inherit; text-decoration: none; font-weight: 600; }
+.wide { width: 100%; }
+.page article .wide { margin-bottom: 8px; }
+#stops h2 { margin-bottom: 4px; }
+#stop-list { list-style: none; margin: 0; padding: 0; }
+#stop-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 0; }
+#watch { height: 100dvh; display: flex; flex-direction: column; }
+#watch-map { flex: 1; }
+#watch [role="status"] { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); background: var(--paper); border-top: 1px solid var(--line); }
+h3 { margin: 12px 0 4px; font-size: 14px; }
+.board { margin: 0; padding-left: 24px; }
+.board li { padding: 4px 0; }
+.board span { margin-right: 12px; }
+.board b { float: right; }
+.list.scroll { max-height: 320px; overflow: auto; }
+details { margin-top: 8px; }
+summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; color: var(--primary); cursor: pointer; }
+details form { display: grid; gap: 10px; }
+details label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+details input { width: 100%; color: var(--text); font-size: 16px; }
+li.soon b { color: var(--bad); }
+/* With a place chosen, its buttons matter more than the car's. */
+#sheet:has(#chosen:not([hidden])) > .chips, #sheet:has(#chosen:not([hidden])) > #share-note { display: none; }

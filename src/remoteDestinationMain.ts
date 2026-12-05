@@ -53,6 +53,16 @@ export function registerRemoteDestinationIpc(): void {
 			return (await fetch(`${relay()}/${path}`, { method: "PUT", headers: { authorization: `Bearer ${code}` }, body, signal: AbortSignal.timeout(20000) })).ok;
 		} catch { return false; }
 	};
+	// The other exchanges with the phone (see relay/extras.mjs). Only these paths, so the pairing code is not usable elsewhere.
+	ipcMain.handle("remote:request", async (_event, method: unknown, path: unknown, body: unknown) => {
+		const code = readCode();
+		if (!relay() || !code || typeof method !== "string" || typeof path !== "string" || !["GET", "PUT", "DELETE"].includes(method)
+			|| !/^(places|music-library|music-requests|tracks|trip|watch)(\?id=[\w%.-]*)?$/.test(path)) return { ok: false };
+		try {
+			const response = await fetch(`${relay()}/${path}`, { method, headers: { authorization: `Bearer ${code}` }, body: typeof body === "string" ? body : undefined, signal: AbortSignal.timeout(20000) });
+			return { ok: response.ok, data: await response.json() as unknown };
+		} catch { return { ok: false }; }
+	});
 	ipcMain.handle("remote:send-stats", (_event, body: unknown) => upload("stats", body));
 	// The explored map grows with driving, so it goes compressed.
 	ipcMain.handle("remote:send-fog", (_event, body: unknown) => typeof body === "string" ? upload("fog", JSON.stringify({ data: gzipSync(body).toString("base64") })) : false);

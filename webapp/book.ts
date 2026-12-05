@@ -1,0 +1,40 @@
+/** The logbook's arithmetic. The phone keeps the logbook; the car only says how far it has recorded. */
+export interface Entry { id: string; type: "fuel" | "service"; date: string; odo: number; litres?: number; cost?: number; note?: string }
+export interface Reminders { wof?: string; rego?: string; serviceKm?: number }
+export interface Book { entries: Entry[]; reminders: Reminders; odometer: { km: number; carDistanceM: number } | null }
+
+export const EMPTY: Book = { entries: [], reminders: {}, odometer: null };
+
+/** The last reading typed in, plus what the car has driven since. */
+export function odometerNow(book: Book, carDistanceM: number | null): number | null {
+	if (!book.odometer) return null;
+	const since = carDistanceM === null ? 0 : Math.max(0, carDistanceM - book.odometer.carDistanceM) / 1000;
+	return Math.round(book.odometer.km + since);
+}
+
+/** Litres per 100 km over the latest run of fill-ups, taking each as filling the tank. */
+export function economy(entries: readonly Entry[]): number | null {
+	const fills = entries.filter((e) => e.type === "fuel" && e.litres).sort((a, b) => a.odo - b.odo).slice(-6);
+	if (fills.length < 2) return null;
+	const distance = fills[fills.length - 1].odo - fills[0].odo;
+	// The first fill's fuel was burnt before the distance being measured.
+	return distance > 0 ? (fills.slice(1).reduce((sum, e) => sum + e.litres!, 0) / distance) * 100 : null;
+}
+
+const SOON_DAYS = 30;
+const SOON_KM = 1000;
+
+export function dueList({ reminders }: Book, odo: number | null, today: Date): { title: string; detail: string; soon: boolean }[] {
+	const out: { title: string; detail: string; soon: boolean }[] = [];
+	const start = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+	for (const [title, date] of [["WOF", reminders.wof], ["Rego", reminders.rego]] as const) {
+		if (!date) continue;
+		const days = Math.round((Date.parse(`${date}T00:00:00Z`) - start) / 86_400_000);
+		out.push({ title, detail: days < 0 ? `Overdue by ${-days} days` : days === 0 ? "Due today" : `Due in ${days} days`, soon: days <= SOON_DAYS });
+	}
+	if (reminders.serviceKm) {
+		const left = odo === null ? null : reminders.serviceKm - odo;
+		out.push({ title: "Service", detail: left === null ? `At ${reminders.serviceKm} km` : left < 0 ? `Overdue by ${-left} km` : `Due in ${left} km`, soon: left !== null && left <= SOON_KM });
+	}
+	return out;
+}

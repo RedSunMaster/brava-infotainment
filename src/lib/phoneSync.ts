@@ -1,0 +1,68 @@
+/** What the car shares with the paired phone beyond its stats and position, shaped for the relay (relay/extras.mjs). */
+import { computeStreaks } from "./driveChallenges";
+import { driveStats, readTrips, type Trip } from "./drives";
+import type { SavedPlaces } from "./savedPlaces";
+import type { Favourite } from "./favourites";
+
+/** Off unless this driver turns it on: trip routes show where the car has been. */
+export const SHARE_TRIPS_KEY = "brava-phone-share-trips";
+/** Off unless turned on: saved places include home and work, and the leaderboard names every driver. */
+export const SHARE_PLACES_KEY = "brava-phone-share-places";
+/** The Wi-Fi network the phone's music picks are downloaded on; empty means downloading them is off. */
+export const MUSIC_NETWORK_KEY = "brava-phone-music-network";
+/** A computer without Wi-Fi control (not the car) downloads on any connection. */
+export const ANY_NETWORK = "*";
+
+const TRIPS_SENT = 10;
+const POINTS_PER_TRIP = 400;
+
+export function sharedPlaces(saved: SavedPlaces, favourites: readonly Favourite[]) {
+	const out = (label: string, item: { name: string; coords: [number, number] }, marker: string) => ({ label, name: item.name, lat: item.coords[1], lng: item.coords[0], marker });
+	return {
+		places: [
+			...(saved.home ? [out("Home", saved.home, saved.home.marker ?? "🏠")] : []),
+			...(saved.work ? [out("Work", saved.work, saved.work.marker ?? "💼")] : []),
+			...favourites.map((item) => out("", item, item.marker)),
+		],
+	};
+}
+
+/** The newest trips that still have a route, thinned to a size worth sending. */
+export function sharedTracks(trips: readonly Trip[]) {
+	return {
+		trips: trips.filter((trip) => trip.track).slice(-TRIPS_SENT).reverse().map((trip) => {
+			const track = trip.track!;
+			const step = Math.max(1, Math.ceil(track.length / 3 / POINTS_PER_TRIP));
+			const kept: number[] = [];
+			for (let i = 0; i < track.length; i += 3) if ((i / 3) % step === 0 || i === track.length - 3) kept.push(track[i], track[i + 1], track[i + 2]);
+			return { start: trip.start, distanceM: trip.distanceM, track: kept };
+		}),
+	};
+}
+
+export interface Driver { name: string; weekM: number; weekScore: number | null; streakDays: number; pacman: number }
+
+export function driverRow(name: string, trips: readonly Trip[], pacman: number, now: number): Driver {
+	const { week } = driveStats(trips, now);
+	return { name, weekM: week.distanceM, weekScore: week.averageScore, streakDays: computeStreaks(trips, now).days, pacman };
+}
+
+export interface Family { drivers: Driver[]; carDistanceM: number }
+
+/**
+ * Every driver's line for the leaderboard, and the distance recorded by all of them together (what the phone's logbook
+ * counts the odometer with). Null if any history cannot be read, so a short total is never sent.
+ */
+export async function readFamily(profiles: readonly { id: string; name: string }[], invoke: (channel: string, id: string) => Promise<unknown>, now: number): Promise<Family | null> {
+	const drivers: Driver[] = [];
+	let carDistanceM = 0;
+	for (const { id, name } of profiles) {
+		const drives = (await invoke("drives:load", id)) as { status: string; data?: unknown };
+		if (drives.status === "error") return null;
+		const trips = readTrips(drives.data);
+		const game = (await invoke("pacman:load", id)) as { status: string; data?: { score?: unknown } };
+		drivers.push(driverRow(name, trips, Number(game.data?.score) || 0, now));
+		carDistanceM += trips.reduce((sum, trip) => sum + trip.distanceM, 0);
+	}
+	return { drivers, carDistanceM };
+}

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { validCoordinates } from "../lib/locationSearch";
 
-export interface RemoteDestination { id: string; name: string; coords: [number, number] }
+export interface RemoteDestination { id: string; name: string; coords: [number, number]; stops: [number, number][] }
 export interface RemoteState { available: boolean; code: string | null; error?: string }
 export const remoteBridge = () => (window as any).electronRemote as {
 	getState: () => Promise<RemoteState>;
@@ -12,6 +12,7 @@ export const remoteBridge = () => (window as any).electronRemote as {
 	sendStats: (body: string) => Promise<boolean>;
 	sendLocation: (body: string) => Promise<boolean>;
 	sendFog: (body: string) => Promise<boolean>;
+	request: (method: "GET" | "PUT" | "DELETE", path: string, body?: string) => Promise<{ ok: boolean; data?: unknown }>;
 } | undefined;
 
 const EVERY_MS = 15000;
@@ -34,11 +35,12 @@ export function useRemoteDestination(ready: boolean, offer: (destination: Remote
 			if (busy) return;
 			busy = true;
 			try {
-				const found = (await bridge.fetch()) as { id?: unknown; name?: unknown; lat?: unknown; lng?: unknown } | null;
+				const found = (await bridge.fetch()) as { id?: unknown; name?: unknown; lat?: unknown; lng?: unknown; stops?: { lat?: unknown; lng?: unknown }[] } | null;
 				if (!found || typeof found.id !== "string" || typeof found.name !== "string" || !readyRef.current || handled.current.has(found.id)) return;
 				const coords: [number, number] = [Number(found.lng), Number(found.lat)];
 				if (!validCoordinates(coords)) return;
-				if (await offerRef.current({ id: found.id, name: found.name, coords })) {
+				const stops = (found.stops ?? []).map((stop): [number, number] => [Number(stop.lng), Number(stop.lat)]).filter(validCoordinates);
+				if (await offerRef.current({ id: found.id, name: found.name, coords, stops })) {
 					handled.current.add(found.id);
 					await bridge.done(found.id);
 				}

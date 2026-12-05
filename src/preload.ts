@@ -55,6 +55,7 @@ import { ipcRenderer } from "electron";
 	sendStats: (body: string) => ipcRenderer.invoke("remote:send-stats", body),
 	sendLocation: (body: string) => ipcRenderer.invoke("remote:send-location", body),
 	sendFog: (body: string) => ipcRenderer.invoke("remote:send-fog", body),
+	request: (method: string, path: string, body?: string) => ipcRenderer.invoke("remote:request", method, path, body),
 };
 
 // ── Phone link: notifications from the phone (see phoneLinkMain.ts) ──────────

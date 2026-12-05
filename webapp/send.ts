@@ -17,7 +17,7 @@ const TEXT: Record<Sent["state"], [string, string]> = {
 	waiting: ["Waiting for the car", "It collects it when it is running with internet."],
 	collected: ["The car has it", "Check the car's screen to start the route."],
 	replaced: ["Replaced", "Another destination was sent after this one."],
-	expired: ["No longer waiting", "Over a day has passed. If the car did not get it, send it again."],
+	expired: ["No longer waiting", "Over a week has passed. If the car did not get it, send it again."],
 };
 
 /** Shows the card, and returns what to call once something has been sent. */
