@@ -91,9 +91,10 @@ test("dock: warmth and fan steppers, five icon-only switches and a way into the 
  assert.ok(media.includes('id="dashboard-panel"') && media.includes('aria-label="Close music player"'));
  assert.ok(!html.includes("Vehicle controls are a preview"), "no preview line in the dock");
 });
+const player = (spotify, now = null) => ({ music: { spotify, now, source: "spotify", canNext: !!now }, local: { playlists: [] } });
 test("Spotify connection is unavailable while moving", () => {
- const Media = load("src/components/SpotifyPopup.tsx").default;
- const html = renderToStaticMarkup(React.createElement(Media, { spotify: { isConnected: false }, isDriving: true }));
+ const Media = load("src/components/MusicPlayer.tsx").default;
+ const html = renderToStaticMarkup(React.createElement(Media, { ...player({ isConnected: false }), isDriving: true }));
  assert.match(html, /<button[^>]*disabled/);
  assert.ok(html.includes("Connect Spotify"));
 });
@@ -114,9 +115,9 @@ test("route overview clears overlays and returns to following", () => {
 });
 
 test("expanded music player presents artwork and playback controls", () => {
- const Media = load("src/components/SpotifyPopup.tsx").default;
- const track = { name: "A song", artists: "An artist", albumName: "An album", albumArt: "https://example.com/art.jpg", durationMs: 180000, progressMs: 30000, isPlaying: true, shuffle: true, repeat: "track" };
- const html = renderToStaticMarkup(React.createElement(Media, { spotify: { isConnected: true, track, volume: 50 }, isDriving: false }));
+ const Media = load("src/components/MusicPlayer.tsx").default;
+ const track = { title: "A song", artists: "An artist", album: "An album", art: "https://example.com/art.jpg", durationMs: 180000, progressMs: 30000, playing: true, shuffle: true, repeat: "track" };
+ const html = renderToStaticMarkup(React.createElement(Media, { ...player({ isConnected: true, volume: 50 }, track), isDriving: false }));
  for (const value of ["A song", "An artist", "An album", "art.jpg", "0:30", "3:00", 'aria-label="Pause music"', 'aria-label="Previous track"', 'aria-label="Next track"', 'aria-label="Shuffle"', 'aria-label="Repeat track"', 'aria-label="Volume 50%"', 'aria-valuenow="50"', 'aria-label="Browse library"']) assert.ok(html.includes(value), value);
 });
 

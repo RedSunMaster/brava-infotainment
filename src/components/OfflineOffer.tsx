@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import DriveButton from "./DriveButton";
+import { useOnline } from "../hooks/useOnline";
 import type { LocalMusic, LocalTrack } from "../hooks/useLocalMusic";
 import { matchesContext } from "../lib/offlineLibrary";
 
@@ -8,14 +9,9 @@ interface Props { local: LocalMusic; localMode: boolean; contextUri?: string | n
 
 /** When the connection drops, offers the downloaded copy of what Spotify was playing. Never switches by itself. */
 export default function OfflineOffer({ local, localMode, contextUri, trackName, onAccept }: Props) {
-	const [online, setOnline] = useState(() => navigator.onLine);
+	const online = useOnline();
 	const [dismissed, setDismissed] = useState(false);
-	useEffect(() => {
-		const update = () => { setOnline(navigator.onLine); if (navigator.onLine) setDismissed(false); };
-		window.addEventListener("online", update);
-		window.addEventListener("offline", update);
-		return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
-	}, []);
+	useEffect(() => { if (online) setDismissed(false); }, [online]);
 	// Spotify forgets the track once its requests start failing, so keep the last one seen.
 	const last = useRef<{ contextUri: string; trackName?: string } | null>(null);
 	if (contextUri) last.current = { contextUri, trackName };

@@ -62,5 +62,13 @@ const reader = bytes => async (position, length) => bytes.subarray(position, pos
 	const pages = [{ items: [{ uri: "spotify:track:1" }, { uri: "spotify:local:x" }], nextOffset: 10 }, { items: [{ uri: "spotify:track:2" }], nextOffset: null }];
 	const all = await fetchAllTracks(async () => pages.shift(), { kind: "album", id: "a", name: "A" });
 	assert.equal(all.length, 2);
+	const { findDownload, searchLocal } = load("src/lib/localLibrary.ts");
+	const song = name => ({ path: `/music/${name}.mp3`, name });
+	const lists = [{ name: "Mine", tracks: [song("one"), song("two")] }, { name: "Trip", downloadId: "d", source: { kind: "playlist", id: "p", name: "Trip" }, tracks: [song("two")] }];
+	assert.equal(findDownload(lists, "playlist", "p").name, "Trip");
+	assert.equal(findDownload(lists, "album", "p"), undefined);
+	assert.deepEqual(searchLocal(lists, { "/music/one.mp3": { artist: "The Band" } }, "band one").map(hit => hit.index), [0]);
+	assert.equal(searchLocal(lists, {}, "two").length, 1);
+	assert.equal(searchLocal(lists, {}, "  ").length, 0);
 	console.log("Tags, queue and offline library passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

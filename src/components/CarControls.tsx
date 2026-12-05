@@ -23,11 +23,10 @@ import KeyboardArrowDownRounded from "@mui/icons-material/KeyboardArrowDownRound
 import { DEFAULT_LAYOUT, DOCK_COLUMNS, SIDE_DOCK_WIDTH, sideColumns, type DockSide, WIDGETS, addWidget, availableWidgets, canStep, dragWidget, freeCells, isStoredLayout, moveWidget, normaliseLayout, removeWidget, sizeThatFits, startColumns, stepWidgetSize, type DockLayout, type WidgetId } from "../lib/dockLayout";
 import DriveButton from "./DriveButton";
 import Marquee from "./Marquee";
-import SpotifyPopup from "./SpotifyPopup";
-import LocalMusicPanel from "./LocalMusicPanel";
-import { useLocalMusic, type LocalPlaylist } from "../hooks/useLocalMusic";
+import MusicPlayer from "./MusicPlayer";
+import { useLocalMusic } from "../hooks/useLocalMusic";
+import { useMusic } from "../hooks/useMusic";
 import OfflineOffer from "./OfflineOffer";
-import { fetchAllTracks } from "../lib/offlineLibrary";
 import QuietNotice from "./QuietNotice";
 import { useSpotify } from "../hooks/useSpotify";
 import { useKeyboard } from "../contexts/KeyboardContext";
@@ -172,7 +171,6 @@ const STATUS_BAR_HEIGHT = 48;
 
 export default function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing, onEditingChange, side = "bottom", clear = false }: Props) {
  const spotify = useSpotify();
- const [localMode, setLocalMode] = useState(false);
  const [localDucked, setLocalDucked] = useState(false);
  const spotifyRef = useRef(spotify);
  spotifyRef.current = spotify;
@@ -180,13 +178,8 @@ export default function CarControls({ overlay, isDriving, panel: tab, setPanel: 
  // The level Spotify itself should play at. With the system output as the master, Spotify stays at full and the system volume
  // does the work (so it also works when Spotify is not connected); without one, Spotify's own volume is the master.
  const musicTarget = master.system ? 100 : outputLevel(master.level);
- const resync = async (playlist: LocalPlaylist) => {
-  if (!playlist.source) return;
-  try { await local.downloadPlaylist(playlist.source.name, await fetchAllTracks(spotifyRef.current.fetchCollectionTracks, playlist.source), playlist.source); }
-  catch (cause) { local.setError(cause instanceof Error ? cause.message : "Could not re-sync the playlist."); }
- };
- const beforeLocalPlay = async () => { if (spotifyRef.current.track?.isPlaying) await spotifyRef.current.pause().catch((): void => {}); };
  const local = useLocalMusic(localDucked ? duckedVolume(musicTarget, voiceLevels.get().music) : musicTarget);
+ const music = useMusic(spotify, local);
  const musicTargetRef = useRef(musicTarget);
  musicTargetRef.current = musicTarget;
  // True while a spoken prompt has the music lowered.
@@ -223,7 +216,9 @@ export default function CarControls({ overlay, isDriving, panel: tab, setPanel: 
  const [airflowNote, setAirflowNote] = useState<string | null>(null);
  useEffect(() => { if (!error) return; const timer = window.setTimeout(() => setError(null), 6000); return () => window.clearTimeout(timer); }, [error]);
  useEffect(() => { if (!airflowNote) return; const timer = window.setTimeout(() => setAirflowNote(null), 1800); return () => window.clearTimeout(timer); }, [airflowNote]);
- const ready = localMode ? local.current !== null : spotify.isConnected && spotify.track !== null;
+ const isLocal = music.source === "local";
+ const playing = !!music.now?.playing;
+ const canPlay = isLocal || spotify.isConnected;
  async function mediaAction(action: () => Promise<void>) {
   setError(null);
   try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : "Playback unavailable. Try again."); }
@@ -311,8 +306,8 @@ export default function CarControls({ overlay, isDriving, panel: tab, setPanel: 
    case "recirculate": return <Switch bar={barEdge} caption={caption("Recirculate")} className={className} label={`Recirculate cabin air${suffix}`} pressed={recirculate} onClick={() => setRecirculate(!recirculate)}><RecirculateIcon width={46} height={46} fill="currentColor" /></Switch>;
    case "demist": return <Switch bar={barEdge} caption={caption("Demist")} className={className} label={`Rear demist${suffix}`} pressed={rearDemist} onClick={() => setRearDemist(!rearDemist)}><RearDefrostIcon width={46} height={46} fill="currentColor" /></Switch>;
    case "ac": return <Switch bar={barEdge} caption={caption("A/C")} className={className} label={`Air conditioning${suffix}`} pressed={ac} onClick={() => setAc(!ac)}><AcUnitRounded /></Switch>;
-   case "playPause": return <Switch bar={barEdge} caption={caption((localMode ? local.playing : spotify.track?.isPlaying) ? "Pause" : "Play")} className={className} disabled={localMode ? !local.current : !spotify.isConnected} label={(localMode ? local.playing : spotify.track?.isPlaying) ? "Pause music" : "Play music"} onClick={() => void mediaAction(localMode ? (local.playing ? local.pause : async () => { await beforeLocalPlay(); await local.play(); }) : (spotify.track?.isPlaying ? spotify.pause : spotify.play))}>{(localMode ? local.playing : spotify.track?.isPlaying) ? <PauseRounded /> : <PlayArrowRounded />}</Switch>;
-   case "nextTrack": return <Switch bar={barEdge} caption={caption("Next")} className={className} disabled={!ready} label="Next track" onClick={() => void mediaAction(localMode ? async () => { await beforeLocalPlay(); await local.next(); } : spotify.next)}><SkipNextRounded /></Switch>;
+   case "playPause": return <Switch bar={barEdge} caption={caption(playing ? "Pause" : "Play")} className={className} disabled={!canPlay} label={playing ? "Pause music" : "Play music"} onClick={() => void mediaAction(playing ? music.pause : music.play)}>{playing ? <PauseRounded /> : <PlayArrowRounded />}</Switch>;
+   case "nextTrack": return <Switch bar={barEdge} caption={caption("Next")} className={className} disabled={!music.canNext} label="Next track" onClick={() => void mediaAction(music.next)}><SkipNextRounded /></Switch>;
    case "hazards": return <Switch bar={barEdge} caption={caption("Hazards")} className={className} tone="error" label={`Hazard lights${suffix}`} pressed={hazards} onClick={() => setHazards(!hazards)}><WarningAmberRounded /></Switch>;
   }
  };
@@ -352,22 +347,22 @@ export default function CarControls({ overlay, isDriving, panel: tab, setPanel: 
  <Box component="footer" data-dock aria-label="Dashboard controls" sx={{ position: "absolute", bottom: 0, left: side === "left" ? SIDE_DOCK_WIDTH : 0, right: side === "right" ? SIDE_DOCK_WIDTH : 0, zIndex: 20, display: "flex", flexDirection: "column", gap: 0, p: 0, pointerEvents: "none", "& > *": { pointerEvents: "auto" } }}>
   {hazards && <HazardOverlay />}
   {overlay && <Box sx={{ alignSelf: "flex-end", px: 2, pb: 1.5, "&&": { pointerEvents: "none" } }}>{overlay}</Box>}
-  <OfflineOffer local={local} localMode={localMode} contextUri={spotify.track?.contextUri} trackName={spotify.track?.name} onAccept={async (tracks, index) => { await beforeLocalPlay(); setLocalMode(true); await local.playList(tracks, index); }} />
+  <OfflineOffer local={local} localMode={isLocal} contextUri={spotify.track?.contextUri} trackName={spotify.track?.name} onAccept={music.playLocal} />
   {error && <Box sx={{ mx: 2, mb: 1.5 }}><QuietNotice onClose={() => setError(null)}>{error}</QuietNotice></Box>}
   {tab && <Box role="region" id="dashboard-panel" data-map-obstruction aria-label="media controls" sx={{ maxHeight: "min(50vh, 760px)", overflowY: "auto", position: "relative", mx: 2, mb: 1.5, bgcolor: (theme) => alpha(theme.palette.background.paper, 0.92), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8, p: 1.5 }}>
-   {localMode ? <LocalMusicPanel music={local} isDriving={isDriving} onSpotify={() => { void local.pause(); setLocalMode(false); }} onClose={() => setTab(null)} beforePlay={beforeLocalPlay} canResync={spotify.isConnected && !isDriving && local.download?.state !== "running"} onResync={resync} /> : <SpotifyPopup spotify={spotify} onDownload={local.downloadPlaylist} downloadRunning={local.download?.state === "running"} isDriving={isDriving} onClose={() => setTab(null)} onLocal={() => setLocalMode(true)} />}
+   <MusicPlayer music={music} local={local} isDriving={isDriving} onClose={() => setTab(null)} />
   </Box>}
   {/* The music card floats over the map and is hidden while the full player is open (the player has its own volume); tap the track to open it. */}
   {tab !== "media" && <Box sx={{ alignSelf: "stretch", display: "flex", alignItems: "center", mx: 2, mb: 1.5, bgcolor: (theme) => alpha(theme.palette.background.paper, 0.92), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 6, px: 1.5, py: 1, gap: 1, "& .MuiButton-root": { minHeight: 80 } }}>
-   {localMode ? <><DriveButton color="inherit" aria-label="Open music player" onClick={() => setTab("media")} sx={{ flex: 1, justifyContent: "flex-start", fontSize: 24 }}>{local.artUrl && <Box component="img" src={local.artUrl} alt="" sx={{ width: 64, height: 64, objectFit: "cover", borderRadius: 2, mr: 1.5, flexShrink: 0 }} />}{(local.current && local.tags[local.current.path]?.title) || local.current?.name || "Offline music"}</DriveButton><DriveButton disabled={!local.current} onClick={() => void (local.playing ? local.pause() : beforeLocalPlay().then(local.play))} aria-label={local.playing ? "Pause music" : "Play music"}>{local.playing ? <PauseRounded /> : <PlayArrowRounded />}</DriveButton><DriveButton disabled={!local.queue.length} onClick={() => void beforeLocalPlay().then(local.next)} aria-label="Next track"><SkipNextRounded /></DriveButton><MasterVolume /></> : spotify.isConnected ? <>
-    {spotify.track?.albumArt && <Box component="img" src={spotify.track.albumArt} alt="" sx={{ width: 88, height: 88, objectFit: "cover", borderRadius: 2, flexShrink: 0 }} />}
-    <DriveButton color="inherit" aria-label="Expand music player" onClick={() => { hideKeyboard(); setTab(tab === "media" ? null : "media"); }} sx={{ flex: "1 1 auto", minWidth: 0, justifyContent: "flex-start", textAlign: "left", py: 0.5 }}><Box sx={{ minWidth: 0, width: "100%", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 0.25 }}><Marquee sx={{ fontSize: 32, fontWeight: 800, lineHeight: 1.2 }}>{spotify.track?.name ?? "Music"}</Marquee><Marquee sx={{ fontSize: 26, fontWeight: 500, lineHeight: 1.2, color: "text.secondary" }}>{spotify.track ? spotify.track.artists : "No active playback"}</Marquee></Box></DriveButton>
-    <DriveButton color="inherit" disabled={!spotify.isConnected} aria-label={spotify.track?.isPlaying ? "Pause music" : "Play music"} onClick={() => mediaAction(spotify.track?.isPlaying ? spotify.pause : spotify.play)}>{spotify.track?.isPlaying ? <PauseRounded /> : <PlayArrowRounded />}</DriveButton>
-    <DriveButton color="inherit" disabled={!ready} aria-label="Next track" onClick={() => mediaAction(spotify.next)}><SkipNextRounded /></DriveButton>
+   {canPlay ? <>
+    {music.now?.art && <Box component="img" src={music.now.art} alt="" sx={{ width: 88, height: 88, objectFit: "cover", borderRadius: 2, flexShrink: 0 }} />}
+    <DriveButton color="inherit" aria-label="Expand music player" onClick={() => { hideKeyboard(); setTab(tab === "media" ? null : "media"); }} sx={{ flex: "1 1 auto", minWidth: 0, justifyContent: "flex-start", textAlign: "left", py: 0.5 }}><Box sx={{ minWidth: 0, width: "100%", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 0.25 }}><Marquee sx={{ fontSize: 32, fontWeight: 800, lineHeight: 1.2 }}>{music.now?.title ?? "Music"}</Marquee><Marquee sx={{ fontSize: 26, fontWeight: 500, lineHeight: 1.2, color: "text.secondary" }}>{music.now ? music.now.artists || "On this car" : "No active playback"}</Marquee></Box></DriveButton>
+    <DriveButton color="inherit" aria-label={playing ? "Pause music" : "Play music"} onClick={() => mediaAction(playing ? music.pause : music.play)}>{playing ? <PauseRounded /> : <PlayArrowRounded />}</DriveButton>
+    <DriveButton color="inherit" disabled={!music.canNext} aria-label="Next track" onClick={() => mediaAction(music.next)}><SkipNextRounded /></DriveButton>
     <Box sx={{ width: "1px", alignSelf: "stretch", my: 1.5, bgcolor: "divider", mx: 0.5 }} />
     <MasterVolume />
     <DriveButton color="inherit" aria-label="Open full music player" onClick={() => { hideKeyboard(); setTab("media"); }} sx={{ minWidth: 0, flex: "0 0 72px" }}><ExpandLessRounded /></DriveButton>
-   </> : <><DriveButton color="inherit" aria-label="Open music player" onClick={() => { hideKeyboard(); setTab(tab === "media" ? null : "media"); }} sx={{ justifyContent: "flex-start", gap: 1, fontSize: 24 }}><MusicNoteRounded /> Connect Spotify</DriveButton><Box sx={{ flex: 1 }} /><MasterVolume /></>}
+   </> : <><DriveButton color="inherit" aria-label="Open music player" onClick={() => { hideKeyboard(); setTab(tab === "media" ? null : "media"); }} sx={{ justifyContent: "flex-start", gap: 1, fontSize: 24 }}><MusicNoteRounded /> {local.playlists.length ? "Music on this car" : "Connect Spotify"}</DriveButton><Box sx={{ flex: 1 }} /><MasterVolume /></>}
   </Box>}
   {editing && <Box role="region" data-map-obstruction aria-label="Customise dock" sx={{ mx: 2, mb: 1.5, p: 2, display: "grid", gap: 1.5, maxHeight: "min(45vh, 460px)", overflowY: "auto", bgcolor: (theme) => alpha(theme.palette.background.paper, 0.95), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8 }}>
    <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
