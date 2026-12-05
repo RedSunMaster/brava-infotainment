@@ -7,8 +7,24 @@ body { background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, sans
 button, input { font: inherit; color: inherit; border-radius: 12px; border: 1px solid var(--line); background: var(--paper); min-height: 48px; padding: 0 16px; }
 button { font-weight: 600; }
 button.primary, button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
-#pair { max-width: 420px; margin: 0 auto; padding: 48px 20px; }
-#pair-form { display: grid; gap: 12px; }
+#pair { --bg: #0b0805; --paper: #17110b; --text: #f7efe3; --muted: #b3a390; --line: #3a2a18; --primary: #ffa032; --on-primary: #1a0f02; color-scheme: dark; min-height: 100dvh; display: flex; flex-direction: column; gap: 24px; padding: calc(40px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom)); max-width: 440px; margin: 0 auto; color: var(--text); }
+body:has(#pair:not([hidden])) { background: #0b0805; }
+#pair header { text-align: center; color: var(--muted); }
+#wordmark { width: 100%; max-width: 300px; overflow: visible; }
+#wordmark .lit { fill: #ffb347; filter: drop-shadow(0 0 0.35px #ff8a1f); }
+#wordmark .off { fill: #1f160d; }
+#pair ol { margin: 0; padding: 16px 16px 16px 40px; background: var(--paper); border: 1px solid var(--line); border-radius: 16px; display: grid; gap: 8px; }
+#pair li::marker { color: var(--primary); font-weight: 700; }
+#pair-form { display: grid; gap: 10px; }
+#pair-form label { display: flex; justify-content: space-between; font-weight: 600; }
+#code-count { color: var(--muted); font-weight: 400; }
+#code { width: 100%; min-height: 64px; text-align: center; font: 600 clamp(18px, 5.6vw, 24px) ui-monospace, monospace; letter-spacing: 1px; text-transform: uppercase; }
+#code:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
+#pair-error { margin: 0; color: #ffb4a8; }
+#pair-error:empty { display: none; }
+#pair-button { min-height: 56px; }
+#pair-button:disabled { opacity: 0.45; }
+#pair footer { margin-top: auto; display: grid; text-align: center; color: var(--muted); }
 #main { height: 100dvh; display: flex; flex-direction: column; }
 #map-view { position: relative; flex: 1; min-height: 0; }
 #map { position: absolute; inset: 0; }

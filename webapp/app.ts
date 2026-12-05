@@ -1,8 +1,6 @@
 import mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
 import "./styles.css";
-import "./manifest.webmanifest";
-import "./icon.svg";
 import { DEV_ORIGIN } from "../src/constants";
 import { ambientAppearance } from "../src/lib/ambientTheme";
 import { resolveLocation, searchLocations, type Coordinates, type LocationResult } from "../src/lib/locationSearch";
@@ -10,15 +8,13 @@ import { MAP_STYLE, applyMapAppearance, applyTerrain } from "../src/lib/mapStyle
 import { element, renderStats } from "./stats";
 import { shuttleLayer, type CarPosition } from "./shuttle";
 import { fogView } from "./fog";
+import { setupPairing } from "./pairing";
 
 const KEY = "brava-pairing-code";
 let token = "";
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const manifest = element("link");
-manifest.rel = "manifest";
-manifest.href = "/manifest.webmanifest";
-document.head.append(manifest);
+if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js");
 
 let code = localStorage.getItem(KEY) ?? "";
 let position: Coordinates = DEV_ORIGIN;
@@ -192,10 +188,7 @@ async function loadMap() {
 	}
 }
 
-$("pair-form").addEventListener("submit", (event) => {
-	event.preventDefault();
-	const typed = $<HTMLInputElement>("code").value.replace(/[\s-]/g, "").toUpperCase();
-	if (!/^[0-9A-HJKMNP-TV-Z]{16}$/.test(typed)) { $("pair-error").textContent = "That code is not complete. It has 16 characters."; return; }
+setupPairing((typed) => {
 	code = typed;
 	localStorage.setItem(KEY, code);
 	start();

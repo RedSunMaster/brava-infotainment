@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { handle } from "./worker.mjs";
 
-const TYPES = { html: "text/html", js: "text/javascript", svg: "image/svg+xml", webmanifest: "application/manifest+json", glb: "model/gltf-binary", jpg: "image/jpeg" };
+const TYPES = { html: "text/html", js: "text/javascript", svg: "image/svg+xml", webmanifest: "application/manifest+json", glb: "model/gltf-binary", jpg: "image/jpeg", png: "image/png" };
 
 /** The part of Cloudflare's D1 interface the worker uses. */
 export function memoryDb() {

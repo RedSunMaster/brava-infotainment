@@ -11,7 +11,7 @@ module.exports = {
 		rules: [
 			{ test: /\.ts$/, exclude: /node_modules/, use: { loader: "ts-loader", options: { transpileOnly: true, compilerOptions: { module: "esnext" } } } },
 			{ test: /\.css$/, use: ["style-loader", "css-loader"] },
-			{ test: /\.(webmanifest|svg|glb|jpg)$/, type: "asset/resource", generator: { filename: "[name][ext]" } },
+			{ test: /\.(glb|jpg)$/, type: "asset/resource", generator: { filename: "[name][ext]" } },
 		],
 	},
 	plugins: [
