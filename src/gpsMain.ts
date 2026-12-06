@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { createConnection, type Socket } from "net";
+import { aidingUpdate, setAidingReporter } from "./gpsAiding";
 import type { GpsDebugSnapshot } from "./lib/gpsDebug";
 
 const GPSD_HOST = "localhost";
@@ -20,7 +21,9 @@ const debug: GpsDebugSnapshot = {
 	devices: [],
 	tpv: null,
 	sky: null,
+	aiding: null,
 };
+setAidingReporter((text) => { debug.aiding = text; });
 
 let shuttingDown = false;
 app.on("before-quit", () => { shuttingDown = true; });
@@ -80,6 +83,14 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 				device: str(msg.device),
 				receivedAt: Date.now(),
 			};
+			aidingUpdate({
+				device: debug.devices[0]?.path ?? null,
+				mode: debug.tpv.mode,
+				lat: debug.tpv.lat,
+				lon: debug.tpv.lon,
+				alt: debug.tpv.alt,
+				used: debug.sky?.satellites.filter((s) => s.used).length ?? 0,
+			});
 			win.webContents.send("gps-update", {
 				lat: msg.lat ?? null,
 				lon: msg.lon ?? null,

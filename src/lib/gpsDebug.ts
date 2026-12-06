@@ -43,6 +43,8 @@ export interface GpsDebugSnapshot {
 		device: string | null;
 		receivedAt: number;
 	} | null;
+	/** What the app last did to give the receiver its satellite database back, or to save it. */
+	aiding: string | null;
 	sky: {
 		satellites: GpsDebugSatellite[];
 		hdop: number | null;
