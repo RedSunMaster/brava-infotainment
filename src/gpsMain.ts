@@ -90,7 +90,13 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 			});
 			break;
 		case "SKY": {
-			const sats: any[] = Array.isArray(msg.satellites) ? msg.satellites : [];
+			// gpsd sends two kinds of SKY each cycle: the satellite list, and a short one with only the DOP values. The short one says
+			// nothing about the satellites, so it must not replace the list (it used to, and the panel showed 0 satellites).
+			if (!Array.isArray(msg.satellites)) {
+				if (debug.sky) debug.sky = { ...debug.sky, hdop: num(msg.hdop) ?? debug.sky.hdop, vdop: num(msg.vdop) ?? debug.sky.vdop, pdop: num(msg.pdop) ?? debug.sky.pdop };
+				break;
+			}
+			const sats: any[] = msg.satellites;
 			debug.sky = {
 				satellites: sats.map((s) => ({
 					prn: num(s.PRN) ?? 0,
