@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useLibraryHeight } from "../hooks/useLibraryHeight";
 import { Box, LinearProgress, Slider, Typography } from "@mui/material";
 import MusicNoteRounded from "@mui/icons-material/MusicNoteRounded";
 import SkipPreviousRounded from "@mui/icons-material/SkipPreviousRounded";
@@ -20,7 +21,7 @@ import MusicLibrary from "./MusicLibrary";
 import MasterVolume from "./MasterVolume";
 import { useKeyboard } from "../contexts/KeyboardContext";
 
-interface Props { music: Music; local: LocalMusic; isDriving: boolean; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void }
+interface Props { music: Music; local: LocalMusic; isDriving: boolean; navigating?: boolean; onLibraryChange?: (open: boolean) => void; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void }
 function formatTime(ms: number) {
  const seconds = Math.max(0, Math.floor(ms / 1000));
  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -29,10 +30,13 @@ function formatTime(ms: number) {
 const STEP_BUTTON = { bgcolor: "surface.main", borderRadius: 3, "&:hover": { bgcolor: "surface.main" }, "& .MuiSvgIcon-root": { fontSize: 34 } } as const;
 const TRANSPORT = { minHeight: 72, minWidth: 0, borderRadius: 3, "& .MuiSvgIcon-root": { fontSize: 44 } } as const;
 /** The one music player: the same controls whether the song comes from Spotify or from the car. */
-export default function MusicPlayer({ music, local, isDriving, onClose }: Props) {
+export default function MusicPlayer({ music, local, isDriving, navigating = false, onLibraryChange, onClose }: Props) {
  const [libraryOpen, setLibraryOpen] = useState(false);
  const [error, setError] = useState<string | null>(null);
- const { hideKeyboard } = useKeyboard();
+ const { hideKeyboard, isVisible: keyboard } = useKeyboard();
+ const root = useRef<HTMLDivElement>(null);
+ const library = useLibraryHeight(root, libraryOpen, navigating, keyboard);
+ useEffect(() => { onLibraryChange?.(libraryOpen); return () => onLibraryChange?.(false); }, [libraryOpen]); // eslint-disable-line react-hooks/exhaustive-deps
  useEffect(() => () => hideKeyboard(), [hideKeyboard]);
  async function run(action: () => Promise<void>) {
   setError(null);
@@ -42,8 +46,8 @@ export default function MusicPlayer({ music, local, isDriving, onClose }: Props)
  const isLocal = music.source === "local";
  const problem = error || (isLocal ? local.error : spotify.error);
  const usable = isLocal || spotify.isConnected;
- return <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, minHeight: 0 }}>
-  {libraryOpen ? <Box sx={{ height: "min(42vh, 650px)", minHeight: 240 }}><MusicLibrary music={music} local={local} isDriving={isDriving} onBack={() => { hideKeyboard(); setLibraryOpen(false); }} /></Box> : <>
+ return <Box ref={root} sx={{ display: "flex", flexDirection: "column", gap: 1.5, minHeight: 0 }}>
+  {libraryOpen ? <Box sx={{ height: library.height - library.lift, mb: `${library.lift}px` }}><MusicLibrary music={music} local={local} isDriving={isDriving} onBack={() => { hideKeyboard(); setLibraryOpen(false); }} /></Box> : <>
    {/* Header: artwork, what is playing, the library, and the way out, all on one row. */}
    <Box sx={{ display: "flex", gap: 2, alignItems: "center", minWidth: 0 }}>
     <Box sx={{ width: 80, height: 80, borderRadius: 2, bgcolor: "action.hover", flexShrink: 0, overflow: "hidden", display: "grid", placeItems: "center" }}>

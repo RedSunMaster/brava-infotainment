@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { masterVolume } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
 import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong } from "../lib/spotifySelection";
+import { skipsTo, splitQueue } from "../lib/queueSplit";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
 export type { SpotifyEpisode, SpotifyShow } from "../lib/spotifyShows";
 
@@ -200,10 +201,18 @@ export interface UseSpotifyReturn {
 	next: () => Promise<void>;
 	previous: () => Promise<void>;
 	toggleShuffle: () => Promise<void>;
+	shuffleOn: () => Promise<void>;
 	cycleRepeat: () => Promise<void>;
 	fetchQueue: () => Promise<void>; // ← new
+	/** Shows a tapped song as playing at once; call cancelAnnounce if it then fails to start. */
+	announceTrack: (item: SpotifyQueueItem) => void;
+	cancelAnnounce: () => void;
+	/** Jumps ahead to a song shown in the queue (`shownAt` counts from 0 over the added songs and those after them). */
+	skipToQueued: (uri: string, shownAt: number) => Promise<void>;
 	/** The song playing now, as the queue sees it. */
 	queueNow: SpotifyQueueItem | null;
+	/** Songs added from the car that are still waiting; `queue` is what follows them. */
+	queueAdded: SpotifyQueueItem[];
 	/** Spotify cannot remove or reorder its queue through the Web API. */
 	removeFromQueue: (index: number) => Promise<void>;
 	/** Move a song in "Next up" to the front. */
@@ -279,6 +288,15 @@ function trackFromSdkState(state: any): SpotifyTrack | null {
 		contextUri: state.context?.uri ?? null,
 		repeat: state.repeat_mode === 2 ? "track" : state.repeat_mode === 1 ? "context" : "off",
 	};
+}
+
+/** Songs added to the queue from the car, kept across restarts (Spotify keeps its queue too). */
+const ADDED_KEY = "brava-queue-added";
+function readAdded(): string[] {
+	try { const value = JSON.parse(localStorage.getItem(ADDED_KEY) ?? "[]"); return Array.isArray(value) ? value.filter(uri => typeof uri === "string") : []; } catch { return []; }
+}
+function storeAdded(uris: string[]): void {
+	try { localStorage.setItem(ADDED_KEY, JSON.stringify(uris)); } catch { /* They just show with the rest of the queue. */ }
 }
 
 const initialPlayerVolume = () => Math.round(100 * appScale(masterVolume.get()));
@@ -494,12 +512,38 @@ export function useSpotify(): UseSpotifyReturn {
 			next: (data.queue as any[]).filter(item => item?.uri).slice(0, 30).map(asQueueItem),
 		};
 	}, [spotifyFetch]);
+	const [queueAdded, setQueueAdded] = useState<SpotifyQueueItem[]>([]);
 	const fetchQueue = useCallback(async () => {
 		setIsLibraryLoading(true);
 		const data = await readQueue();
-		if (data) { setQueue(data.next); setQueueNow(data.now); }
+		if (data) {
+			const { added, rest } = splitQueue(data.next, readAdded());
+			storeAdded(added.map(item => item.uri));
+			setQueueAdded(added); setQueue(rest); setQueueNow(data.now);
+		}
 		setIsLibraryLoading(false);
 	}, [readQueue]);
+
+	// Jumping ahead in the queue is pressing "next" that many times: starting the song by itself would throw away the playlist behind it.
+	const skippingRef = useRef(false);
+	const skipToQueued = useCallback(async (uri: string, shownAt: number) => {
+		if (skippingRef.current) return;
+		skippingRef.current = true;
+		try {
+			const current = await readQueue();
+			const count = current ? skipsTo(current.next, uri, shownAt) : 0;
+			if (!count) throw new Error("That song is no longer in the queue.");
+			for (let i = 0; i < count; i++) {
+				await spotifyFetch("/me/player/next", "POST");
+				// Presses sent too close together are merged into one.
+				await new Promise(resolve => setTimeout(resolve, 350));
+			}
+			await new Promise(resolve => setTimeout(resolve, 600));
+		} finally {
+			skippingRef.current = false;
+			await fetchQueue();
+		}
+	}, [readQueue, spotifyFetch, fetchQueue]);
 
 	// Playlists come a page at a time (the first one small, so it shows at once); the rest load as you scroll.
 	const PLAYLIST_PAGE = 18;
@@ -608,22 +652,40 @@ export function useSpotify(): UseSpotifyReturn {
 
 	// ── Polling: fetch current playback every 3 s ────────────────────────────
 
+	// The song just tapped is shown at once, before Spotify has started it. Reports of the old song are ignored until the new one arrives
+	// (or a few seconds pass), so the display does not flick back.
+	const announcedRef = useRef<{ id: string; until: number } | null>(null);
+	const showTrack = useCallback((next: SpotifyTrack | null) => {
+		const held = announcedRef.current;
+		if (held) {
+			if (next?.id === held.id || Date.now() > held.until) announcedRef.current = null;
+			else return;
+		}
+		setTrack(next);
+	}, []);
+	const announceTrack = useCallback((item: SpotifyQueueItem) => {
+		announcedRef.current = { id: item.id, until: Date.now() + 8000 };
+		setTrack(previous => ({ id: item.id, name: item.name, artists: item.artists, albumName: "", albumArt: item.albumArt, durationMs: item.durationMs, progressMs: 0, isPlaying: true, shuffle: previous?.shuffle ?? false, repeat: previous?.repeat ?? "off", contextUri: previous?.contextUri ?? null }));
+	}, []);
+	/** The song did not start after all: go back to what Spotify says is playing. */
+	const cancelAnnounce = useCallback(() => { announcedRef.current = null; }, []);
+
 	const fetchPlayback = useCallback(async () => {
 		// When this app is the active player, read it locally: no network round trip, so no lag or stale values.
 		const local = playerRef.current ? await playerRef.current.getCurrentState().catch((): null => null) : null;
 		if (local) {
 			activeDeviceRef.current = ownDeviceRef.current;
-			setTrack(trackFromSdkState(local));
+			showTrack(trackFromSdkState(local));
 			if (!volumeSettleRef.current) void playerRef.current!.getVolume().then((v) => { if (!volumeSettleRef.current && typeof v === "number") setVolumeState(Math.round(v * 100)); }).catch((): void => undefined);
 			return;
 		}
 		const data = await spotifyFetch("/me/player?additional_types=episode");
 		activeDeviceRef.current = data?.device?.id ?? null;
 		if (!data?.item) {
-			setTrack(null);
+			showTrack(null);
 			return;
 		}
-		setTrack({
+		showTrack({
 			id: data.item.id,
 			name: data.item.name,
 			artists: data.item.show ? data.item.show.publisher ?? "" : (data.item.artists ?? [])
@@ -691,7 +753,7 @@ export function useSpotify(): UseSpotifyReturn {
 				volume: initialPlayerVolume() / 100,
 			});
 			player.addListener("player_state_changed", state => {
-				if (!cancelled && state) setTrack(trackFromSdkState(state));
+				if (!cancelled && state) showTrack(trackFromSdkState(state));
 			});
 			player.addListener("ready", ({ device_id }) => { ownDeviceRef.current = device_id; setOwnReady(true); });
 			player.addListener("not_ready", () => { ownDeviceRef.current = null; setOwnReady(false); });
@@ -857,6 +919,14 @@ export function useSpotify(): UseSpotifyReturn {
 		[inApp, onCarDevice, spotifyFetch],
 	);
 
+	/** Shuffle on for what has just been started. The player can take a moment to count as active, so a first refusal is retried. */
+	const shuffleOn = useCallback(async () => {
+		const send = async () => { await spotifyFetch(await onCarDevice("/me/player/shuffle?state=true"), "PUT"); };
+		try { await send(); }
+		catch { await new Promise(resolve => setTimeout(resolve, 1200)); await send(); }
+		setTrack((t) => t && { ...t, shuffle: true });
+	}, [spotifyFetch, onCarDevice]);
+
 	const playTrack = useCallback(
 		async (uri: string) => {
 			await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", { uris: [uri] });
@@ -925,6 +995,7 @@ export function useSpotify(): UseSpotifyReturn {
 
 	const addToQueue = useCallback(async (uri: string) => {
 		await spotifyFetch(await onCarDevice(`/me/player/queue?uri=${encodeURIComponent(uri)}`), "POST");
+		storeAdded([...readAdded(), uri].slice(-50));
 	}, [spotifyFetch, onCarDevice]);
 
 	const queueEditingUnavailable = useCallback(async () => {
@@ -992,9 +1063,14 @@ export function useSpotify(): UseSpotifyReturn {
 		next,
 		previous,
 		toggleShuffle,
+		shuffleOn,
 		cycleRepeat,
 		fetchQueue,
+		announceTrack,
+		cancelAnnounce,
+		skipToQueued,
 		queueNow,
+		queueAdded,
 		removeFromQueue,
 		moveToNext,
 		playNext,
