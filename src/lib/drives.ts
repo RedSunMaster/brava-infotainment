@@ -57,6 +57,10 @@ const TRACK_SPACING_M = 20;
 const TRACK_MAX_POINTS = 1200;
 /** A jump faster than a car can go is a GPS glitch, not distance driven. */
 const MAX_PLAUSIBLE_MS = 70;
+/** A trip that ends further from where it began than the distance driven allows, or that topped a car's possible speed, was a GPS glitch. */
+const MAX_TRIP_SPEED_MS = 60;
+const STRAIGHT_LINE_SLACK = 1.3;
+const STRAIGHT_LINE_SLACK_M = 200;
 
 export const newTripId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
@@ -235,6 +239,7 @@ export class TripRecorder {
 		const distance = trimStill ? c.stillDistanceM : c.distanceM;
 		const movingS = trimStill ? c.stillMovingS : c.movingS;
 		if (distance < MIN_TRIP_M || movingS < MIN_TRIP_MOVING_S) return null;
+		if (c.maxSpeed > MAX_TRIP_SPEED_MS || distanceM(c.from, endPos) > distance * STRAIGHT_LINE_SLACK + STRAIGHT_LINE_SLACK_M) return null;
 		const track = trimStill ? c.track.slice(0, Math.min(c.stillTrackLength, c.track.length)) : c.track;
 		const seconds = Math.round((endAt - c.startedAt) / 1000);
 		track.push(round5(endPos[0]), round5(endPos[1]), seconds);

@@ -85,6 +85,7 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 				lon: msg.lon ?? null,
 				speed: msg.speed ?? 0,
 				track: msg.track ?? null,
+				err: num(msg.eph) ?? (Math.max(num(msg.epx) ?? 0, num(msg.epy) ?? 0) || null),
 				mode: msg.mode ?? 0,
 			});
 			break;

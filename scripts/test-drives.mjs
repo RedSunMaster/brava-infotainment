@@ -324,3 +324,19 @@ test("race labels and the records of routes driven more than once", () => {
 	assert.equal(records[0].runs, 3);
 	assert.equal(records[0].wins, 1);
 });
+
+test("a trip whose position jumped away (a GPS glitch) is not recorded, a real one still is", () => {
+	const recorder = new TripRecorder();
+	const run = drive(recorder, 1_700_000_000_000, 0, [{ seconds: 3, speed: 0 }, ...ramp(0, 14), { seconds: 60, speed: 14 }]);
+	// The receiver suddenly reports a place 5 km away and the car "stops" there.
+	let t = run.t;
+	for (let i = 0; i < STILL_END_S + 10; i++) { t += 1000; const r = recorder.fix(t, at(run.x + 5000), i === 0 ? 14 : 0, 90, null); if (r.finished) run.finished.push(r.finished); }
+	assert.equal(run.finished.length, 0);
+	assert.equal(steadyTrip().distanceM > 3000, true);
+});
+
+test("a trip faster than any car is not recorded", () => {
+	const recorder = new TripRecorder();
+	const run = drive(recorder, 1_700_000_000_000, 0, [{ seconds: 3, speed: 0 }, ...ramp(0, 14), { seconds: 100, speed: 14 }, { seconds: 2, speed: 80 }, ...ramp(14, 0), { seconds: STILL_END_S + 10, speed: 0 }]);
+	assert.equal(run.finished.length, 0);
+});
