@@ -145,7 +145,6 @@ export default function GpsDebugPanel({ active, status }: { active: boolean; sta
 
 			<Group title="Position">
 				<Row label="Fix" value={fixLabel} tone={fixTone} />
-				<Row label="Satellite memory" value={d.aiding ?? "Not used yet"} />
 				<Row label="Last position" value={tpv ? ago(now, tpv.receivedAt) : "never"} />
 				<Row label="Latitude" value={fmt(tpv?.lat, 6, "°")} />
 				<Row label="Longitude" value={fmt(tpv?.lon, 6, "°")} />
