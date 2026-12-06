@@ -739,6 +739,7 @@ export function useSpotify(): UseSpotifyReturn {
 		if (!hasToken || !inApp) return;
 		let player: SpotifyPlayer | null = null;
 		let cancelled = false;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
 		const start = () => {
 			if (cancelled || !window.Spotify) return;
 			player = new window.Spotify.Player({
@@ -775,20 +776,32 @@ export function useSpotify(): UseSpotifyReturn {
 				});
 			}
 			playerRef.current = player;
-			void player.connect();
+			// Connecting fails quietly when the network is not up yet at start-up (normal in a car): try again until it works.
+			const connectWithRetry = (delay: number) => {
+				void player?.connect().then(ok => {
+					if (!ok && !cancelled) retryTimer = setTimeout(() => connectWithRetry(Math.min(delay * 2, 30_000)), delay);
+				}).catch((): void => undefined);
+			};
+			connectWithRetry(2000);
+		};
+		// The SDK script also comes from the internet: with no network at start-up it failed once and was never fetched again,
+		// so the in-app player never started ("The car player is starting" for ever).
+		const loadScript = (delay: number) => {
+			if (cancelled || window.Spotify) return;
+			document.getElementById("spotify-sdk")?.remove();
+			const script = document.createElement("script");
+			script.id = "spotify-sdk";
+			script.src = "https://sdk.scdn.co/spotify-player.js";
+			script.async = true;
+			script.onerror = () => { script.remove(); if (!cancelled) retryTimer = setTimeout(() => loadScript(Math.min(delay * 2, 30_000)), delay); };
+			document.body.appendChild(script);
 		};
 		if (window.Spotify) start();
 		else {
 			window.onSpotifyWebPlaybackSDKReady = start;
-			if (!document.getElementById("spotify-sdk")) {
-				const script = document.createElement("script");
-				script.id = "spotify-sdk";
-				script.src = "https://sdk.scdn.co/spotify-player.js";
-				script.async = true;
-				document.body.appendChild(script);
-			}
+			loadScript(2000);
 		}
-		return () => { cancelled = true; ownDeviceRef.current = null; playerRef.current = null; player?.disconnect(); };
+		return () => { cancelled = true; clearTimeout(retryTimer); ownDeviceRef.current = null; playerRef.current = null; player?.disconnect(); };
 	}, [hasToken, playerEpoch, inApp]);
 
 	// ── The car's own player ─────────────────────────────────────────────────
