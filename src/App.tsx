@@ -29,6 +29,7 @@ import { useTrafficLayer } from "./hooks/useTrafficLayer";
 import { isSignificantTurn } from "./lib/cameraLookAhead";
 import { buildRouteAlerts, HAZARD_ALERT_M } from "./lib/routeAlerts";
 import { routeLineMetrics } from "./lib/routeLine";
+import { routeStretches } from "./lib/routeConditions";
 import { usePositionPuck } from "./hooks/usePuckPosition";
 import CarControls from "./components/CarControls";
 import { useMapStyle } from "./hooks/useMapStyle";
@@ -229,6 +230,17 @@ function pinElement(symbol: string, ring: string, onTap: () => void): HTMLDivEle
 	return el;
 }
 
+/** A small flat road sign that sits on the route line: roadworks diamond or no-entry disc. */
+function roadSignElement(kind: "closure" | "incident", onTap: () => void): HTMLDivElement {
+	const el = pinElement("", "transparent", onTap);
+	// The sign is small, but the area that takes a tap stays finger sized.
+	Object.assign(el.style, { background: "none", border: "none", boxShadow: "none" });
+	el.innerHTML = kind === "closure"
+		? '<svg width="38" height="38" viewBox="0 0 26 26"><circle cx="13" cy="13" r="12" fill="#d32f2f" stroke="#fff" stroke-width="2"/><rect x="6" y="11" width="14" height="4" fill="#fff"/></svg>'
+		: '<svg width="40" height="40" viewBox="0 0 28 28"><path d="M14 2 26 14 14 26 2 14Z" fill="#ffa000" stroke="#111" stroke-width="2" stroke-linejoin="round"/><rect x="12.5" y="8" width="3" height="8" rx="1.5" fill="#111"/><circle cx="14" cy="19.5" r="1.8" fill="#111"/></svg>';
+	return el;
+}
+
 export default function App() {
 	const { period, weather, weatherAppearance, updatePosition } = useThemeMode();
 	const kokoroStatus = useSyncExternalStore(kokoroVoice.subscribe, () => kokoroVoice.status);
@@ -356,27 +368,6 @@ export default function App() {
 	const routeMeters = useMemo(() => routeLineMetrics(activeRoute?.coords ?? []).meters, [activeRoute?.coords]);
 	const routeHazards = useRouteHazards(activeRoute?.coords, hazardAlerts);
 	const routeAlerts = useMemo(() => activeRoute ? buildRouteAlerts({ incidents: activeRoute.incidents, closures: activeRoute.closures, hazards: routeHazards, trafficDelaySeconds: activeRoute.trafficDelaySeconds, meters: routeMeters, position: routePosition, stale: trafficStale }) : [], [activeRoute, routeMeters, routePosition, trafficStale, routeHazards]);
-	// Pins for the incidents and closures still ahead: rebuilt only when one is passed, not on every position update (each rebuild
-	// replaced every pin on the page, and the page then measured its layout again).
-	const passedAlerts = useMemo(() => activeRoute
-		? (activeRoute.incidents ?? []).filter(item => item.index < routePosition).length + (activeRoute.closures ?? []).filter(closure => closure.end < routePosition).length
-		: 0, [activeRoute, routePosition]);
-	useEffect(() => {
-		const map = mapRef.current;
-		if (!map || !mapLoaded || !activeRoute) return;
-		const markers = (activeRoute.incidents ?? []).filter(item => item.index >= routePosition && activeRoute.coords[item.index]).map(item => {
-			const marker = new mapboxgl.Marker({ color: "#e65100" }).setLngLat(activeRoute.coords[item.index]).setPopup(new mapboxgl.Popup().setText(item.description)).addTo(map);
-			marker.getElement().setAttribute("aria-label", `Traffic incident: ${item.description}`);
-			return marker;
-		});
-		for (const closure of activeRoute.closures ?? []) {
-			if (closure.end < routePosition || !activeRoute.coords[closure.start]) continue;
-			const marker = new mapboxgl.Marker({ color: "#c62828" }).setLngLat(activeRoute.coords[closure.start]).setPopup(new mapboxgl.Popup().setText("Road closure on route")).addTo(map);
-			marker.getElement().setAttribute("aria-label", "Road closure on route");
-			markers.push(marker);
-		}
-		return () => markers.forEach(marker => marker.remove());
-	}, [mapLoaded, activeRoute, passedAlerts]); // routePosition is read when one is passed
 	// Hazard pins are made once per route and removed as the car passes them, not rebuilt on every position update.
 	const hazardPins = useRef(new Map<string, mapboxgl.Marker>());
 	useEffect(() => {
@@ -433,11 +424,29 @@ export default function App() {
 		applyRoute,
 		refreshTimings,
 		drawRoute,
+		drawConditions,
 		drawAlternatives,
 		clearRoute,
 		trimRouteByDistance,
 		drawnCoords,
 	} = useRoute(mapRef);
+	// Incidents and closures still ahead: painted on the route line, with a small road sign where each begins. Redrawn only when one
+	// is passed, not on every position update.
+	const passedAlerts = useMemo(() => activeRoute
+		? (activeRoute.incidents ?? []).filter(item => (item.end ?? item.index) < routePosition).length + (activeRoute.closures ?? []).filter(closure => closure.end < routePosition).length
+		: 0, [activeRoute, routePosition]);
+	useEffect(() => {
+		const map = mapRef.current;
+		if (!map || !mapLoaded) return;
+		const stretches = routeStretches(activeRoute, routePosition);
+		drawConditions(stretches);
+		const signs = stretches.map(item => {
+			const sign: mapboxgl.Marker = new mapboxgl.Marker({ element: roadSignElement(item.kind, () => sign.togglePopup()) }).setLngLat(item.coords[0]).setPopup(new mapboxgl.Popup().setText(item.description)).addTo(map);
+			sign.getElement().setAttribute("aria-label", item.kind === "closure" ? item.description : `Traffic incident: ${item.description}`);
+			return sign;
+		});
+		return () => signs.forEach(sign => sign.remove());
+	}, [mapLoaded, activeRoute, passedAlerts]); // routePosition is read when one is passed
 	fogRouteRef.current = drawnCoords;
 
 	// ── Camera ─────────────────────────────────────────────────────────────────

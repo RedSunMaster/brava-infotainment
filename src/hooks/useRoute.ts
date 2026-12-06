@@ -5,6 +5,7 @@ import type { RoutingProvider } from "../constants";
 import { alpha, useTheme } from "@mui/material";
 import { LOOK_EVENT, gameLookOn } from "../lib/mapStyle";
 import { routeLineMetrics, routeLineProgress, trafficGradient } from "../lib/routeLine";
+import type { RouteStretch } from "../lib/routeConditions";
 
 /** How far (metres) the car moves before the driven part of the route line is trimmed again. */
 const TRIM_STEP_M = 2;
@@ -18,6 +19,7 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
  const alternativesDirty = useRef(false);
  const metrics = useRef(routeLineMetrics([]));
  const progress = useRef(0);
+ const conditions = useRef<RouteStretch[]>([]);
  const theme = useTheme();
 
  useEffect(() => {
@@ -31,6 +33,7 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
    if (!map.isStyleLoaded()) return;
    if (alternativesDirty.current || (alternatives.current.length && !map.getLayer("route-alternatives"))) drawAlternatives(alternatives.current);
    if (!map.getLayer("route")) restore();
+   else if (conditions.current.length && !map.getLayer("route-closure")) drawConditions(conditions.current);
   };
   map.on("style.load", restore);
   map.on("sourcedata", restoreWhenReady);
@@ -111,9 +114,29 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   else for (const name of Object.keys(casing) as (keyof typeof casing)[]) map.setPaintProperty("route-casing", name, casing[name]);
   if (!map.getLayer("route")) map.addLayer({ id: "route", type: "line", source: "route", slot: "middle", minzoom: 5, layout, paint });
   else for (const name of Object.keys(paint) as (keyof typeof paint)[]) map.setPaintProperty("route", name, paint[name]);
+  if (conditions.current.length) drawConditions(conditions.current);
+ }
+ /** Closed and disrupted stretches, painted along the route line itself as a car's own navigation does. */
+ function drawConditions(stretches: RouteStretch[]) {
+  conditions.current = stretches;
+  const map = mapRef.current;
+  // They sit on top of the route line, so they wait for it.
+  if (!map?.isStyleLoaded() || !map.getLayer("route")) return;
+  const data: GeoJSON.FeatureCollection<GeoJSON.LineString> = { type: "FeatureCollection", features: stretches.filter(item => item.coords.length >= 2).map(item => ({ type: "Feature", properties: { kind: item.kind }, geometry: { type: "LineString", coordinates: item.coords } })) };
+  const source = map.getSource("route-conditions") as mapboxgl.GeoJSONSource | undefined;
+  if (source) source.setData(data);
+  else map.addSource("route-conditions", { type: "geojson", data, tolerance: 0 });
+  const width: mapboxgl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 8, 5, 12, 9, 15, 14, 18, 22];
+  const base = { type: "line", source: "route-conditions", slot: "middle", minzoom: 5 } as const;
+  const only = (kind: RouteStretch["kind"]): mapboxgl.ExpressionSpecification => ["==", ["get", "kind"], kind];
+  // Amber dashes for works and incidents; solid red with white dashes for a closure.
+  if (!map.getLayer("route-incident")) map.addLayer({ ...base, id: "route-incident", filter: only("incident"), paint: { "line-color": "#ffa000", "line-width": width, "line-dasharray": [1, 0.8], "line-emissive-strength": 1 } });
+  if (!map.getLayer("route-closure")) map.addLayer({ ...base, id: "route-closure", filter: only("closure"), paint: { "line-color": "#d32f2f", "line-width": width, "line-emissive-strength": 1 } });
+  if (!map.getLayer("route-closure-dash")) map.addLayer({ ...base, id: "route-closure-dash", filter: only("closure"), paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 8, 1.5, 15, 4, 18, 6], "line-dasharray": [2, 2], "line-emissive-strength": 1 } });
  }
  function clearRoute() {
   drawAlternatives([]);
+  conditions.current = [];
   coordsRef.current = [];
   maneuversRef.current = [];
   drawn.current = null;
@@ -122,6 +145,8 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   setManeuvers([]);
   const map = mapRef.current;
   if (!map) return;
+  for (const name of ["route-closure-dash", "route-closure", "route-incident"]) if (map.getLayer(name)) map.removeLayer(name);
+  if (map.getSource("route-conditions")) map.removeSource("route-conditions");
   if (map.getLayer("route")) map.removeLayer("route");
   if (map.getLayer("route-casing")) map.removeLayer("route-casing");
   if (map.getSource("route")) map.removeSource("route");
@@ -138,5 +163,5 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
  }
  /** The route line on the map now (a preview or the active route), or null. */
  const drawnCoords = (): [number, number][] | null => drawn.current?.coords ?? null;
- return { coordsRef, maneuversRef, maneuvers, fetchRoute, applyRoute, refreshTimings, drawRoute, drawAlternatives, clearRoute, trimRouteByDistance, drawnCoords };
+ return { coordsRef, maneuversRef, maneuvers, fetchRoute, applyRoute, refreshTimings, drawRoute, drawAlternatives, drawConditions, clearRoute, trimRouteByDistance, drawnCoords };
 }

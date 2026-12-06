@@ -69,6 +69,12 @@ export async function getMapboxRoutes(origin: [number, number], dest: [number, n
 	const incidents: NonNullable<NormalizedRoute["incidents"]> = [];
 	const closures: NonNullable<NormalizedRoute["closures"]> = [];
 
+	const addIncident = (next: (typeof incidents)[number]) => {
+		const same = incidents.find(item => item.id === next.id);
+		if (same) same.end = Math.max(same.end!, next.end!);
+		else incidents.push(next);
+	};
+
 	for (const leg of route.legs) {
 		const legStart = Math.max(0, allCoords.length - 1);
 		for (const step of leg.steps) {
@@ -102,8 +108,9 @@ export async function getMapboxRoutes(origin: [number, number], dest: [number, n
 			speedLimits.push(leg.annotation?.maxspeed?.[i] ?? null);
 		}
 		for (const incident of leg.incidents ?? []) {
-			if (Number.isInteger(incident.geometry_index_start) && incident.geometry_index_start >= 0 && incident.geometry_index_start <= segmentCount)
-				incidents.push({ id: String(incident.id), description: incident.description || incident.type || "Traffic incident", index: legStart + incident.geometry_index_start });
+			if (Number.isInteger(incident.geometry_index_start) && incident.geometry_index_start >= 0 && incident.geometry_index_start <= segmentCount )
+				addIncident({ id: String(incident.id), description: incident.description || incident.type || "Traffic incident", index: legStart + incident.geometry_index_start,
+					end: legStart + Math.min(segmentCount, Math.max(incident.geometry_index_start, Number.isInteger(incident.geometry_index_end) ? incident.geometry_index_end : incident.geometry_index_start)) });
 		}
 		for (const closure of leg.closures ?? []) {
 			if (Number.isInteger(closure.geometry_index_start) && Number.isInteger(closure.geometry_index_end) && closure.geometry_index_start >= 0 && closure.geometry_index_end <= segmentCount && closure.geometry_index_end > closure.geometry_index_start)
@@ -111,9 +118,18 @@ export async function getMapboxRoutes(origin: [number, number], dest: [number, n
 		}
 	}
 
+	// One closed stretch can arrive as several touching pieces (and is cut again at each stop): join them, so it gets one pin.
+	closures.sort((a, b) => a.start - b.start);
+	const joined: typeof closures = [];
+	for (const closure of closures) {
+		const last = joined[joined.length - 1];
+		if (last && closure.start <= last.end) last.end = Math.max(last.end, closure.end);
+		else joined.push({ ...closure });
+	}
+
 	const trafficDelaySeconds = Number.isFinite(route.duration) && Number.isFinite(route.duration_typical) ? Math.max(0, route.duration - route.duration_typical) : undefined;
 	const legSeconds: number[] = route.legs.map((leg: any) => leg.duration).filter((value: unknown) => Number.isFinite(value));
-		return { coords: allCoords, maneuvers, congestion, speedLimits, incidents, closures, trafficDelaySeconds, legSeconds: legSeconds.length === route.legs.length ? legSeconds : undefined };
+		return { coords: allCoords, maneuvers, congestion, speedLimits, incidents, closures: joined, trafficDelaySeconds, legSeconds: legSeconds.length === route.legs.length ? legSeconds : undefined };
 	});
 }
 

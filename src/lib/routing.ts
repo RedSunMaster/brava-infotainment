@@ -18,7 +18,7 @@ export interface NormalizedRoute {
 	maneuvers: NormalizedManeuver[];
 	congestion?: string[];
 	speedLimits?: ({ speed?: number; unit?: string; unknown?: boolean; none?: boolean } | null)[];
-	incidents?: { id: string; description: string; index: number }[];
+	incidents?: { id: string; description: string; index: number; end?: number }[];
 	trafficDelaySeconds?: number;
 	/** Travel time of each leg (one per waypoint), when the provider reports it. */
 	legSeconds?: number[];

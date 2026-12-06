@@ -53,7 +53,7 @@ test("alternatives retain lanes, limits and leg-relative incident positions", as
  assert.equal(routes.length, 2);
  assert.equal(routes[0].maneuvers[0].lanes[0].valid, true);
  assert.deepEqual(routes[0].speedLimits, [{ speed: 50, unit: "km/h" }, { unknown: true }]);
- assert.deepEqual(routes[0].incidents, [{ id: "roadwork", description: "Road works", index: 1 }]);
+ assert.deepEqual(routes[0].incidents, [{ id: "roadwork", description: "Road works", index: 1, end: 1 }]);
 });
 
 test("missing traffic remains unknown rather than being labelled clear", async () => {
@@ -105,4 +105,16 @@ test("junction images built from Mapbox's base address carry density, format and
  assert.equal(route.maneuvers[0].junctions.length, 1);
  const { url } = route.maneuvers[0].junctions[0];
  assert.match(url, /^https:\/\/api\.mapbox\.com\/guidance-views\/v1\/123\/jct@2x\.png\?access_token=pk.test$/);
+});
+
+test("a closure in touching pieces and an incident spanning two legs are each listed once", async () => {
+ const a = [172,-43], b = [172.001,-43], c = [172.002,-43], d = [172.003,-43];
+ const incident = { id: "works", description: "Road works", geometry_index_start: 0 };
+ const { api } = fixture({ routes: [{ legs: [
+  { steps: [step([a,b,c], 20)], incidents: [incident], closures: [{ geometry_index_start: 0, geometry_index_end: 1 }, { geometry_index_start: 1, geometry_index_end: 2 }] },
+  { steps: [step([c,d], 20)], incidents: [incident], closures: [{ geometry_index_start: 0, geometry_index_end: 1 }] },
+ ] }] });
+ const route = await api.getMapboxRoute(a, d, [c]);
+ assert.deepEqual(route.closures, [{ start: 0, end: 3 }]);
+ assert.deepEqual(route.incidents, [{ id: "works", description: "Road works", index: 0, end: 2 }]);
 });
