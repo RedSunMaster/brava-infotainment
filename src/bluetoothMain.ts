@@ -116,6 +116,9 @@ async function runAction(mac: string, action: BluetoothAction): Promise<Bluetoot
 		case "pair": {
 			// Pairing and discovery do not mix well on some adapters.
 			stopScan();
+			// BlueZ leaves the adapter non-pairable after a boot, and a pairing made then is not bonded: it works until the
+			// next restart, when the link key is gone and the speaker never reconnects.
+			await ctl(["pairable", "on"]);
 			const paired = await ctl(["pair", mac], 40000);
 			if (!paired.ok && !/AlreadyExists|already/i.test(paired.out)) {
 				return { ok: false, message: /Authentication|PIN|passkey/i.test(paired.out) ? "This device needs a PIN, which is not supported here." : lastLine(paired.out) || "Pairing failed." };
