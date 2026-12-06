@@ -1,3 +1,8 @@
+/** "Previous" restarts a song that is more than a few seconds in. */
+export function restartsSong(progressMs: number | undefined): boolean {
+ return (progressMs ?? 0) > 3000;
+}
+
 /** Load all saved tracks, including pages that have not been opened in the library. */
 export async function loadLikedUris(fetchPage: (offset: number) => Promise<{ items: any[]; next: string | null } | null>): Promise<string[]> {
  const uris: string[] = [];

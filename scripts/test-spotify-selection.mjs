@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source = await readFile(new URL("../src/lib/spotifySelection.ts", import.meta.url), "utf8");
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
-const { playLikedSelection, loadLikedUris, likedPlaybackUris, playSelectedWithShuffle } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
+const { playLikedSelection, loadLikedUris, likedPlaybackUris, playSelectedWithShuffle, restartsSong } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
 test("a liked-song tap plays its Spotify collection offset without reading the library", async () => {
  const calls = [];
  await playLikedSelection("b", async body => calls.push(body), () => assert.fail("read library"));
@@ -50,4 +50,9 @@ test("does not change shuffle when it was off", async () => {
  const calls = [];
  await playSelectedWithShuffle({shuffle: false, setShuffle: async () => calls.push("shuffle"), waitForShuffleOff: async () => calls.push("wait"), start: async () => calls.push("start"), waitForSelection: async () => calls.push("wait")});
  assert.deepEqual(calls, ["start"]);
+});
+test("previous restarts a song part-way in, and goes back one at its start", () => {
+ assert.equal(restartsSong(45000), true);
+ assert.equal(restartsSong(1500), false);
+ assert.equal(restartsSong(undefined), false);
 });

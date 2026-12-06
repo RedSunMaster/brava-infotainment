@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { masterVolume } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
-import { playLikedSelection, loadLikedUris, playSelectedWithShuffle } from "../lib/spotifySelection";
+import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong } from "../lib/spotifySelection";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
 export type { SpotifyEpisode, SpotifyShow } from "../lib/spotifyShows";
 
@@ -41,6 +41,7 @@ interface SpotifyPlayer {
 	pause(): Promise<void>;
 	nextTrack(): Promise<void>;
 	previousTrack(): Promise<void>;
+	seek(positionMs: number): Promise<void>;
 	connect(): Promise<boolean>;
 	disconnect(): void;
 }
@@ -255,7 +256,7 @@ function toQueueItem(item: any, fallbackArt = ""): SpotifyQueueItem {
 		id: item.id ?? item.uri,
 		name: item.name,
 		artists: (item.artists ?? []).map((a: { name: string }) => a.name).join(", "),
-		albumArt: item.album?.images?.[0]?.url ?? fallbackArt,
+		albumArt: smallImage(item.album?.images, 96) || fallbackArt,
 		durationMs: item.duration_ms ?? 0,
 		uri: item.uri,
 	};
@@ -530,30 +531,29 @@ export function useSpotify(): UseSpotifyReturn {
 	const fetchPlaylists = useCallback(() => loadPlaylists(true), [loadPlaylists]);
 	const fetchMorePlaylists = useCallback(() => loadPlaylists(false), [loadPlaylists]);
 
+	// Only the newest search may show its results: while typing, an older, slower reply must not replace them.
+	const searchRun = useRef(0);
+	// What has already been looked up, so deleting a letter or reopening the tab shows it at once.
+	const searchCache = useRef(new Map<string, SpotifyQueueItem[]>());
 	const search = useCallback(
 		async (query: string) => {
-			if (!query.trim()) {
-				setSearchResults([]);
+			const run = ++searchRun.current;
+			const key = query.trim().toLowerCase();
+			const known = key ? searchCache.current.get(key) : [];
+			if (known) {
+				setSearchResults(known);
+				setIsLibraryLoading(false);
 				return;
 			}
 			setIsLibraryLoading(true);
-			const data = await spotifyFetch(
-				`/search?q=${encodeURIComponent(query)}&type=track&limit=20`,
-			);
-			if (data?.tracks?.items) {
-				setSearchResults(
-					(data.tracks.items as any[]).map((item) => ({
-						id: item.id,
-						name: item.name,
-						artists: item.artists
-							.map((a: { name: string }) => a.name)
-							.join(", "),
-						albumArt: item.album?.images?.[0]?.url ?? "",
-						durationMs: item.duration_ms,
-						uri: item.uri,
-					})),
-				);
+			const data = await spotifyFetch(`/search?q=${encodeURIComponent(key)}&type=track&limit=20`);
+			const found = data?.tracks?.items ? (data.tracks.items as any[]).filter(Boolean).map((item) => toQueueItem(item)) : null;
+			if (found) {
+				if (searchCache.current.size >= 50) searchCache.current.delete(searchCache.current.keys().next().value);
+				searchCache.current.set(key, found);
 			}
+			if (run !== searchRun.current) return;
+			if (found) setSearchResults(found);
 			setIsLibraryLoading(false);
 		},
 		[spotifyFetch],
@@ -810,12 +810,18 @@ export function useSpotify(): UseSpotifyReturn {
 	}, [spotifyFetch, fetchPlayback]);
 
 	const previous = useCallback(async () => {
-		if (await localPlayer()) { await playerRef.current!.previousTrack(); setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 250); return; }
-		await spotifyFetch("/me/player/previous", "POST");
+		// As in Spotify itself: part-way into a song this starts it again; right at the start it goes back one.
+		const state = playerRef.current ? await playerRef.current.getCurrentState().catch((): null => null) : null;
+		if (restartsSong(state ? state.position : track?.progressMs)) {
+			if (state) await playerRef.current!.seek(0);
+			else await spotifyFetch("/me/player/seek?position_ms=0", "PUT");
+			setTrack((t) => t && { ...t, progressMs: 0 });
+		} else if (state) await playerRef.current!.previousTrack();
+		else await spotifyFetch("/me/player/previous", "POST");
 		setTimeout(() => {
 			void fetchPlayback().catch(() => setTrack(null));
-		}, 600);
-	}, [spotifyFetch, fetchPlayback]);
+		}, state ? 250 : 600);
+	}, [spotifyFetch, fetchPlayback, track?.progressMs]);
 
 	const toggleShuffle = useCallback(async () => {
 		const next = !track?.shuffle;

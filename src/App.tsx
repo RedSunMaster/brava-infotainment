@@ -80,6 +80,7 @@ import ExplorePanel from "./components/ExplorePanel";
 
 import { usePersistentState, isBool } from "./lib/usePersistentState";
 import { distanceKm, placeDetails, fetchPlaceDetails, sameBusinessName, type PlaceDetails } from "./lib/locationSearch";
+import { forgetTrip, readTrip, saveTrip } from "./lib/savedTrip";
 import QuickDestinations from "./components/QuickDestinations";
 import FlagRounded from "@mui/icons-material/FlagRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
@@ -328,8 +329,10 @@ export default function App() {
 		route: NormalizedRoute;
 		routes: NormalizedRoute[];
 		stops: [number, number][];
-		/** Sent from the phone: starts by itself unless cancelled. */
+		/** Sent from the phone, or resumed after a restart: starts by itself unless cancelled. */
 		autoStart?: boolean;
+		/** The trip that was under way when the car was switched off. */
+		resumed?: boolean;
 	} | null>(null);
 
 	const { mapRef, mapLoaded } = useMapbox(mapContainer);
@@ -491,7 +494,11 @@ export default function App() {
 	// A stop the car has reached is done: a reroute afterwards must not send it back to it.
 	const dropReachedStop = useCallback((pos: [number, number]) => {
 		const [next, ...rest] = navStopsRef.current;
-		if (next && distanceKm(pos, next) < 0.06) navStopsRef.current = rest;
+		if (next && distanceKm(pos, next) < 0.06) {
+			navStopsRef.current = rest;
+			const trip = readTrip();
+			if (trip) saveTrip({ ...trip, stops: rest });
+		}
 	}, []);
 
 	// ── Reroute ────────────────────────────────────────────────────────────────
@@ -747,7 +754,7 @@ export default function App() {
 	}
 
 	const handleSearchSelect = useCallback(
-		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false, via: [number, number][] = []) => {
+		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false, via: [number, number][] = [], resumed = false) => {
 			// A passenger can search and choose a destination while the car is moving.
 			const request = ++routeRequest.current;
 			setSelectingBuilding(buildingCoords);
@@ -782,6 +789,7 @@ export default function App() {
 					routes,
 					stops,
 					autoStart,
+					resumed,
 				});
 				return true;
 			} finally {
@@ -927,6 +935,23 @@ export default function App() {
 			return handleSearchSelect(coords, name, coords, undefined, true, stops);
 		},
 	);
+	// A trip that was under way when the car was switched off is offered again, and starts by itself unless cancelled. It waits for a
+	// real position, and a failed route request (no network yet) is tried again. Doing anything else with destinations first drops it.
+	const tripToResume = useRef(readTrip());
+	const [resumeAttempt, setResumeAttempt] = useState(0);
+	useEffect(() => {
+		const trip = tripToResume.current;
+		if (!trip) return;
+		if (navActive || pendingDest || routeBusy || selectingBuilding) { tripToResume.current = null; return; }
+		if (!mapLoaded || !(gpsStatus === "fix" || previewMode)) return;
+		// Switched off on arrival: there is nothing left to drive.
+		if (!trip.stops.length && distanceKm(lastPosRef.current, trip.coords) < 0.15) { tripToResume.current = null; forgetTrip(); return; }
+		tripToResume.current = null;
+		let retry: number | undefined;
+		handleSearchSelect(trip.coords, trip.name, trip.buildingCoords, undefined, true, trip.stops, true).catch(() => {
+			retry = window.setTimeout(() => { tripToResume.current = trip; setResumeAttempt(n => n + 1); }, 10000);
+		});
+	}, [mapLoaded, gpsStatus, previewMode, navActive, pendingDest, routeBusy, selectingBuilding, resumeAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
 	function handleSetPlace(slot: PlaceTarget) {
 		setPlaceSlot(slot);
 		setOpenPanel("search");
@@ -934,7 +959,8 @@ export default function App() {
 
 	async function handleConfirmNav() {
 		if (!pendingDest) return;
-		recordFrequentPlace(pendingDest.placeName, pendingDest.coords, pendingDest.buildingCoords);
+		// Carrying on with a trip is not another visit to the place.
+		if (!pendingDest.resumed) recordFrequentPlace(pendingDest.placeName, pendingDest.coords, pendingDest.buildingCoords);
 		stopSimulation();
 		applyRoute(pendingDest.route);
 		setActiveRoute(pendingDest.route);
@@ -949,6 +975,7 @@ export default function App() {
 		trafficMisses.current = 0;
 		setNearRouteEnd(false);
 		navStopsRef.current = pendingDest.stops;
+		if (navDestRef.current) saveTrip({ coords: navDestRef.current, buildingCoords: navBuildingRef.current ?? navDestRef.current, name: navDestNameRef.current ?? "your destination", stops: pendingDest.stops });
 		setPendingDest(null);
 		setNavActive(true);
 		setNavToolsOpen(false);
@@ -961,6 +988,7 @@ export default function App() {
 	}
 
 	function handleCancelSearch() {
+		if (pendingDest?.resumed) forgetTrip();
 		routeRequest.current++;
 		setSelectingBuilding(null);
 		setPendingDest(null);
@@ -975,6 +1003,7 @@ export default function App() {
 	}
 
 	const handleEndNavigation = useCallback(() => {
+		forgetTrip();
 		setSelectingBuilding(null);
 		setActiveRoute(null);
 		routeRequest.current++;

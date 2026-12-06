@@ -411,7 +411,7 @@ const MusicLibrary = ({
 			search("");
 			return;
 		}
-		debounceRef.current = setTimeout(() => search(searchQuery), 400);
+		debounceRef.current = setTimeout(() => search(searchQuery), 250);
 		return () => {
 			if (debounceRef.current) clearTimeout(debounceRef.current);
 		};
