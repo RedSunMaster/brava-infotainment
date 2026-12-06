@@ -3,7 +3,7 @@ import { Box, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { useGpsDebug } from "../hooks/useGpsDebug";
 import type { GpsStatus } from "../hooks/useGps";
-import { gnssName, type GpsDebugSatellite } from "../lib/gpsDebug";
+import { gnssName, MAX_FIX_ERROR_M, SKY_STALE_MS, type GpsDebugSatellite } from "../lib/gpsDebug";
 
 const FIX_LABELS: Record<number, string> = { 0: "Unknown", 1: "No fix", 2: "2D fix", 3: "3D fix" };
 
@@ -105,14 +105,23 @@ export default function GpsDebugPanel({ active, status }: { active: boolean; sta
 	const daemonTone = d.daemon === "connected" ? "success" : d.daemon === "connecting" ? "warning" : "error";
 	const noReceiver = d.daemon === "connected" && d.devices.length === 0;
 	const fixLabel = tpv ? FIX_LABELS[tpv.mode] ?? `Mode ${tpv.mode}` : "No data yet";
-	const fixTone = !tpv || tpv.mode < 2 ? "warning" : "success";
+	// A fix needs 3 satellites in 2D and 4 in 3D. Reported fixes without them, with stale satellite data, or with a large error are not to be trusted.
+	const needed = tpv?.mode === 3 ? 4 : 3;
+	const skyAgeMs = sky ? now - sky.receivedAt : null;
+	const fixError = tpv ? Math.max(tpv.epx ?? 0, tpv.epy ?? 0) : 0;
+	const fixReported = !!tpv && tpv.mode >= 2;
+	const fixDoubtful = fixReported && (used.length < needed || skyAgeMs === null || skyAgeMs > SKY_STALE_MS || fixError > MAX_FIX_ERROR_M);
+	const fixTone = !tpv || tpv.mode < 2 || fixDoubtful ? "warning" : "success";
 
 	// One line saying what is wrong, since the rows below are raw.
 	let diagnosis: string;
 	if (d.daemon !== "connected") diagnosis = "The app cannot reach gpsd. Check that gpsd is running (systemctl status gpsd) and listening on port 2947.";
 	else if (noReceiver) diagnosis = "gpsd is running but has no receiver. Check the USB cable and that gpsd knows the device path.";
 	else if (!tpv || tpv.mode < 2) diagnosis = sats.length === 0 ? "The receiver is not reporting satellites yet. It may still be starting up." : `Searching: ${sats.length} satellites in view, ${used.length} used. A fix needs at least 3 to 4. Check the antenna has a clear view of the sky.`;
-	else diagnosis = `Healthy: ${fixLabel.toLowerCase()} from ${used.length} satellites.`;
+	else if (skyAgeMs === null || skyAgeMs > SKY_STALE_MS) diagnosis = `The receiver reports a ${fixLabel.toLowerCase()}, but its satellite list is ${skyAgeMs === null ? "missing" : `${Math.round(skyAgeMs / 1000)} s old`}, so it cannot be checked.`;
+	else if (used.length < needed) diagnosis = `Not trustworthy: the receiver reports a ${fixLabel.toLowerCase()} but is using only ${used.length} of ${sats.length} satellites (${needed} needed). Treat the position as a guess.`;
+	else if (fixError > MAX_FIX_ERROR_M) diagnosis = `Poor fix: the position could be ${Math.round(fixError)} m out, so the app ignores it. ${used.length} satellites used; the signals may be weak.`;
+	else diagnosis = `Healthy: ${fixLabel.toLowerCase()} from ${used.length} satellites, accurate to about ${Math.max(1, Math.round(fixError))} m.`;
 	const diagnosisTone = diagnosis.startsWith("Healthy") ? "success" : d.daemon !== "connected" || noReceiver ? "error" : "warning";
 
 	return (

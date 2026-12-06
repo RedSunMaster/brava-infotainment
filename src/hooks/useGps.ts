@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ipcRenderer, type IpcRendererEvent } from "electron";
+import { MAX_FIX_ERROR_M } from "../lib/gpsDebug";
 export type GpsStatus = "fix" | "no-fix" | "disconnected";
 interface GpsUpdate { error?: boolean; mode?: number; lat?: number | null; lon?: number | null; speed?: number; track?: number; err?: number | null }
-/** A fix this uncertain (metres) is the receiver guessing, not knowing: treat it as no fix. */
-const MAX_FIX_ERROR_M = 100;
 const MAX_SPEED_MS = 70;
 export function useGps(onUpdate: (pos: [number, number], bearing: number, speed: number) => void) {
  const [status, setStatus] = useState<GpsStatus>("disconnected");
