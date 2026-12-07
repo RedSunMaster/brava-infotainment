@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useSyncExternalStore } from "react";
 import { Box } from "@mui/material";
 import type { SpeedSignState } from "../lib/speedSigns";
+import type { SpeedSignsFeed } from "../lib/speedSignsFeed";
 
 interface Props {
 	state: SpeedSignState;
@@ -37,4 +38,10 @@ export default function SpeedSigns({ state, estimated = false, simulated = false
 			{limit && <LimitSign limit={limit} />}
 		</Box>
 	);
+}
+
+/** The speed signs, fed by the app on every fix (see lib/speedSignsFeed). */
+export function LiveSpeedSigns({ feed }: { feed: SpeedSignsFeed }) {
+	const props = useSyncExternalStore(feed.subscribe, feed.get);
+	return props ? <SpeedSigns {...props} /> : null;
 }

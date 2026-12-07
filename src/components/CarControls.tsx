@@ -170,7 +170,7 @@ const STATUS_BAR_HEIGHT = 48;
 // A side dock hangs straight down from the status bar: same colour, square at the top, and starting one pixel up so the bar's
 // bottom line does not run across it. That makes the two read as one piece instead of two panels meeting at a corner.
 
-export default function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing, onEditingChange, side = "bottom", clear = false, navigating = false, noMusic = false }: Props) {
+function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing, onEditingChange, side = "bottom", clear = false, navigating = false, noMusic = false }: Props) {
  const [libraryOpen, setLibraryOpen] = useState(false);
  const spotify = useSpotify();
  const [localDucked, setLocalDucked] = useState(false);
@@ -409,3 +409,6 @@ export default function CarControls({ overlay, isDriving, panel: tab, setPanel: 
  {vertical && dockBar}
  </>;
 }
+
+// Memoised: the app re-renders on every GPS fix, and nothing here depends on the position (the speed signs update themselves).
+export default React.memo(CarControls);
