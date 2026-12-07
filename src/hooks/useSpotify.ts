@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { masterVolume } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
 import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong } from "../lib/spotifySelection";
-import { skipsTo, splitQueue } from "../lib/queueSplit";
+import { jumpMethod, skipsTo, splitQueue, stepToQueued } from "../lib/queueSplit";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
 export type { SpotifyEpisode, SpotifyShow } from "../lib/spotifyShows";
 
@@ -524,27 +524,6 @@ export function useSpotify(): UseSpotifyReturn {
 		setIsLibraryLoading(false);
 	}, [readQueue]);
 
-	// Jumping ahead in the queue is pressing "next" that many times: starting the song by itself would throw away the playlist behind it.
-	const skippingRef = useRef(false);
-	const skipToQueued = useCallback(async (uri: string, shownAt: number) => {
-		if (skippingRef.current) return;
-		skippingRef.current = true;
-		try {
-			const current = await readQueue();
-			const count = current ? skipsTo(current.next, uri, shownAt) : 0;
-			if (!count) throw new Error("That song is no longer in the queue.");
-			for (let i = 0; i < count; i++) {
-				await spotifyFetch("/me/player/next", "POST");
-				// Presses sent too close together are merged into one.
-				await new Promise(resolve => setTimeout(resolve, 350));
-			}
-			await new Promise(resolve => setTimeout(resolve, 600));
-		} finally {
-			skippingRef.current = false;
-			await fetchQueue();
-		}
-	}, [readQueue, spotifyFetch, fetchQueue]);
-
 	// Playlists come a page at a time (the first one small, so it shows at once); the rest load as you scroll.
 	const PLAYLIST_PAGE = 18;
 	const [playlistsLoading, setPlaylistsLoading] = useState(false);
@@ -1005,6 +984,37 @@ export function useSpotify(): UseSpotifyReturn {
 		if (!selected) return;
 		await playLikedSelection(selected, startSelection, () => loadLikedUris(offset => spotifyFetch(`/me/tracks?limit=50&offset=${offset}`)));
 	}, [spotifyFetch, startSelection]);
+
+	// Jumping ahead a few songs is pressing "next", one confirmed press at a time. Further down, the playlist or album is started at
+	// the song instead: a long run of presses gets merged or doubled by Spotify and lands on the wrong song.
+	const skippingRef = useRef(false);
+	const skipToQueued = useCallback(async (uri: string, shownAt: number) => {
+		if (skippingRef.current) return;
+		skippingRef.current = true;
+		try {
+			const current = await readQueue();
+			const count = current ? skipsTo(current.next, uri, shownAt) : 0;
+			if (!current || !count) throw new Error("That song is no longer in the queue.");
+			const addedCount = splitQueue(current.next, readAdded()).added.length;
+			const playing = await spotifyFetch("/me/player").catch((): null => null);
+			const method = jumpMethod(count, addedCount, playing?.context?.uri ?? track?.contextUri);
+			if (method !== "skip") {
+				try {
+					if (method === "liked") await playLikedSelection(uri, startSelection, () => loadLikedUris(offset => spotifyFetch(`/me/tracks?limit=50&offset=${offset}`)));
+					else await startSelection({ context_uri: playing?.context?.uri ?? track?.contextUri, offset: { uri } }, uri);
+					return;
+				} catch {
+					// The song may have come from Spotify's autoplay after the playlist ended: fall back to pressing "next".
+					setError(null);
+				}
+			}
+			const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+			await stepToQueued({ uri, shownAt, read: readQueue, press: () => spotifyFetch("/me/player/next", "POST"), wait });
+		} finally {
+			skippingRef.current = false;
+			await fetchQueue();
+		}
+	}, [readQueue, spotifyFetch, fetchQueue, startSelection, track?.contextUri]);
 
 	const addToQueue = useCallback(async (uri: string) => {
 		await spotifyFetch(await onCarDevice(`/me/player/queue?uri=${encodeURIComponent(uri)}`), "POST");
