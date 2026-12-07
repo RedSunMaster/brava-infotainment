@@ -8,6 +8,8 @@ const ts = require("typescript");
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "brava-music-test-"));
 const handlers = {};
 let child;
+let spawned = [];
+const waitFor = async (check, what) => { for (let i = 0; i < 200; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error("Timed out waiting for " + what); };
 const filename = path.resolve("src/musicDownloadMain.ts");
 const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const loaded = new Module(filename, module);
@@ -16,9 +18,9 @@ loaded.paths = module.paths;
 const originalRequire = loaded.require.bind(loaded);
 loaded.require = name => {
  if (name === "electron") return { app: { getPath: () => testDir }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
- if (name === "child_process") return { spawn: () => { child = new EventEmitter(); child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", null)); }; child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); return child; } };
+ if (name === "child_process") return { spawn: (_python, args) => { child = new EventEmitter(); child.args = args; spawned.push(child); child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", null)); }; child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); return child; } };
  if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
- if (name === "./localMusicMain") return { parsePlaylist: () => ({ name: "Playlist", tracks: [{ path: "song.mp3", name: "Song" }] }) };
+ if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
  return originalRequire(name);
 };
 loaded._compile(code, filename);
@@ -27,6 +29,7 @@ loaded.exports.registerMusicDownloadIpc();
  const track = { name: 'A "song", yes', artists: "Artist", uri: "spotify:track:123", durationMs: 120000 };
  const job = await handlers["music-download:start"]({}, "Road Trip", [track]);
  assert.equal(job.state, "running");
+ await waitFor(() => spawned.length === 1, "CSVMusic to start");
  const dir = path.join(testDir, "offline-music", job.id);
  assert.match(fs.readFileSync(path.join(dir, "playlist.csv"), "utf8"), /"A ""song"", yes"/);
  await assert.rejects(handlers["music-download:start"]({}, "Other", [track]), /already downloading/);
@@ -46,6 +49,7 @@ loaded.exports.registerMusicDownloadIpc();
  assert.equal(await handlers["music-download:status"](), null);
  // Cancel stops a running download and does not import anything.
  const second = await handlers["music-download:start"]({}, "Second", [track]);
+ await waitFor(() => spawned.length === 2, "the second download to start");
  await handlers["music-download:cancel"]();
  await new Promise(resolve => setTimeout(resolve, 20));
  assert.ok(child.killed);
@@ -60,6 +64,46 @@ loaded.exports.registerMusicDownloadIpc();
  assert.ok(!fs.existsSync(dir));
  await handlers["music-download:clear"]();
  assert.deepEqual(await handlers["music-download:storage"](), {});
+ // A big playlist is downloaded in parts of 50, in order, and the songs of every part are joined.
+ spawned = [];
+ const many = Array.from({ length: 120 }, (_, i) => ({ ...track, name: `Song ${i}`, uri: `spotify:track:${i}` }));
+ const big = await handlers["music-download:start"]({}, "Big", many);
+ const bigDir = path.join(testDir, "offline-music", big.id);
+ for (let part = 1; part <= 3; part++) {
+  await waitFor(() => spawned.length === part, `part ${part}`);
+  const out = child.args[child.args.indexOf("--out") + 1];
+  assert.equal(out, path.join(bigDir, `part-00${part}`));
+  const rows = fs.readFileSync(child.args[child.args.indexOf("--csv") + 1], "utf8").trim().split("\r\n").length - 1;
+  assert.equal(rows, part < 3 ? 50 : 20);
+  child.stdout.emit("data", Buffer.from("Matched: 50 | Skipped: 0\n"));
+  assert.equal(big.message, `Part ${part} of 3: Matched: 50 | Skipped: 0`);
+  fs.mkdirSync(path.join(out, "Playlist"));
+  fs.writeFileSync(path.join(out, "Playlist", "Playlist.m3u8"), `#EXTM3U\np${part}-a.mp3\np${part}-b.mp3\n`);
+  child.emit("close", part === 2 ? 2 : 0);
+ }
+ await waitFor(() => big.state !== "running", "the big download to finish");
+ assert.equal(big.state, "partial", "a part with failures makes the whole download partial");
+ assert.deepEqual(big.playlist.tracks.map(t => t.name), ["p1-a.mp3", "p1-b.mp3", "p2-a.mp3", "p2-b.mp3", "p3-a.mp3", "p3-b.mp3"]);
+ assert.match(big.message, /^6 of 120 songs downloaded/);
+ await handlers["music-download:dismiss"]({}, big.id);
+ // Parts that save nothing three times in a row stop the download instead of trying every part.
+ spawned = [];
+ const blocked = await handlers["music-download:start"]({}, "Blocked", many.concat(many));
+ for (let part = 1; part <= 3; part++) { await waitFor(() => spawned.length === part, `blocked part ${part}`); child.stdout.emit("data", Buffer.from("[FAIL] blocked\n")); child.emit("close", 2); }
+ await waitFor(() => blocked.state !== "running", "the blocked download to stop");
+ assert.equal(spawned.length, 3);
+ assert.equal(blocked.state, "failed");
+ assert.equal(blocked.message, "Download failed. [FAIL] blocked");
+ // Cancelling between parts stops before the next part starts.
+ spawned = [];
+ const stopped = await handlers["music-download:start"]({}, "Stopped", many);
+ await waitFor(() => spawned.length === 1, "the first part");
+ await handlers["music-download:cancel"]();
+ await new Promise(resolve => setTimeout(resolve, 30));
+ assert.equal(spawned.length, 1);
+ assert.equal(stopped.state, "failed");
+ assert.equal(stopped.message, "Download cancelled.");
+ assert.deepEqual(loaded.exports.splitParts([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
  console.log("CSVMusic handoff and partial import passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
  if (!path.resolve(testDir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error("Unexpected test directory");

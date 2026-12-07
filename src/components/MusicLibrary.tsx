@@ -600,7 +600,7 @@ const MusicLibrary = ({
 							<Typography noWrap sx={{ fontSize: 26, fontWeight: 800 }}>{openPlaylist.name}</Typography>
 							<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{openPlaylist.downloadId ? "Downloaded" : "On this car"} · {localSubtitle(openPlaylist)}</Typography>
 						</Box>
-						{openPlaylist.source && available && <DriveButton disabled={isDriving || preparingDownload || downloadRunning} onClick={() => void download(openPlaylist.source!)}>{preparingDownload ? "Preparing…" : "Update"}</DriveButton>}
+						{openPlaylist.source && available && <DriveButton disabled={preparingDownload || downloadRunning} onClick={() => void download(openPlaylist.source!)}>{preparingDownload ? "Preparing…" : "Update"}</DriveButton>}
 						<DriveButton disabled={isDriving} aria-label={`Remove ${openPlaylist.name} from library`} onClick={() => local.removePlaylist(local.playlists.indexOf(openPlaylist))}>Remove</DriveButton>
 						<DriveButton variant="contained" onClick={() => void playItem(() => music.playLocal(openPlaylist.tracks, local.shuffle ? Math.floor(Math.random() * openPlaylist.tracks.length) : 0))} startIcon={<PlayArrowRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 3, fontSize: 24, fontWeight: 700 }}>Play</DriveButton>
 					</Box>
@@ -619,7 +619,7 @@ const MusicLibrary = ({
 								<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{collection.kind === "liked" ? `${songs.length}${nextOffset !== null ? "+" : ""} songs loaded` : collection.subtitle}</Typography>
 							</Box>
 							{saved && <DownloadDoneRounded aria-label="Downloaded" sx={{ color: "primary.main", fontSize: 36 }} />}
-							<DriveButton disabled={isDriving || preparingDownload || downloadRunning} onClick={() => void download(source, collection.kind === "liked" ? "" : collection.imageUrl)}>{preparingDownload ? "Preparing…" : downloadRunning ? "Downloading…" : saved ? "Update" : "Download"}</DriveButton>
+							<DriveButton disabled={preparingDownload || downloadRunning} onClick={() => void download(source, collection.kind === "liked" ? "" : collection.imageUrl)}>{preparingDownload ? "Preparing…" : downloadRunning ? "Downloading…" : saved ? "Update" : "Download"}</DriveButton>
 							<DriveButton variant="outlined" disabled={songs.length === 0 || startingPlayback} onClick={() => void playItem(async () => { await playFrom(Math.floor(Math.random() * songs.length)); await spotify.shuffleOn(); })} startIcon={<ShuffleRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 2, fontSize: 22 }}>Shuffle</DriveButton>
 							<DriveButton variant="contained" disabled={songs.length === 0 || startingPlayback} onClick={() => void playItem(() => (collection.kind === "liked" ? playLiked(songs, 0) : playContext(collection.uri)))} startIcon={startingPlayback ? <CircularProgress size={24} color="inherit" /> : <PlayArrowRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 3, fontSize: 24, fontWeight: 700 }}>{startingPlayback ? "Starting…" : "Play"}</DriveButton>
 						</Box>

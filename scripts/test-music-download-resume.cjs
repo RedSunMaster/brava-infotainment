@@ -1,0 +1,102 @@
+// A download the car was switched off during carries on from the part it was on, and one that lost the network waits for it.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const Module = require("node:module");
+const EventEmitter = require("node:events");
+const ts = require("typescript");
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "brava-music-resume-"));
+const filename = path.resolve("src/musicDownloadMain.ts");
+const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+let online = true;
+let spawned = [];
+const child = () => spawned[spawned.length - 1];
+/** Loads the module afresh, as a restart of the app does. */
+function start() {
+ const handlers = {}, appEvents = {};
+ const loaded = new Module(filename, module);
+ loaded.filename = filename;
+ loaded.paths = module.paths;
+ const originalRequire = loaded.require.bind(loaded);
+ loaded.require = name => {
+  if (name === "electron") return { app: { getPath: () => testDir, on: (event, fn) => { appEvents[event] = fn; } }, net: { isOnline: () => online }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
+  if (name === "child_process") return { spawn: (_python, args) => { const c = new EventEmitter(); c.args = args; c.kill = () => { c.killed = true; setImmediate(() => c.emit("close", null)); }; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); spawned.push(c); return c; } };
+  if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
+  if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
+  return originalRequire(name);
+ };
+ loaded._compile(code, filename);
+ loaded.exports.registerMusicDownloadIpc();
+ return { handlers, appEvents };
+}
+const waitFor = async (check, what) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error("Timed out waiting for " + what); };
+const finishPart = (part, exit = 0) => {
+ const out = child().args[child().args.indexOf("--out") + 1];
+ fs.mkdirSync(path.join(out, "Playlist"), { recursive: true });
+ fs.writeFileSync(path.join(out, "Playlist", "Playlist.m3u8"), `#EXTM3U\np${part}.mp3\n`);
+ child().emit("close", exit);
+};
+const track = i => ({ name: `Song ${i}`, artists: "Artist", uri: `spotify:track:${i}`, durationMs: 120000 });
+const many = Array.from({ length: 120 }, (_, i) => track(i));
+
+(async () => {
+ // Part 1 finishes, then the car is switched off during part 2.
+ let app = start();
+ const first = await app.handlers["music-download:start"]({}, "Road Trip", many, { kind: "playlist", id: "p1", name: "Road Trip" });
+ await waitFor(() => spawned.length === 1, "part 1");
+ finishPart(1);
+ await waitFor(() => spawned.length === 2, "part 2");
+ app.appEvents["before-quit"]();
+ assert.ok(child().killed, "the running part is stopped when the app quits");
+ await new Promise(resolve => setTimeout(resolve, 20));
+ const dir = path.join(testDir, "offline-music", first.id);
+ assert.ok(fs.existsSync(path.join(dir, "part-001", "part-done")));
+ assert.ok(!fs.existsSync(path.join(dir, "part-002", "part-done")), "an interrupted part is not counted as done");
+
+ // Next start, with no network yet: nothing resumes until there is one.
+ spawned = [];
+ online = false;
+ app = start();
+ assert.equal(await app.handlers["music-download:status"](), null);
+ online = true;
+ const resumed = await app.handlers["music-download:status"]();
+ assert.equal(resumed.id, first.id);
+ assert.equal(resumed.state, "running");
+ assert.deepEqual(resumed.source, { kind: "playlist", id: "p1", name: "Road Trip" });
+ await waitFor(() => spawned.length === 1, "the resumed part");
+ assert.equal(child().args[child().args.indexOf("--out") + 1], path.join(dir, "part-002"), "part 1 is not downloaded again");
+ finishPart(2);
+ await waitFor(() => spawned.length === 2, "part 3");
+ finishPart(3);
+ await waitFor(() => resumed.state !== "running", "the resumed download to finish");
+ assert.equal(resumed.state, "complete");
+ assert.deepEqual(resumed.playlist.tracks.map(t => t.name), ["p1.mp3", "p2.mp3", "p3.mp3"]);
+ assert.equal(resumed.playlist.name, "Road Trip");
+ await app.handlers["music-download:ack"]({}, first.id);
+ await app.handlers["music-download:dismiss"]({}, first.id);
+ assert.equal(await app.handlers["music-download:status"](), null, "a finished download is not started again");
+
+ // Losing the network during a part waits for it instead of failing, and does that part again.
+ spawned = [];
+ const second = await app.handlers["music-download:start"]({}, "Drive", many);
+ await waitFor(() => spawned.length === 1, "the second download");
+ online = false;
+ child().emit("close", 1);
+ await waitFor(() => second.message.includes("Waiting for a network"), "the waiting message");
+ assert.equal(second.state, "running");
+ assert.ok(!fs.existsSync(path.join(testDir, "offline-music", second.id, "part-001", "part-done")));
+ // Cancelled downloads stay cancelled after a restart.
+ await app.handlers["music-download:cancel"]();
+ online = true;
+ await new Promise(resolve => setTimeout(resolve, 20));
+ assert.equal(second.state, "failed");
+ spawned = [];
+ app = start();
+ assert.equal(await app.handlers["music-download:status"](), null);
+ assert.equal(spawned.length, 0);
+ console.log("Resuming downloads passed");
+})().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
+ if (!path.resolve(testDir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error("Unexpected test directory");
+ fs.rmSync(testDir, { recursive: true, force: true });
+});
