@@ -38,8 +38,15 @@ export const START_SPEED = 2;
 export const STILL_SPEED = 0.6;
 /** Standing still for this long ends the trip (the stop itself is trimmed off). */
 export const STILL_END_S = 180;
-/** No fixes for this long ends the trip. */
+/**
+ * No fixes for this long ends the trip, unless the car came out of the gap about where its speed would have taken it (a tunnel,
+ * a stretch of bad reception, or the screen too busy to take fixes): then the trip carries on across the gap, up to BRIDGE_MAX_S.
+ */
 export const GAP_END_S = 90;
+export const BRIDGE_MAX_S = 600;
+/** Across a bridged gap the car can have gone this much faster than it was going either side of it, plus BRIDGE_SLACK_MS. */
+const BRIDGE_SPEED_FACTOR = 1.5;
+const BRIDGE_SLACK_MS = 5;
 /** A trip shorter than this is a shuffle, not a trip. */
 export const MIN_TRIP_M = 400;
 export const MIN_TRIP_MOVING_S = 60;
@@ -101,6 +108,7 @@ export interface LiveDrive {
 interface Fix { t: number; pos: LngLat; speed: number; bearing: number | null }
 
 interface Current {
+	id: string;
 	startedAt: number;
 	from: LngLat;
 	to: LngLat;
@@ -134,10 +142,15 @@ export class TripRecorder {
 	fix(t: number, pos: LngLat, speed: number, bearing: number | null, limitMs: number | null = null): { event?: DriveEvent; finished?: Trip } {
 		const now: Fix = { t, pos, speed: Number.isFinite(speed) && speed > 0 ? speed : 0, bearing: bearing != null && Number.isFinite(bearing) ? bearing : null };
 		const previous = this.last;
+		// A second report of the same moment (or one older than the last) adds nothing, and would make the next step look instant.
+		if (!Number.isFinite(t) || (previous && t <= previous.t)) return {};
 		this.last = now;
 		let finished: Trip | undefined;
-		// A long silence ends whatever was running; this fix then starts afresh.
-		if (this.current && previous && (t - previous.t) / 1000 > GAP_END_S) { finished = this.close(previous.t, previous.pos) ?? undefined; }
+		// A long silence ends whatever was running, unless the car plainly drove on through it; this fix then starts afresh.
+		if (this.current && previous && (t - previous.t) / 1000 > GAP_END_S && !bridges(previous, now)) {
+			const c = this.current;
+			finished = (c.stillSince !== null ? this.close(c.stillSince, c.stillPos, true) : this.close(previous.t, previous.pos)) ?? undefined;
+		}
 		if (!this.current) {
 			if (now.speed >= START_SPEED) this.begin(previous && t - previous.t < 5000 ? previous : now, now);
 			return { finished };
@@ -149,10 +162,21 @@ export class TripRecorder {
 		return { ...result, finished };
 	}
 
-	/** Ends the trip in progress (the app is closing, or the profile is changing). */
+	/** Ends the trip in progress (the app is closing, or the profile is changing). A stop at the end is trimmed off. */
 	finish(): Trip | null {
-		if (!this.current || !this.last) { this.current = null; return null; }
-		return this.close(this.last.t, this.last.pos);
+		const c = this.current;
+		if (!c || !this.last) { this.current = null; return null; }
+		return c.stillSince !== null ? this.close(c.stillSince, c.stillPos, true) : this.close(this.last.t, this.last.pos);
+	}
+
+	/**
+	 * The trip in progress as it would be filed if it ended now, without ending it, or null if it would not count yet. Saved as
+	 * the drive goes, so a trip is not lost when the car is switched off (the power goes before the trip can end by itself).
+	 */
+	preview(): Trip | null {
+		const c = this.current;
+		if (!c || !this.last) return null;
+		return c.stillSince !== null ? build(c, c.stillSince, c.stillPos, true) : build(c, this.last.t, this.last.pos, false);
 	}
 
 	get live(): LiveDrive | null {
@@ -170,7 +194,7 @@ export class TripRecorder {
 
 	private begin(from: Fix, now: Fix): void {
 		this.current = {
-			startedAt: from.t, from: from.pos, to: now.pos, distanceM: 0, movingS: 0, maxSpeed: now.speed,
+			id: newTripId(), startedAt: from.t, from: from.pos, to: now.pos, distanceM: 0, movingS: 0, maxSpeed: now.speed,
 			hardBrakes: 0, hardAccels: 0, hardCorners: 0, speedingS: 0, limitedS: 0,
 			track: [round5(from.pos[0]), round5(from.pos[1]), 0], spacing: TRACK_SPACING_M, sinceTrackM: 0,
 			stillSince: null, stillPos: now.pos, stillDistanceM: 0, stillMovingS: 0, stillTrackLength: 3,
@@ -192,7 +216,8 @@ export class TripRecorder {
 		c.maxSpeed = Math.max(c.maxSpeed, now.speed);
 		const moving = now.speed >= STILL_SPEED;
 		if (moving) {
-			c.movingS += Math.min(dt, 5);
+			// Across a gap in the fixes the car was moving all along if it came out of it far enough away.
+			c.movingS += dt > 5 && plausible && metres / dt >= STILL_SPEED ? dt : Math.min(dt, 5);
 			c.stillSince = null;
 		} else if (c.stillSince === null) {
 			c.stillSince = previous.t;
@@ -234,22 +259,60 @@ export class TripRecorder {
 		const c = this.current;
 		this.current = null;
 		this.speeding = false;
-		if (!c) return null;
-		// Standing still at the end is not part of the trip.
-		const distance = trimStill ? c.stillDistanceM : c.distanceM;
-		const movingS = trimStill ? c.stillMovingS : c.movingS;
-		if (distance < MIN_TRIP_M || movingS < MIN_TRIP_MOVING_S) return null;
-		if (c.maxSpeed > MAX_TRIP_SPEED_MS || distanceM(c.from, endPos) > distance * STRAIGHT_LINE_SLACK + STRAIGHT_LINE_SLACK_M) return null;
-		const track = trimStill ? c.track.slice(0, Math.min(c.stillTrackLength, c.track.length)) : c.track;
-		const seconds = Math.round((endAt - c.startedAt) / 1000);
-		track.push(round5(endPos[0]), round5(endPos[1]), seconds);
-		const scoring: ScoreInput = { distanceM: distance, movingS, hardBrakes: c.hardBrakes, hardAccels: c.hardAccels, hardCorners: c.hardCorners, speedingS: c.speedingS, limitedS: c.limitedS };
-		return {
-			id: newTripId(), start: c.startedAt, end: endAt, distanceM: Math.round(distance), movingS: Math.round(movingS), maxSpeed: Math.round(c.maxSpeed * 10) / 10,
-			from: c.from, to: endPos, score: smoothScore(scoring), hardBrakes: c.hardBrakes, hardAccels: c.hardAccels, hardCorners: c.hardCorners,
-			speedingS: Math.round(c.speedingS), limitedS: Math.round(c.limitedS), track,
-		};
+		return c ? build(c, endAt, endPos, trimStill) : null;
 	}
+}
+
+/** Whether a gap in the fixes is one the car drove on through (see BRIDGE_MAX_S). */
+function bridges(previous: Fix, now: Fix): boolean {
+	const seconds = (now.t - previous.t) / 1000;
+	if (seconds > BRIDGE_MAX_S) return false;
+	const speed = distanceM(previous.pos, now.pos) / seconds;
+	return speed <= MAX_TRIP_SPEED_MS && speed <= Math.max(previous.speed, now.speed) * BRIDGE_SPEED_FACTOR + BRIDGE_SLACK_MS;
+}
+
+/** The trip `c` makes if it ends at `endAt`, or null if it does not count. Leaves `c` as it was. */
+function build(c: Current, endAt: number, endPos: LngLat, trimStill: boolean): Trip | null {
+	// Standing still at the end is not part of the trip.
+	const distance = trimStill ? c.stillDistanceM : c.distanceM;
+	const movingS = trimStill ? c.stillMovingS : c.movingS;
+	if (distance < MIN_TRIP_M || movingS < MIN_TRIP_MOVING_S) return null;
+	if (c.maxSpeed > MAX_TRIP_SPEED_MS || distanceM(c.from, endPos) > distance * STRAIGHT_LINE_SLACK + STRAIGHT_LINE_SLACK_M) return null;
+	const track = c.track.slice(0, trimStill ? Math.min(c.stillTrackLength, c.track.length) : c.track.length);
+	const seconds = Math.round((endAt - c.startedAt) / 1000);
+	track.push(round5(endPos[0]), round5(endPos[1]), seconds);
+	const scoring: ScoreInput = { distanceM: distance, movingS, hardBrakes: c.hardBrakes, hardAccels: c.hardAccels, hardCorners: c.hardCorners, speedingS: c.speedingS, limitedS: c.limitedS };
+	return {
+		id: c.id, start: c.startedAt, end: endAt, distanceM: Math.round(distance), movingS: Math.round(movingS), maxSpeed: Math.round(c.maxSpeed * 10) / 10,
+		from: c.from, to: endPos, score: smoothScore(scoring), hardBrakes: c.hardBrakes, hardAccels: c.hardAccels, hardCorners: c.hardCorners,
+		speedingS: Math.round(c.speedingS), limitedS: Math.round(c.limitedS), track,
+	};
+}
+
+/**
+ * The time to record a fix at. The receiver's own time spaces fixes exactly as they were taken, even when they reach the
+ * screen in a bunch (the map was busy drawing); the time they arrived would make a second's driving look instant, and be
+ * thrown away as a GPS jump. It is lined up with the computer's clock (which may be wrong on a car computer with no network),
+ * and lined up again if the two drift far apart.
+ */
+export const CLOCK_RESYNC_MS = 30_000;
+export class FixClock {
+	private offset: number | null = null;
+	time(receiverTime: number | null | undefined, wall: number): number {
+		if (receiverTime == null || !Number.isFinite(receiverTime)) return wall;
+		if (this.offset === null || Math.abs(wall - (receiverTime + this.offset)) > CLOCK_RESYNC_MS) this.offset = wall - receiverTime;
+		return receiverTime + this.offset;
+	}
+}
+
+/**
+ * The saved trips with a trip that was still under way when the car was switched off added (`open`, saved as the drive went),
+ * unless it is already among them.
+ */
+export function withOpenTrip(trips: Trip[], open: unknown): Trip[] {
+	const trip = open == null ? null : readTrip(open);
+	if (!trip || trips.some(saved => saved.id === trip.id || saved.start === trip.start)) return trips;
+	return [...trips, trip].sort((a, b) => a.start - b.start);
 }
 
 const round5 = (value: number) => Math.round(value * 1e5) / 1e5;

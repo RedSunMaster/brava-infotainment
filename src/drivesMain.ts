@@ -16,7 +16,14 @@ const queues = new Map<string, Promise<void>>();
 const PREVIOUS_EVERY_MS = 10 * 60 * 1000;
 const lastPrevious = new Map<string, number>();
 
-export type DrivesLoad = { status: "ok"; data: unknown } | { status: "missing" } | { status: "error"; message: string };
+/** `open` is the trip that was under way when the app last stopped (the car was switched off), if one was saved. */
+export type DrivesLoad = { status: "ok"; data: unknown; open?: unknown } | { status: "missing"; open?: unknown } | { status: "error"; message: string };
+
+/** The trip under way, saved as the drive goes in a small file of its own so the whole history is not rewritten every time. */
+const openFor = (file: string) => `${file.slice(0, -".json".length)}.open.json`;
+async function readOpen(file: string): Promise<unknown> {
+	try { return JSON.parse(await readFile(openFor(file), "utf8")) as unknown; } catch { return undefined; }
+}
 
 export function registerDrivesIpc(): void {
 	ipcMain.handle("drives:load", async (_event, id: unknown): Promise<DrivesLoad> => {
@@ -25,10 +32,10 @@ export function registerDrivesIpc(): void {
 		await queues.get(file);
 		let text: string;
 		try { text = await readFile(file, "utf8"); } catch (cause) {
-			if ((cause as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+			if ((cause as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing", open: await readOpen(file) };
 			return { status: "error", message: String(cause) };
 		}
-		try { return { status: "ok", data: JSON.parse(text) as unknown }; } catch (cause) {
+		try { return { status: "ok", data: JSON.parse(text) as unknown, open: await readOpen(file) }; } catch (cause) {
 			await copyFile(file, `${file}.damaged-${Date.now()}`).catch((): void => undefined);
 			return { status: "error", message: String(cause) };
 		}
@@ -51,11 +58,28 @@ export function registerDrivesIpc(): void {
 		queues.set(file, next);
 		return next.then(() => true);
 	});
+	// The trip under way (JSON text), or null once it has been filed. Queued with the history's saves, so the history with the
+	// finished trip is always written before the trip under way is cleared.
+	ipcMain.handle("drives:open", (_event, id: unknown, data: unknown) => {
+		const file = fileFor(id);
+		if (!file || (typeof data !== "string" && data !== null)) return false;
+		const write = async () => {
+			const open = openFor(file);
+			if (typeof data !== "string") { await unlink(open).catch((): void => undefined); return; }
+			await mkdir(folder(), { recursive: true });
+			await writeFile(`${open}.tmp`, data, "utf8");
+			await rename(`${open}.tmp`, open);
+		};
+		const next = (queues.get(file) ?? Promise.resolve()).then(write, write).catch((cause: unknown) => console.error("Trip under way not saved:", cause));
+		queues.set(file, next);
+		return next.then(() => true);
+	});
 	ipcMain.handle("drives:delete", async (_event, id: unknown) => {
 		const file = fileFor(id);
 		if (!file) return false;
 		await queues.get(file);
 		try { await unlink(file); } catch { /* Nothing saved yet. */ }
+		await unlink(openFor(file)).catch((): void => undefined);
 		return true;
 	});
 }

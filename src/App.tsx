@@ -367,7 +367,7 @@ export default function App() {
 	const exploreFix = explore.recordFix, pacmanFix = pacman.recordFix, driveFix = drives.recordFix;
 	/** Real fixes also feed the speed-limit lookup used when no route gives the limit (set up with the speed signs below). */
 	const freeLimitFixRef = useRef<(pos: [number, number]) => void>(() => undefined);
-	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null) => { exploreFix(pos); pacmanFix(pos); driveFix(pos, speed, bearing); freeLimitFixRef.current(pos); }, [exploreFix, pacmanFix, driveFix]);
+	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null, time: number | null = null) => { exploreFix(pos); pacmanFix(pos); driveFix(pos, speed, bearing, time); freeLimitFixRef.current(pos); }, [exploreFix, pacmanFix, driveFix]);
 	const [showTraffic, setShowTraffic] = useState(() => { try { return localStorage.getItem("brava-show-traffic") !== "off"; } catch { return true; } });
 	useEffect(() => { try { localStorage.setItem("brava-show-traffic", showTraffic ? "on" : "off"); } catch { /* Keep the choice for this session. */ } }, [showTraffic]);
 	useTrafficLayer(mapRef, mapLoaded, showTraffic, navActive || !!pendingDest);
@@ -582,11 +582,11 @@ export default function App() {
 	// ── GPS ────────────────────────────────────────────────────────────────────
 	const { status: gpsStatus } = useGps(
 		useCallback(
-			(pos: [number, number], bearing: number, speed: number) => {
+			(pos: [number, number], bearing: number, speed: number, time: number | null) => {
 				lastFixRef.current = { pos, time: Date.now(), speed };
 				lastPosRef.current = pos;
 				// Real fixes explore and are recorded as trips; dead reckoning is neither.
-				recordExploreFix(pos, speed, bearing);
+				recordExploreFix(pos, speed, bearing, time);
 				updatePosition(pos);
 				lastBearingRef.current = bearing;
 				lastSpeedRef.current = speed;

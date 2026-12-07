@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { ipcRenderer, type IpcRendererEvent } from "electron";
 import { MAX_FIX_ERROR_M } from "../lib/gpsDebug";
 export type GpsStatus = "fix" | "no-fix" | "disconnected";
-interface GpsUpdate { error?: boolean; mode?: number; lat?: number | null; lon?: number | null; speed?: number; track?: number; err?: number | null }
+interface GpsUpdate { error?: boolean; mode?: number; lat?: number | null; lon?: number | null; speed?: number; track?: number; err?: number | null; time?: number | null }
 const MAX_SPEED_MS = 70;
-export function useGps(onUpdate: (pos: [number, number], bearing: number, speed: number) => void) {
+export function useGps(onUpdate: (pos: [number, number], bearing: number, speed: number, time: number | null) => void) {
  const [status, setStatus] = useState<GpsStatus>("disconnected");
  const onUpdateRef = useRef(onUpdate);
  onUpdateRef.current = onUpdate;
@@ -19,7 +19,7 @@ export function useGps(onUpdate: (pos: [number, number], bearing: number, speed:
    lastFix = Date.now();
    setStatus("fix");
    if (typeof data.track === "number" && Number.isFinite(data.track)) lastTrack = data.track;
-   onUpdateRef.current([data.lon, data.lat], lastTrack, data.speed ?? 0);
+   onUpdateRef.current([data.lon, data.lat], lastTrack, data.speed ?? 0, typeof data.time === "number" ? data.time : null);
   };
   const interval = window.setInterval(() => { if (lastFix && Date.now() - lastFix > 5000) setStatus("disconnected"); }, 1000);
   ipcRenderer.on("gps-update", handler);
