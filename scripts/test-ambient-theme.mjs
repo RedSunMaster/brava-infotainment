@@ -85,13 +85,29 @@ test("civil twilight distinguishes dawn from dusk and retains mode in daylight d
 			foundDawn ||= appearance.period === "dawn";
 			foundDusk ||= appearance.period === "dusk";
 		}
-		if (elevation > 0 && elevation < 1) {
+		if (elevation > 6 && elevation < 7) {
 			foundDeadband = true;
 			assert.equal(ambientAppearance(date, chch, null, "light").mode, "light");
 			assert.equal(ambientAppearance(date, chch, null, "dark").mode, "dark");
 		}
 	}
 	assert.ok(foundDawn && foundDusk && foundDeadband);
+});
+
+test("dawn and dusk always use the dark interface, as the manual choices do", () => {
+	let foundTwilight = false;
+	for (let minute = 0; minute < 1440; minute++) {
+		const date = new Date(noon.getTime() + minute * 60000);
+		for (const previous of ["light", "dark"]) {
+			const appearance = ambientAppearance(date, chch, null, previous);
+			if (appearance.period === "day") assert.equal(appearance.mode, "light");
+			else {
+				foundTwilight ||= appearance.period !== "night";
+				assert.equal(appearance.mode, "dark", `${date.toISOString()} ${appearance.period}`);
+			}
+		}
+	}
+	assert.ok(foundTwilight);
 });
 
 test("manual dawn, day, dusk and night choices, and older saved values", () => {

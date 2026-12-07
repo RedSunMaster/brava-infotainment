@@ -84,23 +84,24 @@ export function ambientAppearance(
 		weather.cloudCover >= 85 &&
 		weather.precipitation >= 0.5 &&
 		elevation < 20;
-	const period: TimeOfDay =
-		elevation < -6
-			? "night"
-			: elevation < 6
-				? rising
-					? "dawn"
-					: "dusk"
-				: fog || gloomy
-					? "dusk"
-					: "day";
-	// A one-degree daylight deadband prevents repeated switches around the horizon.
+	// The interface is light only in full daylight, so dawn and dusk are always dark, matching paletteFor.
+	// A one-degree deadband above the twilight edge (6 to 7 degrees) prevents repeated switches.
 	const mode: PaletteMode =
-		fog || gloomy || elevation < 0
+		fog || gloomy || elevation < 6
 			? "dark"
-			: elevation > 1
+			: elevation >= 7
 				? "light"
 				: previousMode;
+	const period: TimeOfDay =
+		mode === "light"
+			? "day"
+			: elevation < -6
+				? "night"
+				: (fog || gloomy) && elevation >= 6
+					? "dusk"
+					: rising
+						? "dawn"
+						: "dusk";
 	return {
 		mode,
 		period,
