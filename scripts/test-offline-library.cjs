@@ -62,6 +62,13 @@ const reader = bytes => async (position, length) => bytes.subarray(position, pos
 	const pages = [{ items: [{ uri: "spotify:track:1" }, { uri: "spotify:local:x" }], nextOffset: 10 }, { items: [{ uri: "spotify:track:2" }], nextOffset: null }];
 	const all = await fetchAllTracks(async () => pages.shift(), { kind: "album", id: "a", name: "A" });
 	assert.equal(all.length, 2);
+	// A page Spotify refuses ("busy") is tried again at the same offset instead of failing the whole download.
+	const offsets = [];
+	let refusals = 2;
+	const flaky = async (_kind, _id, _art, offset) => { offsets.push(offset); if (offset === 10 && refusals-- > 0) throw new Error("Could not load songs. Try again."); return offset === 0 ? { items: [{ uri: "spotify:track:1" }], nextOffset: 10 } : { items: [{ uri: "spotify:track:2" }], nextOffset: null }; };
+	assert.equal((await fetchAllTracks(flaky, { kind: "playlist", id: "p", name: "P" }, "", [1, 1, 1])).length, 2);
+	assert.deepEqual(offsets, [0, 10, 10, 10]);
+	await assert.rejects(fetchAllTracks(async () => { throw new Error("down"); }, { kind: "playlist", id: "p", name: "P" }, "", [1, 1]), /down/);
 	const { findDownload, searchLocal } = load("src/lib/localLibrary.ts");
 	const song = name => ({ path: `/music/${name}.mp3`, name });
 	const lists = [{ name: "Mine", tracks: [song("one"), song("two")] }, { name: "Trip", downloadId: "d", source: { kind: "playlist", id: "p", name: "Trip" }, tracks: [song("two")] }];
