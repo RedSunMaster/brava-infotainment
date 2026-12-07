@@ -2,6 +2,7 @@ import React, {
 	createContext,
 	useCallback,
 	useContext,
+	useMemo,
 	useRef,
 	useState,
 	ReactNode,
@@ -14,11 +15,14 @@ interface KeyboardContextValue {
 	isVisible: boolean;
 }
 
-const KeyboardContext = createContext<KeyboardContextValue>({
+type KeyboardActions = Pick<KeyboardContextValue, "showKeyboard" | "hideKeyboard">;
+// Showing and hiding never change, so the screen as a whole (which only ever hides the keyboard) is not redrawn when it opens or
+// closes: only the parts that read isVisible are.
+const KeyboardActionsContext = createContext<KeyboardActions>({
 	showKeyboard: () => {},
 	hideKeyboard: () => {},
-	isVisible: false,
 });
+const KeyboardVisibleContext = createContext(false);
 
 export function KeyboardProvider({ children }: { children: ReactNode }) {
 	const [enterHandler, setEnterHandler] = useState<{ fn?: () => void }>({});
@@ -45,10 +49,10 @@ export function KeyboardProvider({ children }: { children: ReactNode }) {
 		targetRef.current = null;
 	}, []);
 
+	const actions = useMemo(() => ({ showKeyboard, hideKeyboard }), [showKeyboard, hideKeyboard]);
 	return (
-		<KeyboardContext.Provider
-			value={{ showKeyboard, hideKeyboard, isVisible: visible }}
-		>
+		<KeyboardActionsContext.Provider value={actions}>
+		<KeyboardVisibleContext.Provider value={visible}>
 			{children}
 			{visible && (
 				<InAppKeyboard
@@ -58,10 +62,16 @@ export function KeyboardProvider({ children }: { children: ReactNode }) {
 					onClose={hideKeyboard}
 				/>
 			)}
-		</KeyboardContext.Provider>
+		</KeyboardVisibleContext.Provider>
+		</KeyboardActionsContext.Provider>
 	);
 }
 
-export function useKeyboard() {
-	return useContext(KeyboardContext);
+export function useKeyboard(): KeyboardContextValue {
+	return { ...useContext(KeyboardActionsContext), isVisible: useContext(KeyboardVisibleContext) };
+}
+
+/** Showing and hiding only: a component using this is not redrawn when the keyboard opens or closes. */
+export function useKeyboardActions(): KeyboardActions {
+	return useContext(KeyboardActionsContext);
 }

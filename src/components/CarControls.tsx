@@ -30,7 +30,7 @@ import { usePhoneMusic } from "../hooks/usePhoneMusic";
 import OfflineOffer from "./OfflineOffer";
 import QuietNotice from "./QuietNotice";
 import { useSpotify } from "../hooks/useSpotify";
-import { useKeyboard } from "../contexts/KeyboardContext";
+import { useKeyboardActions } from "../contexts/KeyboardContext";
 import { audioDucking, duckedVolume } from "../lib/audioDucking";
 import { useMasterVolume, voiceLevels } from "../hooks/useMasterVolume";
 import { outputLevel } from "../lib/masterVolume";
@@ -205,7 +205,7 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
   if (!spotify.isConnected || ducked.current || spotify.volume === musicTarget) return;
   void spotify.setVolume(musicTarget).catch((): void => { /* Tried again when something changes. */ });
  }, [spotify.isConnected, spotify.volume, musicTarget]);
- const { hideKeyboard } = useKeyboard();
+ const { hideKeyboard } = useKeyboardActions();
  // Climate settings are remembered between drives (hazards deliberately are not).
  const [temp, setTemp] = usePersistentState("brava-climate-temp", 5, isNumberIn(0, 100));
  const [fan, setFan] = usePersistentState("brava-climate-fan", 3, isNumberIn(0, 20));

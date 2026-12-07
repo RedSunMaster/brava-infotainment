@@ -170,7 +170,9 @@ export default function DestinationSearch({
 				);
 				setStatus("error");
 			}
-		}, 500);
+		// Typed searches wait for a short pause in typing (each one is a cheap suggestion request in the same search session); a stop
+		// category searches along the whole route, so it waits a little longer.
+		}, category ? 500 : 300);
 		return () => {
 			window.clearTimeout(timer);
 			controller.abort();

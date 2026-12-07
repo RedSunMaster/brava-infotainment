@@ -11,7 +11,7 @@ import { lookAheadCamera, puckModelScale, smoothToward } from "../lib/cameraLook
 import { puckOffset, puckScreenPoint } from "../lib/cameraPadding";
 import { locateOnRoute, nextOffTrack, pointAtDistance, routeCache, segmentAtDistance, type Located } from "../lib/routeLocate";
 import { nearestLongitude } from "../lib/showcase";
-import { repaintSoon } from "../lib/repaint";
+import { IDLE_FRAME_MS, repaintSoon } from "../lib/repaint";
 
 // How quickly the rendered bearing chases the target bearing.
 const BEARING_LERP_SPEED = 2.5;
@@ -285,7 +285,7 @@ export function usePositionPuck(
 			const frameAt = performance.now();
 			if (pac) pacman.update(Math.min((frameAt - lastRenderAt) / 1000, 0.1), speedMsRef.current);
 			lastRenderAt = frameAt;
-			pulseMat.opacity *= 1 - 0.7 * fogShown;
+			setPulse();
 
 			rotY.makeRotationAxis(new THREE.Vector3(0, 1, 0), -bearingRad);
 			scaleVec.set(scale * modelScale, -scale * modelScale, scale * modelScale);
@@ -295,9 +295,42 @@ export function usePositionPuck(
 				.multiply(rotX)
 				.multiply(rotY);
 			const full = m4.multiply(l4);
-			if (!placeOverlay(full)) return;
+			overlayPlaced = placeOverlay(full);
+			if (!overlayPlaced) return;
 			camera.projectionMatrix.multiplyMatrices(crop, full);
 			renderer.render(scene, camera);
+		}
+
+		// ── Parked: the pulse on its own ─────────────────────────────────────
+		// Parked with the camera still, only the pulse ring (and Pac-Man's mouth) moves. It used to redraw the whole map 30 times a
+		// second to do that, which kept the car computer's main thread busy most of the time even with nobody driving, so every tap
+		// waited behind a map frame. Now the car's small canvas redraws by itself, with the matrix of the last map frame (the camera and
+		// the car have not moved), and the map is only drawn again when something on it changes.
+		let overlayPlaced = false;
+		let idleTimer = 0;
+		let fixSeen = 0;
+		function stopIdle() { if (idleTimer) { window.clearTimeout(idleTimer); idleTimer = 0; } }
+		function setPulse() {
+			const pt = (Date.now() % 1800) / 1800;
+			// The pulse is blue, or Pac-Man yellow in Pac-Man mode (where blue is the maze's walls).
+			pulseMat.color.copy(pacmanRef?.current ? pulseYellow : pulseBlue);
+			pulseRing.scale.setScalar(1 + pt * 3);
+			pulseMat.opacity = (1 - pt) * 0.7 * (1 - 0.7 * fogShown);
+		}
+		function idleTick() {
+			idleTimer = 0;
+			if (disposed) return;
+			// Something the map has to show changed: a new fix, the car moving, fog coming or going, Pac-Man mode switching. Draw it all.
+			const fog = Math.min(1, Math.max(0, fogOverPuckRef?.current ?? 0));
+			const pac = pacmanRef?.current ?? false;
+			if (gpsFixTimeRef.current !== fixSeen || speedMsRef.current > 0.5 || Math.abs(fog - fogShown) > 0.01 || pac !== pacman.group.visible) { map.triggerRepaint(); return; }
+			if (!overlayPlaced) return;
+			setPulse();
+			const frameAt = performance.now();
+			if (pac) pacman.update(Math.min((frameAt - lastRenderAt) / 1000, 0.1), 0);
+			lastRenderAt = frameAt;
+			renderer.render(scene, camera);
+			idleTimer = window.setTimeout(idleTick, IDLE_FRAME_MS);
 		}
 
 		// The small canvas: its size (device pixels, in steps), where it sits on the map, and the matrix that crops the view to it.
@@ -357,6 +390,7 @@ export function usePositionPuck(
 				lastFrameTimeRef.current = now;
 				// Whether the camera was moved this frame: if not, and the car is still, the next frame can wait (see the end).
 				let cameraMoved = false;
+				let settling = false;
 
 				const coords = coordsRef.current;
 				const hasRoute = coords.length >= 2 && distanceCursorRef.current >= 0 && !offTrackRef.current;
@@ -387,6 +421,8 @@ export function usePositionPuck(
 						next[0] + (predicted[0] - next[0]) * posAlpha,
 						next[1] + (predicted[1] - next[1]) * posAlpha,
 					];
+					// Still gliding toward the last fix: keep drawing the map until the car has arrived there.
+					settling = haversineMeters(renderPosRef.current, predicted) > 0.05;
 					if (speedMsRef.current > 0.5) {
 						targetBearingRef.current = gpsBearingRef.current;
 					}
@@ -400,13 +436,8 @@ export function usePositionPuck(
 					);
 				}
 
-				// ── Pulse ring ────────────────────────────────────────────────────────
-				const pt = (Date.now() % 1800) / 1800;
-				// The pulse is blue, or Pac-Man yellow in Pac-Man mode (where blue is the maze's walls).
-				pulseMat.color.copy(pacmanRef?.current ? pulseYellow : pulseBlue);
-				pulseRing.scale.setScalar(1 + pt * 3);
-				pulseMat.opacity = (1 - pt) * 0.7;
-
+				stopIdle();
+				fixSeen = gpsFixTimeRef.current;
 				renderModel(matrix);
 
 				// ── Camera follow ─────────────────────────────────────────────────────
@@ -524,7 +555,9 @@ export function usePositionPuck(
 				// Moving (or the camera gliding somewhere): every frame. Parked with the camera still, only the pulse animates, and 30 fps
 				// is plenty for that: it halves the work (and the heat, which slowed the car computer down once it was driving).
 				if (speedMsRef.current > 0.5 || cameraMoved || recenterRef.current || cameraTransitionRef.current) map.triggerRepaint();
-				else repaintSoon(map);
+				else if (settling || Math.abs(Math.min(1, Math.max(0, fogOverPuckRef?.current ?? 0)) - fogShown) > 0.01) repaintSoon(map);
+				// Parked and still: only the pulse moves, and that redraws just the car's canvas (see idleTick).
+				else idleTimer = window.setTimeout(idleTick, IDLE_FRAME_MS);
 			},
 		};
 
@@ -558,6 +591,7 @@ export function usePositionPuck(
 			if (map.getLayer("puck-layer")) map.removeLayer("puck-layer");
 			overlayCanvas.remove();
             disposed = true;
+            stopIdle();
             img.onload = null;
             img.onerror = null;
             texture.dispose();
