@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { remoteBridge } from "./useRemoteDestination";
 import { useEvery } from "./usePhoneSync";
 import { addFix, readLog, SERVICE_LOG_KEY, type ServiceLog } from "../lib/serviceMode";
-import { dueList, odometerNow, readBook, type Book } from "../lib/logbook";
+import { dueList, dueTiles, odometerNow, readBook, type Book, type DueTile } from "../lib/logbook";
 
 /** How often the log is written to disk while driving: little is lost when the power goes. */
 const SAVE_MS = 5000;
@@ -34,7 +34,7 @@ export function useServiceLog(inService: boolean) {
 }
 
 export interface ServiceDue { title: string; detail: string; soon: boolean }
-export interface ServiceReminders { paired: boolean; loaded: boolean; due: ServiceDue[]; odometerKm: number | null }
+export interface ServiceReminders { paired: boolean; loaded: boolean; due: ServiceDue[]; tiles: DueTile[]; odometerKm: number | null }
 
 const LOGBOOK_MS = 10 * 60 * 1000;
 
@@ -56,7 +56,7 @@ export function useServiceReminders(carDistanceM: number | null): ServiceReminde
 		setBook(readBook((reply.data as { value?: unknown } | undefined)?.value));
 		setLoaded(true);
 	}, 8000);
-	if (!book) return { paired, loaded, due: [], odometerKm: null };
+	if (!book) return { paired, loaded, due: [], tiles: [], odometerKm: null };
 	const odometerKm = odometerNow(book, carDistanceM);
-	return { paired, loaded, due: dueList(book, odometerKm, new Date()), odometerKm };
+	return { paired, loaded, due: dueList(book, odometerKm, new Date()), tiles: dueTiles(book, odometerKm, new Date()), odometerKm };
 }

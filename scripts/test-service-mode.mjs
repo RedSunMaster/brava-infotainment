@@ -11,7 +11,7 @@ async function compile(name, links = {}) {
 const serviceUrl = await compile("serviceMode");
 const { addFix, EMPTY_LOG, hashPin, visitSummary, readLog, SERVICE_LOG_KEY, SERVICE_LAST_KEY } = await import(serviceUrl);
 const { readProfiles, createProfile, switchProfile, deleteProfile, enterService, exitService, SERVICE_ID } = await import(await compile("profiles", { serviceMode: serviceUrl }));
-const { dueList, odometerNow, readBook } = await import(await compile("logbook"));
+const { dueList, dueTiles, odometerNow, readBook } = await import(await compile("logbook"));
 
 function memory(initial = {}) {
 	const map = new Map(Object.entries(initial));
@@ -92,4 +92,12 @@ test("the car reads the phone's reminders and works out what is due", () => {
 	assert.deepEqual(due.map(d => [d.title, d.detail, d.soon]), [["WOF", "Due in 25 days", true], ["Service", "Due in 500 km", true]]);
 	assert.equal(readBook(null), null);
 	assert.equal(readBook({ reminders: {} }), null);
+});
+
+test("the car's tiles say what is due, overdue or not set", () => {
+	const book = { entries: [], reminders: { wof: "2026-12-01", serviceKm: 150000 }, odometer: null };
+	const today = new Date(2026, 11, 7);
+	assert.deepEqual(dueTiles(book, 149_500, today).map(t => [t.title, t.value, t.tone]), [["WOF", "6 days over", "overdue"], ["Rego", "Not set", "unset"], ["Service", "500 km", "soon"]]);
+	assert.equal(dueTiles(book, 151_000, today)[2].value, "1,000 km over");
+	assert.equal(dueTiles({ ...book, reminders: { rego: "2027-06-01" } }, null, today)[1].tone, "ok");
 });

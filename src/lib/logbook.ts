@@ -48,3 +48,25 @@ export function readBook(value: unknown): Book | null {
 	const odometer = book.odometer && Number.isFinite(book.odometer.km) && Number.isFinite(book.odometer.carDistanceM) ? { km: book.odometer.km, carDistanceM: book.odometer.carDistanceM } : null;
 	return { entries: [], reminders: { wof: date(wof), rego: date(rego), serviceKm: Number.isFinite(serviceKm) && (serviceKm as number) > 0 ? serviceKm : undefined }, odometer };
 }
+
+export type DueTone = "ok" | "soon" | "overdue" | "unset";
+export interface DueTile { title: string; value: string; detail: string; tone: DueTone }
+
+const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric" });
+
+/** WOF, rego and service as three tiles for the car screen, set or not. */
+export function dueTiles({ reminders }: Book, odo: number | null, today: Date): DueTile[] {
+	const start = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+	const byDate = (title: string, date: string | undefined): DueTile => {
+		if (!date) return { title, value: "Not set", detail: "Add it in the phone app", tone: "unset" };
+		const days = Math.round((Date.parse(`${date}T00:00:00Z`) - start) / 86_400_000);
+		const value = days < 0 ? `${-days} ${-days === 1 ? "day" : "days"} over` : days === 0 ? "Today" : `${days} ${days === 1 ? "day" : "days"}`;
+		return { title, value, detail: `${days < 0 ? "Was due" : "Due"} ${shortDate(date)}`, tone: days < 0 ? "overdue" : days <= SOON_DAYS ? "soon" : "ok" };
+	};
+	const km = reminders.serviceKm;
+	const left = km && odo !== null ? km - odo : null;
+	const service: DueTile = !km ? { title: "Service", value: "Not set", detail: "Add it in the phone app", tone: "unset" }
+		: left === null ? { title: "Service", value: `${km.toLocaleString("en-NZ")} km`, detail: "Set the odometer in the phone app", tone: "ok" }
+		: { title: "Service", value: left < 0 ? `${(-left).toLocaleString("en-NZ")} km over` : `${left.toLocaleString("en-NZ")} km`, detail: `${left < 0 ? "Was due" : "Due"} at ${km.toLocaleString("en-NZ")} km`, tone: left < 0 ? "overdue" : left <= SOON_KM ? "soon" : "ok" };
+	return [byDate("WOF", reminders.wof), byDate("Rego", reminders.rego), service];
+}
