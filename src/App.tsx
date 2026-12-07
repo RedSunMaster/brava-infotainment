@@ -42,7 +42,7 @@ import { usePhoneSync } from "./hooks/usePhoneSync";
 import { carStats } from "./lib/carStats";
 import { withOpenTrip } from "./lib/drives";
 import { isUsableMapPoint } from "./lib/mapTapZone";
-import { useKeyboard } from "./contexts/KeyboardContext";
+import { useKeyboardActions } from "./contexts/KeyboardContext";
 import { locateOnRoute, routeCache } from "./lib/routeLocate";
 import { useDeadReckoning } from "./hooks/useDeadReckoning";
 import type { LastFix } from "./lib/deadReckoning";
@@ -98,6 +98,14 @@ import {
 	interactionLocked,
 	type DrivingState,
 } from "./lib/drivingState";
+
+// The status bar and the dialogs it opens do not depend on the position, the route or the speed, so they are not redrawn with the
+// rest of the screen on every GPS fix: on the car computer that redraw sat between each fix and the next tap.
+const StatusBar = React.memo(ClockWeatherChip);
+const PhoneNotificationsPanel = React.memo(PhoneNotifications);
+const ProfileSwitcher = React.memo(ProfileDialog);
+// In service mode the profile and phone buttons in the status bar do nothing.
+const noop = (): void => undefined;
 
 interface ClickDestination {
 	coords: [number, number];
@@ -277,7 +285,7 @@ export default function App() {
 	useEffect(() => { if (openPanel !== "search") setStopCategory(null); }, [openPanel]);
 	const [navActive, setNavActive] = useState(false);
 	const [navToolsOpen, setNavToolsOpen] = useState(false);
-	const { hideKeyboard } = useKeyboard();
+	const { hideKeyboard } = useKeyboardActions();
 	// Whether any menu is open, and how to close them all: read by the map's tap handler.
 	const menuRef = useRef({ open: false, close: () => {} });
 	menuRef.current = { open: openPanel !== null || navToolsOpen, close: () => { setOpenPanel(null); setNavToolsOpen(false); hideKeyboard(); } };
@@ -292,6 +300,11 @@ export default function App() {
 	const [favourites, setFavourites] = useState(readFavourites);
 	const [profilesOpen, setProfilesOpen] = useState(false);
 	const [phoneOpen, setPhoneOpen] = useState(false);
+	const openProfiles = useCallback(() => setProfilesOpen(true), []);
+	const closeProfiles = useCallback(() => setProfilesOpen(false), []);
+	const togglePhone = useCallback(() => setPhoneOpen((open) => !open), []);
+	const openPhone = useCallback(() => setPhoneOpen(true), []);
+	const closePhone = useCallback(() => setPhoneOpen(false), []);
 	// Clear view: just the map and, if navigating, the guidance. Not remembered, so the car never starts with its controls hidden.
 	const [clearView, setClearView] = useState(false);
 	const enterClearView = useCallback(() => { setOpenPanel(null); setPhoneOpen(false); setProfilesOpen(false); setDockEditing(false); setClearView(true); }, []);
@@ -1174,16 +1187,15 @@ export default function App() {
 						// Pulls the status bar out to the screen edges, past the overlay's own padding.
 						sx={{ m: `-16px -${insetRight}px 0 -${insetLeft}px` }}
 					>
-						<ClockWeatherChip
-							position={lastPosRef.current}
+						<StatusBar
 							gpsStatus={gpsStatus}
 							estimating={estimating}
 							previewMode={previewMode}
-							onProfile={() => { if (!inService) setProfilesOpen(true); }}
-							onPhone={() => { if (!inService) setPhoneOpen((open) => !open); }}
+							onProfile={inService ? noop : openProfiles}
+							onPhone={inService ? noop : togglePhone}
 						/>
-						{!inService && <PhoneNotifications open={phoneOpen} onOpen={() => setPhoneOpen(true)} onClose={() => setPhoneOpen(false)} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
-						{!inService && <ProfileDialog open={profilesOpen} onClose={() => setProfilesOpen(false)} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
+						{!inService && <PhoneNotificationsPanel open={phoneOpen} onOpen={openPhone} onClose={closePhone} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
+						{!inService && <ProfileSwitcher open={profilesOpen} onClose={closeProfiles} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
 					</Box>}
 					{/* Floats over the map just below the top bar, so nothing else moves when a discovery is announced. */}
 					<Box sx={{ position: "absolute", top: "100%", left: insetLeft, right: insetRight, pointerEvents: "none" }}>
@@ -1220,7 +1232,8 @@ export default function App() {
 					settingsLocked={inService}
 					servicePanel={<ServicePanel reminders={serviceReminders} isDriving={isDriving || navActive} onStarted={() => setOpenPanel(null)} />}
 					tripsPanel={<TripsPanel trips={drives.trips} loaded={drives.loaded} onReset={drives.reset} isDriving={isDriving} showScore={smoothHud} onShowScoreChange={setSmoothHud} />}
-					route={navActive ? coordsRef.current.slice(Math.max(0, routePosition - 1)) : undefined}
+					// The rest of the route, for searching along it: copied only while Add stop is open, not on every GPS fix.
+					route={navActive && openPanel === "search" ? coordsRef.current.slice(Math.max(0, routePosition - 1)) : undefined}
 					routePreferences={routePreferences}
 					stopCategory={stopCategory}
 					onStopCategoryChange={setStopCategory}

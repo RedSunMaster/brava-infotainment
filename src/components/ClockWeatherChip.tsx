@@ -58,7 +58,6 @@ export function statusChipSx(theme: Theme) {
 }
 
 interface Props {
-	position: [number, number];
 	gpsStatus: GpsStatus;
 	estimating?: boolean;
 	/** The app is running as a display preview, not in the car. */

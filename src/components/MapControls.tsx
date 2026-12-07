@@ -45,7 +45,7 @@ import WifiPanel from "./WifiPanel";
 import WifiRounded from "@mui/icons-material/WifiRounded";
 import BluetoothRounded from "@mui/icons-material/BluetoothRounded";
 import type { GpsStatus } from "../hooks/useGps";
-import { useKeyboard } from "../contexts/KeyboardContext";
+import { useKeyboardActions } from "../contexts/KeyboardContext";
 import DriveButton from "./DriveButton";
 import DestinationSearch, { topSheetSx } from "./DestinationSearch";
 import type { PlaceSlot, PlaceTarget, SavedPlaces } from "../lib/savedPlaces";
@@ -232,7 +232,7 @@ export default function MapControls({
 	const [resumeMusic, setResumeMusic] = usePersistentState(RESUME_KEY, false, isBool);
 	const [inAppPlayer, setInAppPlayer] = usePersistentState(INAPP_PLAYER_KEY, true, isBool);
 	useEffect(() => { window.dispatchEvent(new Event(INAPP_PLAYER_EVENT)); }, [inAppPlayer]);
-	const { hideKeyboard } = useKeyboard();
+	const { hideKeyboard } = useKeyboardActions();
 	const { preference, setPreference, reason, weather, weatherAppearance, setWeatherAppearance } = useThemeMode();
 	const autoKind = resolveWeather("auto", weather).kind;
 
