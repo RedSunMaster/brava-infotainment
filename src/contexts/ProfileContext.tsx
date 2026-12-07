@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { ipcRenderer } from "electron";
-import { createProfile, deleteProfile, readProfiles, switchProfile, updateProfile, type Profile, type ProfileState } from "../lib/profiles";
+import { createProfile, deleteProfile, enterService, exitService, readProfiles, SERVICE_PROFILE, switchProfile, updateProfile, type Profile, type ProfileState } from "../lib/profiles";
+import { readVisit, SERVICE_LAST_KEY, type ServiceVisit } from "../lib/serviceMode";
 
 interface ProfileContextValue {
 	profiles: Profile[];
@@ -9,6 +10,18 @@ interface ProfileContextValue {
 	create: (name: string, avatar: string, color: string) => void;
 	update: (id: string, patch: Partial<Pick<Profile, "name" | "avatar" | "color">>) => void;
 	remove: (id: string) => void;
+	/** Service mode is on: the active profile is the empty Service one. */
+	inService: boolean;
+	/** When service mode started, while it is on. */
+	serviceStartedAt: number | null;
+	startService: (pin: string) => void;
+	/** False for a wrong PIN. */
+	endService: (pin: string) => boolean;
+	/** The last finished service visit, if any. */
+	lastVisit: ServiceVisit | null;
+	/** The visit that just ended, until it has been seen. */
+	justEnded: ServiceVisit | null;
+	dismissJustEnded: () => void;
 }
 
 const ProfileContext = createContext<ProfileContextValue | null>(null);
@@ -24,15 +37,32 @@ const FALLBACK: ProfileState = { activeId: "driver", profiles: [{ id: "driver", 
 export function ProfileProvider({ children }: { children: React.ReactNode }) {
 	const [state, setState] = useState<ProfileState>(() => { const s = store(); return s ? readProfiles(s) : FALLBACK; });
 	const run = useCallback((change: (storage: Storage) => ProfileState) => { const s = store(); if (s) setState(change(s)); }, []);
+	const [lastVisit, setLastVisit] = useState<ServiceVisit | null>(() => readVisit(store()?.getItem(SERVICE_LAST_KEY) ?? null));
+	const [justEnded, setJustEnded] = useState<ServiceVisit | null>(null);
 	const value = useMemo<ProfileContextValue>(() => ({
 		profiles: state.profiles,
-		active: state.profiles.find(item => item.id === state.activeId) ?? state.profiles[0],
+		active: state.service ? SERVICE_PROFILE : state.profiles.find(item => item.id === state.activeId) ?? state.profiles[0],
+		inService: !!state.service,
+		serviceStartedAt: state.service?.startedAt ?? null,
+		startService: pin => run(s => enterService(s, pin, Date.now())),
+		endService: pin => {
+			const s = store();
+			const result = s && exitService(s, pin, Date.now());
+			if (!result) return false;
+			setLastVisit(result.visit);
+			setJustEnded(result.visit);
+			setState(result.state);
+			return true;
+		},
+		lastVisit,
+		justEnded,
+		dismissJustEnded: () => setJustEnded(null),
 		switchTo: id => run(s => switchProfile(s, id)),
 		create: (name, avatar, color) => run(s => createProfile(s, name, avatar, color)),
 		update: (id, patch) => run(s => updateProfile(s, id, patch)),
 		// The profile's explored map (kept in a file, not local storage) goes with it.
 		remove: id => { run(s => deleteProfile(s, id)); void ipcRenderer.invoke("exploration:delete", id).catch((): void => undefined); void ipcRenderer.invoke("pacman:delete", id).catch((): void => undefined); void ipcRenderer.invoke("drives:delete", id).catch((): void => undefined); },
-	}), [state, run]);
+	}), [state, run, lastVisit, justEnded]);
 	return <ProfileContext.Provider value={value}><React.Fragment key={state.activeId}>{children}</React.Fragment></ProfileContext.Provider>;
 }
 

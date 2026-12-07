@@ -34,6 +34,7 @@ import AirRounded from "@mui/icons-material/AirRounded";
 import SatelliteAltRounded from "@mui/icons-material/SatelliteAltRounded";
 import SportsEsportsRounded from "@mui/icons-material/SportsEsportsRounded";
 import HistoryRounded from "@mui/icons-material/HistoryRounded";
+import BuildRounded from "@mui/icons-material/BuildRounded";
 import VoiceVolumes from "./VoiceVolumes";
 import PhoneSettings from "./PhoneSettings";
 import DownloaderSettings from "./DownloaderSettings";
@@ -52,7 +53,7 @@ import { defaultMarker } from "../lib/savedPlaces";
 import type { Favourite } from "../lib/favourites";
 import type { RoutePreference } from "../lib/routing";
 import type { PlaceDetails, Coordinates } from "../lib/locationSearch";
-type SettingsTab = "display" | "sound" | "drive" | "places" | "games" | "trips" | "gps" | "bluetooth" | "wifi" | "phone" | "system";
+type SettingsTab = "display" | "sound" | "drive" | "places" | "games" | "trips" | "service" | "gps" | "bluetooth" | "wifi" | "phone" | "system";
 const SETTINGS_TABS: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
 	{ id: "display", label: "Display", icon: <PaletteRounded /> },
 	{ id: "sound", label: "Sound", icon: <MusicNoteRounded /> },
@@ -60,6 +61,7 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; icon: React.ReactNode }[]
 	{ id: "places", label: "Places", icon: <PlaceRounded /> },
 	{ id: "games", label: "Games", icon: <SportsEsportsRounded /> },
 	{ id: "trips", label: "Trips", icon: <HistoryRounded /> },
+	{ id: "service", label: "Service", icon: <BuildRounded /> },
 	{ id: "gps", label: "GPS", icon: <SatelliteAltRounded /> },
 	{ id: "bluetooth", label: "Bluetooth", icon: <BluetoothRounded /> },
 	{ id: "wifi", label: "Wi-Fi", icon: <WifiRounded /> },
@@ -186,6 +188,9 @@ interface Props {
 	gamesPanel?: React.ReactNode;
 	/** Settings → Trips (streaks, challenges, totals and trip history). */
 	tripsPanel?: React.ReactNode;
+	servicePanel?: React.ReactNode;
+	/** Service mode: Settings cannot be opened. */
+	settingsLocked?: boolean;
 }
 export default function MapControls({
 	panel, setPanel,
@@ -220,6 +225,8 @@ export default function MapControls({
 	gpsStatus = "disconnected",
 	gamesPanel,
 	tripsPanel,
+	servicePanel,
+	settingsLocked = false,
 }: Props) {
 	const [tab, setTab] = useState<SettingsTab>("display");
 	const [resumeMusic, setResumeMusic] = usePersistentState(RESUME_KEY, false, isBool);
@@ -246,7 +253,7 @@ export default function MapControls({
 				{/* Map utilities sit on the far side; the primary action (Navigate)
 				    sits on the driver's side, in line with Start and End. */}
 				<Box sx={{ display: "flex", gap: 1, color: "text.primary" }}>
-				{(!isNavActive || !isDriving) && <DriveButton className="map-action" color="inherit"
+				{(!isNavActive || !isDriving) && !settingsLocked && <DriveButton className="map-action" color="inherit"
 					disabled={isDriving}
 					aria-label="Open settings"
 					aria-expanded={panel === "settings"}
@@ -298,7 +305,7 @@ export default function MapControls({
 					title={searchTitle}
 				/>
 			)}
-			{panel === "settings" && (
+			{panel === "settings" && !settingsLocked && (
 				<Box
 					role="region"
 					data-map-obstruction
@@ -392,6 +399,7 @@ export default function MapControls({
 							</>}
 							{tab === "games" && gamesPanel}
 							{tab === "trips" && tripsPanel}
+							{tab === "service" && servicePanel}
 							{tab === "gps" && <GpsDebugPanel active status={gpsStatus} />}
 							{tab === "bluetooth" && <BluetoothPanel active />}
 							{tab === "wifi" && <WifiPanel isDriving={isDriving} />}

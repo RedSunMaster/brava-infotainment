@@ -3,6 +3,7 @@ import { ipcRenderer } from "electron";
 import { remoteBridge } from "./useRemoteDestination";
 import { readFamily, sharedPlaces, sharedTracks, SHARE_PLACES_KEY, SHARE_TRIPS_KEY, type Family } from "../lib/phoneSync";
 import type { Trip } from "../lib/drives";
+import { SERVICE_ID } from "../lib/profiles";
 import type { SavedPlaces } from "../lib/savedPlaces";
 import type { Favourite } from "../lib/favourites";
 
@@ -58,7 +59,7 @@ export function usePhoneSync({ saved, favourites, trips, tripsLoaded, profiles, 
 		await send("tracks", localStorage.getItem(SHARE_TRIPS_KEY) === "true" ? sharedTracks(trips) : null);
 	});
 	useEvery(FAMILY_MS, async () => {
-		const found = await readFamily(profiles, (channel, id) => ipcRenderer.invoke(channel, id), Date.now());
+		const found = await readFamily(profiles, (channel, id) => ipcRenderer.invoke(channel, id), Date.now(), [SERVICE_ID]);
 		if (found) setFamily(found);
 	}, 15000);
 	useEvery(20000, async () => {

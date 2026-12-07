@@ -40,6 +40,7 @@ import { useLocationSync } from "./hooks/useLocationSync";
 import { useFogSync } from "./hooks/useFogSync";
 import { usePhoneSync } from "./hooks/usePhoneSync";
 import { carStats } from "./lib/carStats";
+import { withOpenTrip } from "./lib/drives";
 import { isUsableMapPoint } from "./lib/mapTapZone";
 import { useKeyboardActions } from "./contexts/KeyboardContext";
 import { locateOnRoute, routeCache } from "./lib/routeLocate";
@@ -78,6 +79,8 @@ import DriveHud from "./components/DriveHud";
 import { GhostPanel, TripsPanel } from "./components/DrivePanels";
 import { useTopDownLock } from "./hooks/useTopDownLock";
 import { useProfiles } from "./contexts/ProfileContext";
+import { ServiceBanner, ServiceDueNotice, ServicePanel, ServiceSummary } from "./components/ServiceMode";
+import { useServiceLog, useServiceReminders } from "./hooks/useService";
 import DiscoveryNotices from "./components/DiscoveryNotices";
 import ExplorePanel from "./components/ExplorePanel";
 
@@ -101,6 +104,8 @@ import {
 const StatusBar = React.memo(ClockWeatherChip);
 const PhoneNotificationsPanel = React.memo(PhoneNotifications);
 const ProfileSwitcher = React.memo(ProfileDialog);
+// In service mode the profile and phone buttons in the status bar do nothing.
+const noop = (): void => undefined;
 
 interface ClickDestination {
 	coords: [number, number];
@@ -352,7 +357,9 @@ export default function App() {
 	const { mapRef, mapLoaded } = useMapbox(mapContainer);
 	useSplash(mapLoaded);
 	// Explore mode: fog of war over everywhere this profile has not driven.
-	const { active: activeProfile, profiles } = useProfiles();
+	const { active: activeProfile, profiles, inService } = useProfiles();
+	// Service mode: an empty profile for the garage, with the distance it is driven logged from real fixes.
+	const serviceLog = useServiceLog(inService);
 	// One game mode at a time. Fog of War was a switch before there were modes, so that switch carries over.
 	const [gameMode, setGameMode] = usePersistentState<GameMode>(GAME_MODE_KEY, initialGameMode((() => { try { return localStorage; } catch { return null; } })()), isGameMode);
 	const fogOn = gameMode === "fog";
@@ -596,6 +603,7 @@ export default function App() {
 		useCallback(
 			(pos: [number, number], bearing: number, speed: number, time: number | null) => {
 				lastFixRef.current = { pos, time: Date.now(), speed };
+				serviceLog.record(pos, speed, time ?? Date.now());
 				// Real fixes explore and are recorded as trips; dead reckoning is neither.
 				recordExploreFix(pos, speed, bearing, time);
 				// While guiding, the tracked update does everything below (and the route progress) itself; doing both moved the car
@@ -622,6 +630,7 @@ export default function App() {
 				trackedPositionUpdate,
 				provider,
 				recordExploreFix,
+				serviceLog.record,
 				closestRouteIndex,
 				updatePosition,
 				dropReachedStop,
@@ -941,10 +950,12 @@ export default function App() {
 		saved: savedPlaces, favourites, trips: drives.trips, tripsLoaded: drives.loaded, profiles,
 		readTrip: () => navActive && navDestNameRef.current ? { destination: navDestNameRef.current, etaMs: Date.now() + remainingSeconds(maneuvers, currentStep, timeToNextS) * 1000 } : null,
 	});
-	useStatsSync(drives.loaded, () => carStats(activeProfile.name, drives.trips, explore.stats, pacman.stats, Date.now(), family));
+	const serviceReminders = useServiceReminders(family?.carDistanceM ?? null);
+	// In service mode the phone keeps the owner's stats and explored map, not the garage's empty ones. It still sees where the car is.
+	useStatsSync(drives.loaded && !inService, () => carStats(activeProfile.name, withOpenTrip(drives.trips, drives.openTrip()), explore.stats, pacman.stats, Date.now(), family));
 	// Only a real position (or the preview's), never a guess.
 	useLocationSync(() => gpsStatus === "fix" || previewMode ? { lng: lastPosRef.current[0], lat: lastPosRef.current[1], heading: lastBearingRef.current } : null);
-	useFogSync(explore.fogVersion, explore.fogMap);
+	useFogSync(() => inService ? null : explore.fogVersion(), explore.fogMap);
 	// A destination sent from the phone is offered once the car knows where it is and nothing else is going on.
 	useRemoteDestination(
 		mapLoaded && (gpsStatus === "fix" || previewMode) && !navActive && !pendingDest && !routeBusy && !selectingBuilding && openPanel === null,
@@ -1180,14 +1191,20 @@ export default function App() {
 							gpsStatus={gpsStatus}
 							estimating={estimating}
 							previewMode={previewMode}
-							onProfile={openProfiles}
-							onPhone={togglePhone}
+							onProfile={inService ? noop : openProfiles}
+							onPhone={inService ? noop : togglePhone}
 						/>
-						<PhoneNotificationsPanel open={phoneOpen} onOpen={openPhone} onClose={closePhone} quiet={navActive && isDriving} onRead={guidance.readAloud} />
-						<ProfileSwitcher open={profilesOpen} onClose={closeProfiles} lockSwitch={navActive || isDriving} lockEdit={isDriving} />
+						{!inService && <PhoneNotificationsPanel open={phoneOpen} onOpen={openPhone} onClose={closePhone} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
+						{!inService && <ProfileSwitcher open={profilesOpen} onClose={closeProfiles} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
 					</Box>}
 					{/* Floats over the map just below the top bar, so nothing else moves when a discovery is announced. */}
 					<Box sx={{ position: "absolute", top: "100%", left: insetLeft, right: insetRight, pointerEvents: "none" }}>
+						{/* Service mode and the WOF reminders float over the map under the buttons, so nothing moves when they show. */}
+						{!clearView && <Box sx={{ display: "grid", gap: 1, justifyItems: "center", mt: 1, px: 2, pointerEvents: "none", "& > *": { pointerEvents: "auto" } }}>
+							{inService && <ServiceBanner distanceM={serviceLog.distanceM} isDriving={isDriving} />}
+							<ServiceSummary />
+							{!inService && <ServiceDueNotice reminders={serviceReminders} show={!navActive && !isDriving} />}
+						</Box>}
 						<DiscoveryNotices notices={[...explore.notices, ...pacman.notices, ...drives.notices]} onDismiss={(key) => { explore.dismissNotice(key); pacman.dismissNotice(key); drives.dismissNotice(key); }} />
 						{/* The smooth-driving score is always on (unless switched off in Settings → Trips); the game modes add theirs below it. */}
 						<Box sx={{ position: "absolute", top: 0, left: 0, mt: 1, display: "grid", gap: 1, justifyItems: "start", pointerEvents: "none" }}>
@@ -1212,6 +1229,8 @@ export default function App() {
 				<MapControls
 						gpsStatus={gpsStatus}
 					gamesPanel={<GameModesPanel mode={gameMode} onModeChange={setGameMode} panels={{ fog: <ExplorePanel stats={explore.stats} home={savedPlaces.home?.coords} shareAround={explore.shareAround} onReset={explore.reset} isDriving={isDriving} />, pacman: <PacmanPanel stats={pacman.stats} regrow={pacmanRegrow} onRegrowChange={setPacmanRegrow} ghosts={pacmanGhosts} onGhostsChange={setPacmanGhosts} sound={pacmanSound} onSoundChange={setPacmanSound} onReset={pacman.reset} isDriving={isDriving} playing={gameMode === "pacman"} />, ghost: <GhostPanel trips={drives.trips} playing={gameMode === "ghost"} /> }} />}
+					settingsLocked={inService}
+					servicePanel={<ServicePanel reminders={serviceReminders} isDriving={isDriving || navActive} onStarted={() => setOpenPanel(null)} />}
 					tripsPanel={<TripsPanel trips={drives.trips} loaded={drives.loaded} onReset={drives.reset} isDriving={isDriving} showScore={smoothHud} onShowScoreChange={setSmoothHud} />}
 					// The rest of the route, for searching along it: copied only while Add stop is open, not on every GPS fix.
 					route={navActive && openPanel === "search" ? coordsRef.current.slice(Math.max(0, routePosition - 1)) : undefined}
@@ -1378,7 +1397,7 @@ export default function App() {
 				/>
 
 			</Box>
-			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} />
+			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} />
 			{/* Clear view hides everything else, so the way back is always here: a quiet button in the corner. */}
 			{clearView && <DriveButton color="inherit" aria-label="Show the controls" onClick={() => setClearView(false)} sx={{ position: "absolute", left: 24, bottom: 24, zIndex: 30, minWidth: 0, width: 72, height: 72, borderRadius: "50%", opacity: 0.6, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.85), border: "1px solid", borderColor: "divider", boxShadow: 6, "&:hover, &:focus-visible": { opacity: 1, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.95) } }}><VisibilityRounded sx={{ fontSize: 36 }} /></DriveButton>}
 		</Box>

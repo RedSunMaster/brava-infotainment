@@ -238,5 +238,8 @@ export function useDrives(
 		save();
 	}, [save]);
 
-	return { recordFix, trips, loaded, live, race, flash, notices, dismissNotice, reset };
+	/** The trip under way as it would be filed now, or null: lets the phone see a drive before it ends (it may end by the power going). */
+	const openTrip = useCallback(() => recorder.current.preview(), []);
+
+	return { recordFix, trips, openTrip, loaded, live, race, flash, notices, dismissNotice, reset };
 }
