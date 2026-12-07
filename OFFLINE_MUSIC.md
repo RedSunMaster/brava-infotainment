@@ -28,6 +28,8 @@ On Windows, use `python -m venv brava-csvmusic` and `brava-csvmusic\Scripts\pyth
 
 While connected to Spotify and parked, open a Spotify playlist in the library and select Download. Brava retrieves its available track pages and sends titles, artists and durations to CSVMusic. When the download completes, the playlist is marked Downloaded; progress and partial failures are shown at the top of the library. Files are stored in the app-data directory under `offline-music`. CSVMusic searches YouTube Music, so matches may be incorrect or missing. Restarting Brava during a download may interrupt it; imported playlists remain in the library.
 
+Brava fetches the playlist from Spotify a page at a time and tries a page again (for up to about a minute) when Spotify is busy. Playlists of more than 50 songs are downloaded in parts of 50, one after another, into `part-001`, `part-002` and so on; the library shows which part is running, and the parts are joined in order when the last one finishes. A part that fails does not lose the songs of the others, so the result is a partial download. If three parts in a row save no songs (for example, YouTube is refusing requests), the download stops.
+
 A running download can be cancelled from the library, and stops by itself if CSVMusic produces no output for 10 minutes. Finished downloads that were not yet saved to the library are recovered on the next start. Removing a downloaded playlist also deletes its audio files; playlists you imported yourself are never deleted from disk.
 
 ## Playing and managing offline music
