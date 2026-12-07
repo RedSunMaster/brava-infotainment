@@ -32,6 +32,6 @@ export default function DownloaderSettings({ isDriving }: { isDriving: boolean }
 		<DriveButton className="settings-option" variant={missing ? "contained" : "outlined"} disabled={!status || installing || isDriving} onClick={() => void install()} startIcon={installing ? <CircularProgress size={28} /> : undefined}>
 			{installing ? "Installing…" : status && !missing ? "Reinstall downloader" : "Install downloader"}
 		</DriveButton>
-		<Typography sx={{ fontSize: 18, color: "text.secondary" }}>{isDriving ? "Install when parked." : "Needs the internet and Python 3.10 to 3.13."}</Typography>
+		<Typography sx={{ fontSize: 18, color: "text.secondary" }}>{isDriving ? "Install when parked." : "Needs the internet. Python and everything else are downloaded for you."}</Typography>
 	</Box>;
 }
