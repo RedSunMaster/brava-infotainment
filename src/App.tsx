@@ -1184,11 +1184,14 @@ export default function App() {
 						{!inService && <PhoneNotifications open={phoneOpen} onOpen={() => setPhoneOpen(true)} onClose={() => setPhoneOpen(false)} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
 						{!inService && <ProfileDialog open={profilesOpen} onClose={() => setProfilesOpen(false)} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
 					</Box>}
-					{!clearView && inService && <ServiceBanner distanceM={serviceLog.distanceM} isDriving={isDriving} />}
-					{!clearView && <ServiceSummary />}
-					{!clearView && !inService && <ServiceDueNotice reminders={serviceReminders} show={!navActive && !isDriving} />}
 					{/* Floats over the map just below the top bar, so nothing else moves when a discovery is announced. */}
 					<Box sx={{ position: "absolute", top: "100%", left: insetLeft, right: insetRight, pointerEvents: "none" }}>
+						{/* Service mode and the WOF reminders float over the map under the buttons, so nothing moves when they show. */}
+						{!clearView && <Box sx={{ display: "grid", gap: 1, justifyItems: "center", mt: 1, px: 2, pointerEvents: "none", "& > *": { pointerEvents: "auto" } }}>
+							{inService && <ServiceBanner distanceM={serviceLog.distanceM} isDriving={isDriving} />}
+							<ServiceSummary />
+							{!inService && <ServiceDueNotice reminders={serviceReminders} show={!navActive && !isDriving} />}
+						</Box>}
 						<DiscoveryNotices notices={[...explore.notices, ...pacman.notices, ...drives.notices]} onDismiss={(key) => { explore.dismissNotice(key); pacman.dismissNotice(key); drives.dismissNotice(key); }} />
 						{/* The smooth-driving score is always on (unless switched off in Settings → Trips); the game modes add theirs below it. */}
 						<Box sx={{ position: "absolute", top: 0, left: 0, mt: 1, display: "grid", gap: 1, justifyItems: "start", pointerEvents: "none" }}>
