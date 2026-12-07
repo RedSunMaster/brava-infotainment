@@ -42,7 +42,11 @@ export function usePhoneMusic(spotify: UseSpotifyReturn, local: LocalMusic) {
 		const body = JSON.stringify({ items, done });
 		if (sent.current !== code + body && (await bridge.request("PUT", "music-library", body)).ok) sent.current = code + body;
 
-		if (local.download?.state === "running") return;
+		if (local.download?.state === "running") {
+			// A download picked up again after the car was switched off: it is still this pick, so it comes off the list when done.
+			if (local.download.source && !started.current) started.current = key(local.download.source);
+			return;
+		}
 		if (!(await onNetwork(chosen))) return;
 		const reply = await bridge.request("GET", "music-requests");
 		if (!reply.ok) return;

@@ -6,7 +6,7 @@ import { sameSource, type DownloadSource } from "../lib/offlineLibrary";
 export interface LocalTrack { path: string; name: string }
 export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string; source?: DownloadSource }
 export interface TrackTags { title?: string; artist?: string; album?: string }
-export interface DownloadJob { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist }
+export interface DownloadJob { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist; source?: DownloadSource }
 interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
 const downloads = () => (window as unknown as { electronMusicDownload?: DownloadBridge }).electronMusicDownload;
 interface Bridge { files(): Promise<LocalTrack[]>; playlist(): Promise<LocalPlaylist | null>; read(path: string): Promise<Uint8Array>; tags(paths: string[]): Promise<TrackTags[]>; art(path: string): Promise<{ mime: string; data: Uint8Array } | null> }
