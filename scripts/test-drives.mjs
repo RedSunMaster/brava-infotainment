@@ -13,7 +13,7 @@ const explorationUrl = await compile("exploration");
 const drivesUrl = await compile("drives", { exploration: explorationUrl });
 const challengesUrl = await compile("driveChallenges", { drives: drivesUrl });
 const raceUrl = await compile("raceGhost", { exploration: explorationUrl, drives: drivesUrl });
-const { TripRecorder, smoothScore, scoreBand, trimTrips, readTrips, driveStats, sameRoute, tripSeconds, STILL_END_S, GAP_END_S, TRACKS_KEPT } = await import(drivesUrl);
+const { TripRecorder, FixClock, withOpenTrip, BRIDGE_MAX_S, smoothScore, scoreBand, trimTrips, readTrips, driveStats, sameRoute, tripSeconds, STILL_END_S, GAP_END_S, TRACKS_KEPT } = await import(drivesUrl);
 const { challengesFor, evaluate, computeStreaks, currentChallenges, doneIds, dayKey, weekKey, addDays } = await import(challengesUrl);
 const { RaceGhost, RaceMatcher, deltaLabel, clock, routeRecords } = await import(raceUrl);
 
@@ -339,4 +339,109 @@ test("a trip faster than any car is not recorded", () => {
 	const recorder = new TripRecorder();
 	const run = drive(recorder, 1_700_000_000_000, 0, [{ seconds: 3, speed: 0 }, ...ramp(0, 14), { seconds: 100, speed: 14 }, { seconds: 2, speed: 80 }, ...ramp(14, 0), { seconds: STILL_END_S + 10, speed: 0 }]);
 	assert.equal(run.finished.length, 0);
+});
+
+// ── Long drives that used to go missing or come out short ───────────────────
+
+/** A 40 km drive at 25 m/s with no stop at the end (the car is switched off on arrival), one fix a second. */
+function longDrive(recorder, { t0 = 1_700_000_000_000, timeOf = (t) => t } = {}) {
+	let x = 0;
+	const finished = [];
+	for (let i = 1; i <= 1600; i++) {
+		const t = t0 + i * 1000;
+		const speed = i < 10 ? i * 2.5 : 25;
+		x += speed;
+		const result = recorder.fix(timeOf(t, i), at(x), speed, 90);
+		if (result.finished) finished.push(result.finished);
+	}
+	return { x, finished };
+}
+
+test("fixes that reach the screen in a bunch are measured by the receiver's time, so none of the distance is lost", () => {
+	const recorder = new TripRecorder();
+	const clock = new FixClock();
+	// The map is busy: fixes taken a second apart arrive five at a time, a millisecond apart, every five seconds.
+	const arrival = (t, i) => t0 + Math.ceil(i / 5) * 5000 + (i % 5) + 300;
+	const t0 = 1_700_000_000_000;
+	longDrive(recorder, { t0, timeOf: (t, i) => clock.time(t, arrival(t, i)) });
+	const trip = recorder.finish();
+	assert.ok(trip, "the drive is a trip");
+	assert.ok(Math.abs(trip.distanceM - 39_900) < 300, `distance ${trip.distanceM}`);
+});
+
+test("by arrival time alone those bunched fixes look like GPS jumps (the bug the receiver's time fixes)", () => {
+	const recorder = new TripRecorder();
+	const t0 = 1_700_000_000_000;
+	longDrive(recorder, { t0, timeOf: (t, i) => t0 + Math.ceil(i / 5) * 5000 + (i % 5) });
+	const trip = recorder.finish();
+	assert.ok(!trip || trip.distanceM < 20_000, "most of the distance is thrown away");
+});
+
+test("the fix clock follows the receiver, lines up with the computer's clock, and lines up again after a big drift", () => {
+	const clock = new FixClock();
+	assert.equal(clock.time(null, 5000), 5000, "no receiver time: the arrival time");
+	assert.equal(clock.time(1_000_000, 2_000_000), 2_000_000);
+	assert.equal(clock.time(1_001_000, 2_000_003), 2_001_000, "a second later by the receiver is a second later");
+	assert.equal(clock.time(1_002_000, 2_090_000), 2_090_000, "far out of step: lined up again");
+});
+
+test("a second report of the same moment is ignored and loses no distance", () => {
+	const recorder = new TripRecorder();
+	let x = 0;
+	for (let i = 1; i <= 200; i++) {
+		x += 15;
+		recorder.fix(1_700_000_000_000 + i * 1000, at(x), 15, 90);
+		recorder.fix(1_700_000_000_000 + i * 1000, at(x + 3), 15, 90);
+	}
+	const trip = recorder.finish();
+	assert.ok(Math.abs(trip.distanceM - 199 * 15) < 40, `distance ${trip.distanceM}`);
+});
+
+test("the trip under way can be saved as it goes, and is filed once if the car is switched off before it ends", () => {
+	const recorder = new TripRecorder();
+	longDrive(recorder);
+	const open = recorder.preview();
+	assert.ok(open && open.distanceM > 39_000, "the whole drive so far");
+	assert.equal(recorder.active, true, "saving it does not end it");
+	const preview2 = recorder.preview();
+	assert.equal(preview2.id, open.id);
+	assert.equal(preview2.track.length, open.track.length, "saving it does not change the track");
+	// What the app reads back after the power came back on.
+	const earlier = steadyTrip({ t0: 1_600_000_000_000 });
+	const restored = withOpenTrip([earlier], JSON.parse(JSON.stringify(open)));
+	assert.equal(restored.length, 2);
+	assert.equal(restored[1].distanceM, open.distanceM);
+	assert.equal(withOpenTrip(restored, open).length, 2, "never filed twice");
+	assert.equal(withOpenTrip([earlier], undefined).length, 1);
+	assert.equal(withOpenTrip([earlier], { junk: true }).length, 1);
+	// The trip that does end has the same id, so a save of it is recognised.
+	const finished = recorder.finish();
+	assert.equal(finished.id, open.id);
+});
+
+test("a short trip under way is not saved, and a stop at the end of one is trimmed off", () => {
+	const recorder = new TripRecorder();
+	drive(recorder, 1_700_000_000_000, 0, [{ seconds: 20, speed: 10 }]);
+	assert.equal(recorder.preview(), null);
+	const run = drive(recorder, 1_700_000_000_000 + 20_000, 200, [{ seconds: 100, speed: 10 }, { seconds: 60, speed: 0 }]);
+	const open = recorder.preview();
+	assert.ok(Math.abs(open.distanceM - 1200) < 40 && open.end < run.t - 50_000, "the wait is not part of it");
+	assert.equal(recorder.finish().distanceM, open.distanceM);
+});
+
+test("a tunnel or a patch of bad reception does not cut the trip in two", () => {
+	const recorder = new TripRecorder();
+	const run = drive(recorder, 1_700_000_000_000, 0, [{ seconds: 120, speed: 25 }]);
+	// Three minutes without a fix, coming out about where 25 m/s would have taken it.
+	const result = recorder.fix(run.t + 180_000, at(run.x + 180 * 24), 25, 90);
+	assert.equal(result.finished, undefined);
+	const after = drive(recorder, run.t + 180_000, run.x + 180 * 24, [{ seconds: 60, speed: 25 }]);
+	assert.equal(after.finished.length, 0);
+	const trip = recorder.finish();
+	assert.ok(Math.abs(trip.distanceM - (120 + 180 + 60) * 25) < 300, `distance ${trip.distanceM}`);
+	assert.ok(trip.movingS >= 350, `moving ${trip.movingS}`);
+	// Past BRIDGE_MAX_S it is a new trip whatever happened.
+	const other = new TripRecorder();
+	const first = drive(other, 1_700_000_000_000, 0, [{ seconds: 120, speed: 25 }]);
+	assert.ok(other.fix(first.t + (BRIDGE_MAX_S + 10) * 1000, at(first.x + 100), 2, 90).finished);
 });

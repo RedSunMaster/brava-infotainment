@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ipcRenderer } from "electron";
 import mapboxgl from "mapbox-gl";
 import type { LngLat } from "../lib/exploration";
-import { TripRecorder, readTrips, trimTrips, tripSeconds, BAND_LABEL, scoreBand, type DriveEvent, type DriveSave, type LiveDrive, type Trip } from "../lib/drives";
+import { FixClock, TripRecorder, readTrips, withOpenTrip, trimTrips, tripSeconds, BAND_LABEL, scoreBand, type DriveEvent, type DriveSave, type LiveDrive, type Trip } from "../lib/drives";
 import { computeStreaks, currentChallenges, doneIds } from "../lib/driveChallenges";
 import { RaceGhost, RaceMatcher, clock } from "../lib/raceGhost";
 import type { DrivesLoad } from "../drivesMain";
@@ -14,6 +14,8 @@ const FLASH_MS = 3_500;
 const PUBLISH_MS = 900;
 const GHOST_STEP_MS = 200;
 const RETRY_MS = 15_000;
+/** The trip under way is saved this often, so switching the car off loses at most this much of it. */
+const CHECKPOINT_MS = 20_000;
 
 export interface RaceStatus {
 	/** Seconds behind (+) or ahead (−) of the ghost. */
@@ -57,6 +59,10 @@ export function useDrives(
 	const pending = useRef<Trip[]>([]);
 	const dirty = useRef(false);
 	const recorder = useRef(new TripRecorder());
+	const clockRef = useRef(new FixClock());
+	const lastCheckpoint = useRef(0);
+	/** Whether a trip under way is saved, so there is something to clear once it is filed. */
+	const openSaved = useRef(false);
 	const ghostRef = useRef<RaceGhost | null>(null);
 	const matcherRef = useRef<RaceMatcher | null>(null);
 	/** The trip the matcher and ghost belong to (its start time), so a new trip starts a new search. */
@@ -78,6 +84,16 @@ export function useDrives(
 		dirty.current = false;
 		const data: DriveSave = { version: 1, trips: tripsRef.current };
 		void ipcRenderer.invoke("drives:save", profileId, JSON.stringify(data)).catch(() => { dirty.current = true; });
+	}, [profileId]);
+
+	/** Saves the trip under way (or clears the saved one once there is none), so it survives the car being switched off. */
+	const checkpoint = useCallback(() => {
+		if (!loadedRef.current) return;
+		lastCheckpoint.current = Date.now();
+		const trip = recorder.current.preview();
+		if (!trip && !openSaved.current) return;
+		openSaved.current = !!trip;
+		void ipcRenderer.invoke("drives:open", profileId, trip ? JSON.stringify(trip) : null).catch((): void => undefined);
 	}, [profileId]);
 
 	const publish = useCallback(() => {
@@ -102,6 +118,7 @@ export function useDrives(
 		dirty.current = true;
 		setTrips(after);
 		save();
+		checkpoint();
 
 		const km = (trip.distanceM / 1000).toFixed(1);
 		if (trip.score !== null) notify({ kind: "drive", name: `${trip.score} · ${BAND_LABEL[scoreBand(trip.score)]}`, detail: `Smooth driving · ${km} km trip` });
@@ -112,11 +129,11 @@ export function useDrives(
 		if (streakAfter.days > streakBefore.days && streakAfter.days > 1) notify({ kind: "drive", name: `${streakAfter.days} days in a row`, detail: "Driving streak" });
 		if (streakAfter.smooth > streakBefore.smooth && streakAfter.smooth >= 3) notify({ kind: "drive", name: `${streakAfter.smooth} smooth trips in a row`, detail: "Smooth streak" });
 		publish();
-	}, [notify, publish, save]);
+	}, [checkpoint, notify, publish, save]);
 
-	/** Every real fix. */
-	const recordFix = useCallback((pos: LngLat, speed: number, bearing: number | null) => {
-		const now = Date.now();
+	/** Every real fix, with the time the receiver took it where it says. */
+	const recordFix = useCallback((pos: LngLat, speed: number, bearing: number | null, fixTime: number | null = null) => {
+		const now = clockRef.current.time(fixTime, Date.now());
 		const limit = limitSource.current?.() ?? null;
 		const result = recorder.current.fix(now, pos, speed, bearing, limit);
 		if (result.finished) addTrip(result.finished);
@@ -147,8 +164,9 @@ export function useDrives(
 				else { ghostRef.current = null; raceStatus.current = null; }
 			}
 		}
-		if (result.event || result.finished || now - lastPublish.current >= PUBLISH_MS) publish();
-	}, [addTrip, destinationSource, limitSource, publish]);
+		if (result.event || result.finished || Date.now() - lastPublish.current >= PUBLISH_MS) publish();
+		if (drive && Date.now() - lastCheckpoint.current >= CHECKPOINT_MS) checkpoint();
+	}, [addTrip, checkpoint, destinationSource, limitSource, publish]);
 
 	// This profile's trips. If the file exists but cannot be read, nothing is saved over it and loading is tried again.
 	useEffect(() => {
@@ -156,6 +174,7 @@ export function useDrives(
 		let retry: number | undefined;
 		const recorderForProfile = new TripRecorder();
 		recorder.current = recorderForProfile;
+		openSaved.current = false;
 		const load = () => {
 			void (ipcRenderer.invoke("drives:load", profileId) as Promise<DrivesLoad>).catch((cause: unknown): DrivesLoad => ({ status: "error", message: String(cause) })).then(result => {
 				if (cancelled) return;
@@ -165,13 +184,17 @@ export function useDrives(
 					return;
 				}
 				const saved = result.status === "ok" ? readTrips(result.data) : [];
-				const early = pending.current.splice(0);
-				tripsRef.current = early.length ? trimTrips([...saved, ...early]) : saved;
+				// A trip cut off by the car being switched off is filed from its last save (once: it may have ended since).
+				const recovered = withOpenTrip(saved, result.open);
+				openSaved.current = result.open != null;
+				const early = pending.current.splice(0).filter(trip => !recovered.some(other => other.id === trip.id || other.start === trip.start));
+				tripsRef.current = early.length || recovered.length > saved.length ? trimTrips([...recovered, ...early]) : saved;
 				loadedRef.current = true;
-				dirty.current = early.length > 0;
+				dirty.current = early.length > 0 || recovered.length > saved.length;
 				setTrips(tripsRef.current);
 				setLoaded(true);
 				save();
+				checkpoint();
 			});
 		};
 		load();
