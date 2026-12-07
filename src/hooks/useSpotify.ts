@@ -985,36 +985,56 @@ export function useSpotify(): UseSpotifyReturn {
 		await playLikedSelection(selected, startSelection, () => loadLikedUris(offset => spotifyFetch(`/me/tracks?limit=50&offset=${offset}`)));
 	}, [spotifyFetch, startSelection]);
 
-	// Jumping ahead a few songs is pressing "next", one confirmed press at a time. Further down, the playlist or album is started at
-	// the song instead: a long run of presses gets merged or doubled by Spotify and lands on the wrong song.
+	// Jumping ahead is starting the playlist or album at the song (one request) when that keeps the order; otherwise it is pressing
+	// "next", one confirmed press at a time. A run of unconfirmed presses gets merged or doubled by Spotify and lands on the wrong song.
 	const skippingRef = useRef(false);
 	const skipToQueued = useCallback(async (uri: string, shownAt: number) => {
 		if (skippingRef.current) return;
 		skippingRef.current = true;
 		try {
-			const current = await readQueue();
+			// Both reads at once: every round trip here is time before the music changes.
+			const [current, playing] = await Promise.all([readQueue(), spotifyFetch("/me/player").catch((): null => null)]);
 			const count = current ? skipsTo(current.next, uri, shownAt) : 0;
 			if (!current || !count) throw new Error("That song is no longer in the queue.");
 			const addedCount = splitQueue(current.next, readAdded()).added.length;
-			const playing = await spotifyFetch("/me/player").catch((): null => null);
-			const method = jumpMethod(count, addedCount, playing?.context?.uri ?? track?.contextUri);
+			const contextUri: string | null | undefined = playing?.context?.uri ?? track?.contextUri;
+			const method = jumpMethod(count, addedCount, contextUri, playing?.shuffle_state ?? track?.shuffle ?? true);
 			if (method !== "skip") {
 				try {
 					if (method === "liked") await playLikedSelection(uri, startSelection, () => loadLikedUris(offset => spotifyFetch(`/me/tracks?limit=50&offset=${offset}`)));
-					else await startSelection({ context_uri: playing?.context?.uri ?? track?.contextUri, offset: { uri } }, uri);
+					else await startSelection({ context_uri: contextUri, offset: { uri } }, uri);
 					return;
 				} catch {
 					// The song may have come from Spotify's autoplay after the playlist ended: fall back to pressing "next".
 					setError(null);
 				}
 			}
-			const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-			await stepToQueued({ uri, shownAt, read: readQueue, press: () => spotifyFetch("/me/player/next", "POST"), wait });
+			// When the in-app player is the one playing, press and watch it directly: no wait for Spotify's servers to catch up.
+			const local = await localPlayer();
+			const sdkUris = (state: any): string[] | null => {
+				const item = state?.track_window?.current_track;
+				const uris: string[] | null = item ? [item.uri, item.linked_from?.uri].filter(Boolean) : null;
+				// The in-app player ignores "next" while the song it moved to is still loading: count a press as done once it has
+				// loaded, unless that is the tapped song.
+				return state?.loading && !uris?.includes(uri) ? null : uris;
+			};
+			await stepToQueued({
+				uri,
+				count,
+				order: [current.now?.uri ?? playing?.item?.uri ?? "", ...current.next.map(item => item.uri)],
+				playing: local
+					? async () => sdkUris(await playerRef.current?.getCurrentState().catch((): null => null))
+					: async () => { const data = await spotifyFetch("/me/player"); return data?.item?.uri ? [data.item.uri, data.item.linked_from?.uri].filter(Boolean) : null; },
+				press: local ? async () => { await playerRef.current!.nextTrack(); } : () => spotifyFetch("/me/player/next", "POST"),
+				wait: ms => new Promise<void>(resolve => setTimeout(resolve, ms)),
+				pollMs: local ? 100 : 250,
+			});
 		} finally {
 			skippingRef.current = false;
-			await fetchQueue();
+			// The tapped song already shows as playing; the queue list catches up in the background.
+			void fetchQueue();
 		}
-	}, [readQueue, spotifyFetch, fetchQueue, startSelection, track?.contextUri]);
+	}, [readQueue, spotifyFetch, fetchQueue, startSelection, localPlayer, track?.contextUri, track?.shuffle]);
 
 	const addToQueue = useCallback(async (uri: string) => {
 		await spotifyFetch(await onCarDevice(`/me/player/queue?uri=${encodeURIComponent(uri)}`), "POST");

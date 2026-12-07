@@ -28,14 +28,21 @@ test("a song far down a playlist or album starts there instead of pressing next"
  assert.equal(jumpMethod(12, 0, null), "skip");
  assert.equal(jumpMethod(5, 6, "spotify:playlist:x"), "skip");
 });
-// A fake Spotify player: a press moves on one song only some time later, as the real one does.
-function player(uris, { lag = 1, dropEvery = 0 } = {}) {
- let now = 0, pending = 0, presses = 0;
+test("with shuffle off, any jump past the next song starts the playlist at the song", () => {
+ assert.equal(jumpMethod(1, 0, "spotify:playlist:x", false), "skip");
+ assert.equal(jumpMethod(2, 0, "spotify:playlist:x", false), "context");
+ assert.equal(jumpMethod(2, 0, "spotify:playlist:x", true), "skip");
+ assert.equal(jumpMethod(2, 2, "spotify:playlist:x", false), "skip");
+});
+// A fake Spotify player: a press moves on one song only some reads later, as the real one does.
+function player(uris, { lag = 1, dropEvery = 0, doubleAt = -1 } = {}) {
+ let now = 0, presses = 0;
  const ticks = [];
  return {
-  read: async () => { ticks.forEach((t, i) => { if (--ticks[i] === 0) now++; }); return { now: { uri: uris[now] }, next: q(...uris.slice(now + 1)) }; },
-  press: async () => { presses++; if (dropEvery && presses % dropEvery === 0) return; ticks.push(lag); },
+  playing: async () => { for (let i = 0; i < ticks.length; i++) if (ticks[i] > 0 && --ticks[i] === 0) now = Math.min(now + 1, uris.length - 1); return [uris[now]]; },
+  press: async () => { presses++; if (dropEvery && presses % dropEvery === 0) return; ticks.push(lag); if (presses === doubleAt) ticks.push(lag); },
   wait: async () => {},
+  order: uris,
   get now() { return uris[now]; },
   get presses() { return presses; },
  };
@@ -43,17 +50,25 @@ function player(uris, { lag = 1, dropEvery = 0 } = {}) {
 test("pressing next waits for each press, so it stops on the tapped song", async () => {
  const uris = Array.from({ length: 30 }, (_, i) => `s${i}`);
  const p = player(uris, { lag: 3 });
- await stepToQueued({ uri: "s20", shownAt: 19, read: p.read, press: p.press, wait: p.wait });
+ await stepToQueued({ uri: "s20", count: 20, order: p.order, playing: p.playing, press: p.press, wait: p.wait });
  assert.equal(p.now, "s20");
  assert.equal(p.presses, 20);
 });
 test("a press Spotify ignores stops the jump instead of running past the song", async () => {
  const uris = Array.from({ length: 10 }, (_, i) => `s${i}`);
  const p = player(uris, { dropEvery: 3 });
- await assert.rejects(stepToQueued({ uri: "s6", shownAt: 5, read: p.read, press: p.press, wait: p.wait, settleAttempts: 3 }), /did not respond/);
+ await assert.rejects(stepToQueued({ uri: "s6", count: 6, order: p.order, playing: p.playing, press: p.press, wait: p.wait, pollMs: 100, settleMs: 300 }), /did not respond/);
  assert.equal(p.now, "s2");
 });
-test("a song that has left the queue is reported", async () => {
- const p = player(["a", "b"]);
- await assert.rejects(stepToQueued({ uri: "z", shownAt: 0, read: p.read, press: p.press, wait: p.wait }), /no longer in the queue/);
+test("a doubled press carries on from where it landed", async () => {
+ const uris = Array.from({ length: 10 }, (_, i) => `s${i}`);
+ const p = player(uris, { doubleAt: 1 });
+ await stepToQueued({ uri: "s5", count: 5, order: p.order, playing: p.playing, press: p.press, wait: p.wait });
+ assert.equal(p.now, "s5");
+ assert.equal(p.presses, 4);
+});
+test("the same song twice in a row is pressed past", async () => {
+ const p = player(["a", "b", "b", "c"]);
+ await stepToQueued({ uri: "c", count: 3, order: p.order, playing: p.playing, press: p.press, wait: p.wait });
+ assert.equal(p.now, "c");
 });

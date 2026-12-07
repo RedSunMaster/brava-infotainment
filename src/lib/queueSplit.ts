@@ -22,60 +22,55 @@ export function skipsTo(next: { uri: string }[], uri: string, shownAt: number): 
 	return best + 1;
 }
 
-/** A jump of this many songs or fewer is done with "next" presses, which keeps a shuffled order as it is. */
+/** A jump of this many songs or fewer is done with "next" presses while shuffle is on, which keeps the shuffled order as it is. */
 export const MAX_SKIPS = 3;
 
 /**
- * How to reach a queued song that is `count` presses away. Far down a playlist or album, starting that context at the song is one
- * request and cannot land on the wrong song; many "next" presses can be dropped or doubled by Spotify. Songs added from the car
- * are not part of the context, so they are always reached by pressing "next".
+ * How to reach a queued song that is `count` presses away. Starting the playlist or album at the song is one request, which plays it
+ * at once; every "next" press has to wait until Spotify shows it took effect (about a second each through Spotify's servers). With
+ * shuffle off that start gives exactly the same order, so it is used for any jump past the next song. With shuffle on it would
+ * reshuffle, so short jumps press "next". Songs added from the car are not part of the context, so they are always reached by pressing.
  */
-export function jumpMethod(count: number, addedCount: number, contextUri: string | null | undefined): "skip" | "context" | "liked" {
-	if (count <= MAX_SKIPS || count <= addedCount || !contextUri) return "skip";
+export function jumpMethod(count: number, addedCount: number, contextUri: string | null | undefined, shuffle = true): "skip" | "context" | "liked" {
+	if (count <= (shuffle ? MAX_SKIPS : 1) || count <= addedCount || !contextUri) return "skip";
 	if (/^spotify:(user:[^:]+:)?collection(:tracks)?$/.test(contextUri)) return "liked";
 	if (/^spotify:(playlist|album):/.test(contextUri)) return "context";
 	return "skip";
 }
 
-type QueueRead = { now: { uri: string } | null; next: { uri: string }[] } | null;
-
 /**
- * Presses "next" one at a time until the tapped song plays, waiting for each press to change the song before the next one, so
- * presses are never merged or run past the song. Gives up if the song leaves the queue or the player stops responding.
+ * Presses "next" `count` times to reach the tapped song, waiting for each press to change the song playing before the next one, so
+ * presses are never merged or run past the song. `order` is the song playing then the queue, as read just before. `playing` says what
+ * plays now (straight from the in-app player when it is the one playing, so without a round trip to Spotify). Stops as soon as the
+ * tapped song plays, and gives up if the player stops responding or ends up somewhere that is not on the way.
  */
 export async function stepToQueued(options: {
 	uri: string;
-	shownAt: number;
-	read: () => Promise<QueueRead>;
+	count: number;
+	order: string[];
+	playing: () => Promise<string[] | null>;
 	press: () => Promise<void>;
 	wait: (ms: number) => Promise<void>;
-	settleAttempts?: number;
+	pollMs?: number;
+	settleMs?: number;
 }): Promise<void> {
-	const { uri, read, press, wait, settleAttempts = 12 } = options;
-	let state = await read();
-	let at = options.shownAt;
-	let remaining = state ? skipsTo(state.next, uri, at) : 0;
-	if (!remaining) throw new Error("That song is no longer in the queue.");
-	for (let presses = 0; remaining > 0; presses++) {
-		if (presses > options.shownAt + 5) throw new Error("Spotify did not reach that song. Try again.");
-		const before = state?.now?.uri ?? null;
-		const nextUp = state?.next[0]?.uri ?? null;
+	const { uri, count, order, playing, press, wait, pollMs = 150, settleMs = 4000 } = options;
+	for (let at = 0; at < count;) {
+		const before = order[at];
 		await press();
-		let moved = false;
-		for (let attempt = 0; attempt < settleAttempts && !moved; attempt++) {
-			await wait(250);
-			state = await read();
-			const now = state?.now?.uri ?? null;
-			// A song queued twice in a row looks the same before and after; then the queue head shows the move.
-			moved = now !== before || (now === nextUp && state?.next[0]?.uri !== nextUp);
+		// The same song twice in a row cannot be told apart by what is playing: give that press a moment instead.
+		if (order[at + 1] === before) { await wait(800); at++; continue; }
+		let now: string[] | null = null;
+		for (let waited = 0; waited < settleMs; waited += pollMs) {
+			await wait(pollMs);
+			now = await playing();
+			if (now && !now.includes(before)) break;
 		}
-		if (!moved) throw new Error("Spotify did not respond. Try again.");
-		if (state?.now?.uri === uri && remaining === 1) return;
-		at = Math.max(0, remaining - 2);
-		remaining = state ? skipsTo(state.next, uri, at) : 0;
-		if (!remaining) {
-			if (state?.now?.uri === uri) return;
-			throw new Error("That song is no longer in the queue.");
-		}
+		if (!now || now.includes(before)) throw new Error("Spotify did not respond. Try again.");
+		if (now.includes(uri)) return;
+		// Usually one song on; if Spotify doubled a press, carry on from wherever it went.
+		const reached = order.findIndex((item, i) => i > at && i <= count && now!.includes(item));
+		if (reached < 0) throw new Error("Spotify did not reach that song. Try again.");
+		at = reached;
 	}
 }
