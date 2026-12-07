@@ -227,11 +227,15 @@ test("satellite imagery sits under the roads in the basemap and is only fetched 
   getSource: id => sources.get(id), addSource: (id, source) => { assert.ok(!sources.has(id)); sources.set(id, source); },
   getLayer: id => layers.get(id), addLayer: layer => { assert.ok(!layers.has(layer.id)); layers.set(layer.id, layer); },
   setLayoutProperty: (id, key, value) => { layers.get(id).layout[key] = value; },
+  setConfigProperty: (_, key, value) => { config[key] = value; },
  };
+ const config = {};
  applySatellite(map, false);
+ assert.equal(config.show3dFacades, false);
  assert.equal(sources.size, 0, "off by default costs no tiles");
  applySatellite(map, true);
  const layer = layers.get(SATELLITE_LAYER);
+ assert.equal(config.show3dFacades, true, "detailed building facades come with the photos");
  assert.equal(layer.slot, "bottom"); // above land and water, below roads, labels and 3D buildings
  assert.equal(layer.type, "raster");
  assert.equal(sources.get(SATELLITE_LAYER).url, "mapbox://mapbox.satellite");

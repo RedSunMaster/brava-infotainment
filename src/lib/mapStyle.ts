@@ -141,7 +141,9 @@ export const SATELLITE_LAYER = "brava-satellite";
 /** A little less colour and contrast than the raw imagery, so the road and the route stay the brightest things on screen. */
 export const SATELLITE_PAINT = { "raster-saturation": -0.2, "raster-contrast": -0.05, "raster-fade-duration": 150 } as const;
 
-export function applySatellite(map: Pick<Map, "getSource" | "getLayer" | "addSource" | "addLayer" | "setLayoutProperty">, visible: boolean) {
+export function applySatellite(map: Pick<Map, "getSource" | "getLayer" | "addSource" | "addLayer" | "setLayoutProperty" | "setConfigProperty">, visible: boolean) {
+ // Buildings with real windows and roof shapes go with the photos, where Mapbox has drawn them (city centres with landmarks).
+ try { map.setConfigProperty("basemap", "show3dFacades", visible); } catch { /* Not in this version of the style. */ }
  if (!visible && !map.getLayer(SATELLITE_LAYER)) return; // Nothing to hide, and no tiles fetched until it is first wanted.
  if (!map.getSource(SATELLITE_LAYER)) map.addSource(SATELLITE_LAYER, { type: "raster", url: "mapbox://mapbox.satellite", tileSize: 256 });
  if (!map.getLayer(SATELLITE_LAYER)) map.addLayer({
