@@ -56,7 +56,7 @@ import { useCameraPadding } from "./hooks/useCameraPadding";
 import { useGlobeShowcase } from "./hooks/useGlobeShowcase";
 import { useSplash } from "./hooks/useSplash";
 import { wantsLocation } from "./lib/showcase";
-import { CLOUDS_KEY, DETAIL_KEY, NIGHT_KEY, applyDetail, applyNight, presetFor, setCloudsVisible, setLightPreset } from "./lib/mapStyle";
+import { CLOUDS_KEY, DETAIL_KEY, NIGHT_KEY, SATELLITE_KEY, applyDetail, applySatellite, applyNight, presetFor, setCloudsVisible, setLightPreset } from "./lib/mapStyle";
 import { useThemeMode } from "./ThemeContext";
 import DriveButton from "./components/DriveButton";
 import { recordFrequentPlace } from "./lib/frequentPlaces";
@@ -293,6 +293,7 @@ export default function App() {
 	const [showClouds, setShowClouds] = usePersistentState(CLOUDS_KEY, true, isBool);
 	const [showNight, setShowNight] = usePersistentState(NIGHT_KEY, true, isBool);
 	const [mapDetail, setMapDetail] = usePersistentState(DETAIL_KEY, false, isBool);
+	const [satellite, setSatellite] = usePersistentState(SATELLITE_KEY, false, isBool);
 	const [globeIdle, setGlobeIdle] = usePersistentState("brava-globe-idle", true, isBool);
 	const [dockSide, setDockSide] = usePersistentState("brava-dock-side", "bottom" as "bottom" | "left" | "right", isDockSide);
 	// Everything that is not the dock keeps clear of a dock at the left or right edge.
@@ -411,6 +412,8 @@ export default function App() {
 	useEffect(() => { const map = mapRef.current; if (map && mapLoaded) setCloudsVisible(map, showClouds); }, [showClouds, mapLoaded]);
 	// Shadows, 3D trees and lane markings follow their setting (and are applied again whenever the style reloads, in useMapbox).
 	useEffect(() => { const map = mapRef.current; if (map && mapLoaded) applyDetail(map, mapDetail); }, [mapDetail, mapLoaded]);
+	// Satellite imagery follows its setting (and is applied again whenever the style reloads, in useMapbox).
+	useEffect(() => { const map = mapRef.current; if (map && mapLoaded) applySatellite(map, satellite); }, [satellite, mapLoaded]);
 	// The globe's night side follows its setting too, and the lighting preset goes with it (the globe is lit as day only while the night side is drawn).
 	useEffect(() => {
 		const map = mapRef.current;
@@ -1228,6 +1231,8 @@ export default function App() {
 					showNight={showNight}
 					mapDetail={mapDetail}
 					onMapDetailChange={setMapDetail}
+					satellite={satellite}
+					onSatelliteChange={setSatellite}
 					globeIdle={globeIdle}
 					onGlobeIdleChange={setGlobeIdle}
 					onShowNightChange={setShowNight}

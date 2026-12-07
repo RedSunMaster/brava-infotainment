@@ -155,6 +155,8 @@ interface Props {
 	/** Shadows, 3D trees and lane markings on the map. */
 	mapDetail?: boolean;
 	onMapDetailChange?: (value: boolean) => void;
+	satellite?: boolean;
+	onSatelliteChange?: (value: boolean) => void;
 	/** The turning globe at start and when parked and idle. */
 	globeIdle?: boolean;
 	onGlobeIdleChange?: (value: boolean) => void;
@@ -209,7 +211,7 @@ export default function MapControls({
 	searchTitle,
 	onSetPlace,
 	savedPlaces = {}, favourites = [], onPlaceMarker, onRemoveFavourite, onGoToPlace,
-	hazardAlerts = true, onHazardAlertsChange, onCustomiseDock, dockSide = "bottom", onDockSideChange, showClouds = true, onShowCloudsChange, mapDetail = false, onMapDetailChange, showNight = true, onShowNightChange, globeIdle = true, onGlobeIdleChange,
+	hazardAlerts = true, onHazardAlertsChange, onCustomiseDock, dockSide = "bottom", onDockSideChange, showClouds = true, onShowCloudsChange, mapDetail = false, onMapDetailChange, satellite = false, onSatelliteChange, showNight = true, onShowNightChange, globeIdle = true, onGlobeIdleChange,
 	voiceStatus,
 	voiceEngine = "natural", onVoiceEngineChange,
 	onTestVoice, onTestAlert, onTestMessage,
@@ -332,6 +334,9 @@ export default function MapControls({
 										{WEATHER_APPEARANCES.map((value) => <DriveButton key={value} className="settings-option" variant={weatherAppearance === value ? "contained" : "outlined"} aria-pressed={weatherAppearance === value} onClick={() => setWeatherAppearance(value)} sx={{ flexDirection: "column", gap: 0.5, py: 1, fontSize: "clamp(16px, 1.9vw, 21px)", lineHeight: 1.1, "& .MuiSvgIcon-root": { fontSize: "clamp(28px, 3.2vw, 38px)" } }}>{WEATHER_ICONS[value]}{value === "auto" ? "Auto" : WEATHER_SHORT[value]}</DriveButton>)}
 									</Box>
 								</Section>
+								{onSatelliteChange && <Section title="Map view" hint="Satellite shows real aerial photos under the roads, labels and 3D buildings. It uses more mobile data than the standard map.">
+									<Options<boolean> label="Map view" columns={2} value={satellite} onChange={onSatelliteChange} items={[[false, "Standard"], [true, "Satellite"]] as const} />
+								</Section>}
 								{onMapDetailChange && <Section title="Map detail" hint="Shadows under buildings, 3D trees and lane markings. They look richer, but slow the car computer's map down by about a fifth.">
 									<Options<boolean> label="Map detail" columns={2} value={mapDetail} onChange={onMapDetailChange} items={[[false, "Standard"], [true, "Detailed"]] as const} />
 								</Section>}

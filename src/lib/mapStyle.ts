@@ -127,6 +127,30 @@ export function applyDetail(map: LightsMap, detailed: boolean): boolean {
  return true;
 }
 
+/**
+ * Satellite view: real aerial imagery for the ground, with the Standard map's roads, labels, 3D buildings and terrain kept on top. It is a
+ * raster layer in the basemap's bottom slot (above land and water, below roads), not the Standard Satellite style, because that style has
+ * no 3D buildings and would lose every basemap setting the app uses (detail, Pac-Man, labels). The imagery is lit by the basemap's
+ * lights (no emissive strength), so it darkens with the time of day like the rest of the map, and the Pac-Man board covers it.
+ * Map loads are billed per load, not per tile, so it costs nothing extra on Mapbox, but the tiles are several times heavier than vector
+ * ones on mobile data. Per profile, like the other settings.
+ */
+export const SATELLITE_KEY = "brava-map-satellite";
+export const satelliteWanted = (): boolean => { try { return localStorage.getItem(SATELLITE_KEY) === "true"; } catch { return false; } };
+export const SATELLITE_LAYER = "brava-satellite";
+/** A little less colour and contrast than the raw imagery, so the road and the route stay the brightest things on screen. */
+export const SATELLITE_PAINT = { "raster-saturation": -0.2, "raster-contrast": -0.05, "raster-fade-duration": 150 } as const;
+
+export function applySatellite(map: Pick<Map, "getSource" | "getLayer" | "addSource" | "addLayer" | "setLayoutProperty">, visible: boolean) {
+ if (!visible && !map.getLayer(SATELLITE_LAYER)) return; // Nothing to hide, and no tiles fetched until it is first wanted.
+ if (!map.getSource(SATELLITE_LAYER)) map.addSource(SATELLITE_LAYER, { type: "raster", url: "mapbox://mapbox.satellite", tileSize: 256 });
+ if (!map.getLayer(SATELLITE_LAYER)) map.addLayer({
+  id: SATELLITE_LAYER, type: "raster", source: SATELLITE_LAYER, slot: "bottom",
+  layout: { visibility: visible ? "visible" : "none" }, paint: { ...SATELLITE_PAINT },
+ });
+ else map.setLayoutProperty(SATELLITE_LAYER, "visibility", visible ? "visible" : "none");
+}
+
 /** The key that turns the globe's clouds on or off (per profile, like the other settings). */
 export const CLOUDS_KEY = "brava-earth-clouds";
 export const cloudsWanted = (): boolean => { try { return localStorage.getItem(CLOUDS_KEY) !== "false"; } catch { return true; } };

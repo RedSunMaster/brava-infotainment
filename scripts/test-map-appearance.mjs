@@ -219,3 +219,26 @@ test("changing the lighting preset fades slowly instead of snapping", () => {
  const plain = []; setLightPreset({ setConfigProperty: (...args) => plain.push(args[2]) }, "dusk");
  assert.deepEqual(plain, ["dusk"]);
 });
+
+test("satellite imagery sits under the roads in the basemap and is only fetched once wanted", async () => {
+ const { applySatellite, SATELLITE_LAYER } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
+ const sources = new Map(), layers = new Map();
+ const map = {
+  getSource: id => sources.get(id), addSource: (id, source) => { assert.ok(!sources.has(id)); sources.set(id, source); },
+  getLayer: id => layers.get(id), addLayer: layer => { assert.ok(!layers.has(layer.id)); layers.set(layer.id, layer); },
+  setLayoutProperty: (id, key, value) => { layers.get(id).layout[key] = value; },
+ };
+ applySatellite(map, false);
+ assert.equal(sources.size, 0, "off by default costs no tiles");
+ applySatellite(map, true);
+ const layer = layers.get(SATELLITE_LAYER);
+ assert.equal(layer.slot, "bottom"); // above land and water, below roads, labels and 3D buildings
+ assert.equal(layer.type, "raster");
+ assert.equal(sources.get(SATELLITE_LAYER).url, "mapbox://mapbox.satellite");
+ assert.equal(layer.paint["raster-emissive-strength"], undefined, "lit by the basemap, so it darkens at night");
+ applySatellite(map, false);
+ assert.equal(layer.layout.visibility, "none");
+ applySatellite(map, true);
+ assert.equal(layer.layout.visibility, "visible");
+ assert.equal(sources.size, 1);
+});
