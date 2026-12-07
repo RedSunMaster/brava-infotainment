@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import mapboxgl from "mapbox-gl";
 import { alpha, type Theme } from "@mui/material/styles";
 import { useMapOcclusion } from "./hooks/useMapOcclusion";
@@ -45,7 +45,8 @@ import { useKeyboard } from "./contexts/KeyboardContext";
 import { locateOnRoute, routeCache } from "./lib/routeLocate";
 import { useDeadReckoning } from "./hooks/useDeadReckoning";
 import type { LastFix } from "./lib/deadReckoning";
-import SpeedSigns from "./components/SpeedSigns";
+import { LiveSpeedSigns } from "./components/SpeedSigns";
+import { createSpeedSignsFeed } from "./lib/speedSignsFeed";
 import { limitAt, speedSignState } from "./lib/speedSigns";
 import ClockWeatherChip from "./components/ClockWeatherChip";
 import PhoneNotifications from "./components/PhoneNotifications";
@@ -584,9 +585,16 @@ export default function App() {
 		useCallback(
 			(pos: [number, number], bearing: number, speed: number, time: number | null) => {
 				lastFixRef.current = { pos, time: Date.now(), speed };
-				lastPosRef.current = pos;
 				// Real fixes explore and are recorded as trips; dead reckoning is neither.
 				recordExploreFix(pos, speed, bearing, time);
+				// While guiding, the tracked update does everything below (and the route progress) itself; doing both moved the car
+				// marker and set the same state twice for every fix.
+				if (navActive && !isRerouting) {
+					if (coordsRef.current.length > 0) simIndexRef.current = closestRouteIndex(pos, coordsRef.current);
+					void trackedPositionUpdate(pos, bearing, speed, provider);
+					return;
+				}
+				lastPosRef.current = pos;
 				updatePosition(pos);
 				lastBearingRef.current = bearing;
 				lastSpeedRef.current = speed;
@@ -595,14 +603,6 @@ export default function App() {
 
 				updatePuck(pos, bearing, speed);
 				if (navActive) dropReachedStop(pos);
-
-				if (navActive && !isRerouting) {
-					if (coordsRef.current.length > 0) {
-						const idx = closestRouteIndex(pos, coordsRef.current);
-						simIndexRef.current = idx;
-					}
-					trackedPositionUpdate(pos, bearing, speed, provider);
-				}
 			},
 			[
 				navActive,
@@ -611,6 +611,9 @@ export default function App() {
 				trackedPositionUpdate,
 				provider,
 				recordExploreFix,
+				closestRouteIndex,
+				updatePosition,
+				dropReachedStop,
 			],
 		),
 	);
@@ -1114,6 +1117,11 @@ export default function App() {
 	const freeLimit = useFreeDriveLimit(online && gpsStatus === "fix" && !onRouteNow, process.env.MAPBOX_TOKEN);
 	freeLimitFixRef.current = freeLimit.recordFix;
 	const signState = speedSignState(vehicleSpeedMs, onRouteNow ? limitAt(activeRoute?.speedLimits, routePosition, true) : freeLimit.limit);
+	// The signs read the latest values from a feed, so the dock they sit on is not redrawn on every fix.
+	const speedFeed = useRef(createSpeedSignsFeed()).current;
+	const speedSimulated = gpsStatus !== "fix" && !estimating;
+	useLayoutEffect(() => { speedFeed.publish({ state: signState, estimated: estimating, simulated: speedSimulated }); });
+	const speedOverlay = useMemo(() => <LiveSpeedSigns feed={speedFeed} />, [speedFeed]);
 	// The smooth-driving score counts time over the posted limit, where the route says what it is.
 	driveLimitRef.current = () => signState.limit?.kind === "limit" ? signState.limit.speed / (signState.limit.unit === "mph" ? 2.23694 : 3.6) : null;
 
@@ -1359,7 +1367,7 @@ export default function App() {
 				/>
 
 			</Box>
-			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? <SpeedSigns state={signState} estimated={estimating} simulated={gpsStatus !== "fix" && !estimating} /> : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} />
+			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} />
 			{/* Clear view hides everything else, so the way back is always here: a quiet button in the corner. */}
 			{clearView && <DriveButton color="inherit" aria-label="Show the controls" onClick={() => setClearView(false)} sx={{ position: "absolute", left: 24, bottom: 24, zIndex: 30, minWidth: 0, width: 72, height: 72, borderRadius: "50%", opacity: 0.6, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.85), border: "1px solid", borderColor: "divider", boxShadow: 6, "&:hover, &:focus-visible": { opacity: 1, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.95) } }}><VisibilityRounded sx={{ fontSize: 36 }} /></DriveButton>}
 		</Box>
