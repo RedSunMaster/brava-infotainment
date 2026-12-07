@@ -6,12 +6,12 @@ import ts from "typescript";
 
 const load = (file) => {
 	const module = { exports: {} };
-	const source = readFileSync(new URL(`../webapp/${file}`, import.meta.url), "utf8");
+	const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 	new Function("module", "exports", ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(module, module.exports);
 	return module.exports;
 };
-const { readShared } = load("shared.ts");
-const { odometerNow, economy, dueList } = load("book.ts");
+const { readShared } = load("webapp/shared.ts");
+const { odometerNow, economy, dueList } = load("src/lib/logbook.ts");
 
 test("a shared link gives the pin, not just where the map was looking", () => {
 	assert.deepEqual(readShared("", "", "https://www.google.com/maps/place/Te+Papa/@-41.1,174.1,17z/data=!3d-41.29!4d174.78"), { kind: "place", name: "Te Papa", coords: [174.78, -41.29] });

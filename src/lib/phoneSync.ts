@@ -51,9 +51,10 @@ export interface Family { drivers: Driver[]; carDistanceM: number }
 
 /**
  * Every driver's line for the leaderboard, and the distance recorded by all of them together (what the phone's logbook
- * counts the odometer with). Null if any history cannot be read, so a short total is never sent.
+ * counts the odometer with). Null if any history cannot be read, so a short total is never sent. Trips under the ids in
+ * `distanceOnly` (the Service profile) count towards the distance but are not a driver.
  */
-export async function readFamily(profiles: readonly { id: string; name: string }[], invoke: (channel: string, id: string) => Promise<unknown>, now: number): Promise<Family | null> {
+export async function readFamily(profiles: readonly { id: string; name: string }[], invoke: (channel: string, id: string) => Promise<unknown>, now: number, distanceOnly: readonly string[] = []): Promise<Family | null> {
 	const drivers: Driver[] = [];
 	let carDistanceM = 0;
 	for (const { id, name } of profiles) {
@@ -63,6 +64,11 @@ export async function readFamily(profiles: readonly { id: string; name: string }
 		const game = (await invoke("pacman:load", id)) as { status: string; data?: { score?: unknown } };
 		drivers.push(driverRow(name, trips, Number(game.data?.score) || 0, now));
 		carDistanceM += trips.reduce((sum, trip) => sum + trip.distanceM, 0);
+	}
+	for (const id of distanceOnly) {
+		const drives = (await invoke("drives:load", id)) as { status: string; data?: unknown };
+		if (drives.status === "error") return null;
+		carDistanceM += readTrips(drives.data).reduce((sum, trip) => sum + trip.distanceM, 0);
 	}
 	return { drivers, carDistanceM };
 }

@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
-const source = await readFile(new URL("../src/lib/profiles.ts", import.meta.url), "utf8");
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2021 } }).outputText;
+const transpile = async (name) => ts.transpileModule(await readFile(new URL(`../src/lib/${name}.ts`, import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2021 } }).outputText;
+const serviceUrl = `data:text/javascript;base64,${Buffer.from(await transpile("serviceMode")).toString("base64")}`;
+const compiled = (await transpile("profiles")).replaceAll('"./serviceMode"', JSON.stringify(serviceUrl));
 const { readProfiles, switchProfile, createProfile, updateProfile, deleteProfile, MAX_PROFILES } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 
 function memory(initial = {}) {

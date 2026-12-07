@@ -54,10 +54,11 @@ export function registerRemoteDestinationIpc(): void {
 		} catch { return false; }
 	};
 	// The other exchanges with the phone (see relay/extras.mjs). Only these paths, so the pairing code is not usable elsewhere.
+	// The phone's logbook is only read, for the WOF, rego and service reminders.
 	ipcMain.handle("remote:request", async (_event, method: unknown, path: unknown, body: unknown) => {
 		const code = readCode();
 		if (!relay() || !code || typeof method !== "string" || typeof path !== "string" || !["GET", "PUT", "DELETE"].includes(method)
-			|| !/^(places|music-library|music-requests|tracks|trip|watch)(\?id=[\w%.-]*)?$/.test(path)) return { ok: false };
+			|| !(/^(places|music-library|music-requests|tracks|trip|watch)(\?id=[\w%.-]*)?$/.test(path) || (path === "logbook" && method === "GET"))) return { ok: false };
 		try {
 			const response = await fetch(`${relay()}/${path}`, { method, headers: { authorization: `Bearer ${code}` }, body: typeof body === "string" ? body : undefined, signal: AbortSignal.timeout(20000) });
 			return { ok: response.ok, data: await response.json() as unknown };

@@ -1,4 +1,4 @@
-/** The logbook's arithmetic. The phone keeps the logbook; the car only says how far it has recorded. */
+/** The car logbook's arithmetic. The phone keeps the logbook; the car says how far it has recorded and shows what is due. */
 export interface Entry { id: string; type: "fuel" | "service"; date: string; odo: number; litres?: number; cost?: number; note?: string }
 export interface Reminders { wof?: string; rego?: string; serviceKm?: number }
 export interface Book { entries: Entry[]; reminders: Reminders; odometer: { km: number; carDistanceM: number } | null }
@@ -37,4 +37,14 @@ export function dueList({ reminders }: Book, odo: number | null, today: Date): {
 		out.push({ title: "Service", detail: left === null ? `At ${reminders.serviceKm} km` : left < 0 ? `Overdue by ${-left} km` : `Due in ${left} km`, soon: left !== null && left <= SOON_KM });
 	}
 	return out;
+}
+
+/** The logbook as the relay hands it to the car, or null if it is missing or not shaped like one. */
+export function readBook(value: unknown): Book | null {
+	const book = value as Partial<Book> | null;
+	if (!book || typeof book !== "object" || !Array.isArray(book.entries) || !book.reminders || typeof book.reminders !== "object") return null;
+	const { wof, rego, serviceKm } = book.reminders as Reminders;
+	const date = (text: unknown) => typeof text === "string" && /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : undefined;
+	const odometer = book.odometer && Number.isFinite(book.odometer.km) && Number.isFinite(book.odometer.carDistanceM) ? { km: book.odometer.km, carDistanceM: book.odometer.carDistanceM } : null;
+	return { entries: [], reminders: { wof: date(wof), rego: date(rego), serviceKm: Number.isFinite(serviceKm) && (serviceKm as number) > 0 ? serviceKm : undefined }, odometer };
 }

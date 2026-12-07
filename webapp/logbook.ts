@@ -1,6 +1,6 @@
 /** The car logbook card: odometer, fuel, servicing and reminders. */
 import { element } from "./stats";
-import { dueList, economy, EMPTY, odometerNow, type Book, type Entry, type Reminders } from "./book";
+import { dueList, economy, EMPTY, odometerNow, type Book, type Entry, type Reminders } from "../src/lib/logbook";
 import type { Api } from "./api";
 
 function field(label: string, type: string, value = "") {
