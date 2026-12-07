@@ -65,6 +65,8 @@ import { readFavourites, addFavourite, removeFavourite, setFavouriteMarker, next
 import { useRouteHazards } from "./hooks/useRouteHazards";
 import { useExploration } from "./hooks/useExploration";
 import { useDrives } from "./hooks/useDrives";
+import { useFreeDriveLimit } from "./hooks/useFreeDriveLimit";
+import { useOnline } from "./hooks/useOnline";
 import { PACMAN_GHOSTS_KEY, PACMAN_REGROW_KEY, PACMAN_SOUND_KEY, isSoundSetting, usePacman } from "./hooks/usePacman";
 import { GAME_MODE_KEY, initialGameMode, isGameMode, type GameMode } from "./lib/gameModes";
 import { DEFAULT_REGROW, isRegrow } from "./lib/pacman";
@@ -363,7 +365,9 @@ export default function App() {
 	const [smoothHud, setSmoothHud] = usePersistentState("brava-smooth-hud", true, isBool);
 	const drives = useDrives(mapRef, mapLoaded, activeProfile.id, gameMode === "ghost", driveLimitRef, driveDestinationRef);
 	const exploreFix = explore.recordFix, pacmanFix = pacman.recordFix, driveFix = drives.recordFix;
-	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null) => { exploreFix(pos); pacmanFix(pos); driveFix(pos, speed, bearing); }, [exploreFix, pacmanFix, driveFix]);
+	/** Real fixes also feed the speed-limit lookup used when no route gives the limit (set up with the speed signs below). */
+	const freeLimitFixRef = useRef<(pos: [number, number]) => void>(() => undefined);
+	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null) => { exploreFix(pos); pacmanFix(pos); driveFix(pos, speed, bearing); freeLimitFixRef.current(pos); }, [exploreFix, pacmanFix, driveFix]);
 	const [showTraffic, setShowTraffic] = useState(() => { try { return localStorage.getItem("brava-show-traffic") !== "off"; } catch { return true; } });
 	useEffect(() => { try { localStorage.setItem("brava-show-traffic", showTraffic ? "on" : "off"); } catch { /* Keep the choice for this session. */ } }, [showTraffic]);
 	useTrafficLayer(mapRef, mapLoaded, showTraffic, navActive || !!pendingDest);
@@ -1100,12 +1104,16 @@ export default function App() {
 	}, [cameraMode]);
 
 	// ── Speed signs ────────────────────────────────────────────────────────────
-	// Show your speed whenever the position is real or being estimated along the route, and the
-	// posted limit only while you are on the route (a wrong limit is worse than none).
+	// Show your speed whenever the position is real or being estimated along the route. The posted
+	// limit comes from the route while you are on it, otherwise from the road under the car.
 	const showSpeed = gpsStatus === "fix" || estimating || (previewMode && navActive);
 	// Judged against the road itself, not the nearest vertex: vertices can be a hundred metres apart on a straight.
 	const onRouteNow = navActive && showSpeed && !!activeRoute && activeRoute.coords.length > 1 && locateOnRoute(activeRoute.coords, routeDistances(activeRoute.coords), lastPosRef.current, routeHintRef.current).offsetM < 30;
-	const signState = speedSignState(vehicleSpeedMs, limitAt(activeRoute?.speedLimits, routePosition, onRouteNow));
+	// Off a route (free driving, or straying from the route) the limit comes from matching the recent GPS track to the road.
+	const online = useOnline();
+	const freeLimit = useFreeDriveLimit(online && gpsStatus === "fix" && !onRouteNow, process.env.MAPBOX_TOKEN);
+	freeLimitFixRef.current = freeLimit.recordFix;
+	const signState = speedSignState(vehicleSpeedMs, onRouteNow ? limitAt(activeRoute?.speedLimits, routePosition, true) : freeLimit.limit);
 	// The smooth-driving score counts time over the posted limit, where the route says what it is.
 	driveLimitRef.current = () => signState.limit?.kind === "limit" ? signState.limit.speed / (signState.limit.unit === "mph" ? 2.23694 : 3.6) : null;
 
