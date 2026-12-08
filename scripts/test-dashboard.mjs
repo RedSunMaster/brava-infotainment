@@ -17,7 +17,7 @@ function load(relative) {
  const module = { exports: {} };
  const localRequire = name => {
   if (name === "electron") return { ipcRenderer: { send() {} } };
-  if (name.endsWith("KeyboardContext")) return { useKeyboard: () => keyboard };
+  if (name.endsWith("KeyboardContext")) return { useKeyboard: () => keyboard, useKeyboardActions: () => keyboard };
   if (name.endsWith("ThemeContext")) return { useThemeMode: () => ({ preference: "auto", setPreference() {}, reason: "Daylight", weatherAppearance: "auto", setWeatherAppearance() {} }) };
   if (name.endsWith("useSpotify")) return { useSpotify: () => ({ isConnected: false, track: null, volume: 50 }) };
   if (name.endsWith(".svg")) return () => React.createElement("svg");
