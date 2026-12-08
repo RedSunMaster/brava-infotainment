@@ -127,7 +127,11 @@ li.soon b { color: var(--bad); }
 #sheet:has(#chosen:not([hidden])) > .chips, #sheet:has(#chosen:not([hidden])) > #share-note { display: none; }
 
 /* Home: the car at a glance until a place is being chosen. */
-#glance { display: grid; gap: 12px; }
+/* minmax(0, …): a long name is cut short in its row instead of widening the whole sheet. */
+#glance { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+#sheet, #sheet > *, .page > * { min-width: 0; }
+#car-title, .page > header.detail strong { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.list li > span, .list li > div { min-width: 0; overflow-wrap: anywhere; }
 #glance h2 { margin-bottom: 4px; }
 #sheet:has(#finder:not([hidden])) #glance, #sheet:has(#chosen:not([hidden])) #glance { display: none; }
 #open-finder { min-height: 52px; }
@@ -138,7 +142,7 @@ li.soon b { color: var(--bad); }
 button.trip { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 0; text-align: left; font-weight: 400; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
 button.trip:last-child { border-bottom: 0; }
 button.trip > div { flex: 1; min-width: 0; }
-button.trip span { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.trip span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 600; overflow: hidden; overflow-wrap: anywhere; }
 button.trip b { white-space: nowrap; }
 #last-drive button.trip { padding: 4px 0; border: 0; }
 .route { flex: none; display: block; }

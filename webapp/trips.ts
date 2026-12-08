@@ -2,6 +2,7 @@
 import type { CarStats } from "../src/lib/carStats";
 import { element } from "./stats";
 import type { SharedTrip } from "./extras";
+import { shortName } from "../src/lib/tripNames";
 
 export type RecentTrip = CarStats["recentTrips"][number];
 export type PlaceVisit = CarStats["places"][number];
@@ -20,9 +21,12 @@ export function dayName(at: number, now = Date.now()) {
 	return new Date(at).toLocaleDateString("en-NZ", { weekday: "short", day: "numeric", month: "short" });
 }
 
+/** A place's name as shown: never its whole address, even from a car that sends one. */
+export const placeLabel = (name: string | null | undefined) => (name ? shortName(name) : null);
+
 /** "Home → Countdown Hornby", or as much of it as is known. Cars that send no names yet still get a title. */
 export function tripTitle(trip: RecentTrip) {
-	const from = trip.fromName ?? null, to = trip.toName ?? null;
+	const from = placeLabel(trip.fromName), to = placeLabel(trip.toName);
 	if (from && to) return from === to ? `Round trip from ${from}` : `${from} → ${to}`;
 	if (to) return `To ${to}`;
 	if (from) return `From ${from}`;
@@ -143,9 +147,10 @@ export function tripDetail(trip: RecentTrip, tracks: readonly SharedTrip[], acti
 		buttons.append(replay);
 	}
 	if (trip.to) {
-		const again = element("button", trip.toName ? `Go to ${trip.toName} again` : "Go here again", "primary wide");
+		const to = placeLabel(trip.toName);
+		const again = element("button", to ? `Go to ${to} again` : "Go here again", "primary wide");
 		again.type = "button";
-		again.addEventListener("click", () => actions.goTo(trip.toName ?? "Where this trip ended", trip.to));
+		again.addEventListener("click", () => actions.goTo(to ?? "Where this trip ended", trip.to));
 		buttons.append(again);
 	}
 	return [header, map, card, buttons];
@@ -159,9 +164,9 @@ export function placesList(places: readonly PlaceVisit[] | undefined, goTo: Trip
 		const button = element("button", undefined, "trip");
 		button.type = "button";
 		const text = element("div");
-		text.append(element("span", place.name), element("small", `Latest ${dayName(place.lastAt)} · usually ${minutes(place.typicalS)} to get there`));
+		text.append(element("span", placeLabel(place.name) ?? place.name), element("small", `Latest ${dayName(place.lastAt)} · usually ${minutes(place.typicalS)} to get there`));
 		button.append(text, element("b", `${place.visits}×`));
-		button.addEventListener("click", () => goTo(place.name, [place.lng, place.lat]));
+		button.addEventListener("click", () => goTo(placeLabel(place.name) ?? place.name, [place.lng, place.lat]));
 		card.append(button);
 	}
 	return [element("p", "Tap a place to send the car there.", "muted"), card];

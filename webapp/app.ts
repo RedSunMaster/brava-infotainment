@@ -6,7 +6,7 @@ import { ambientAppearance } from "../src/lib/ambientTheme";
 import { resolveLocation, searchLocations, type Coordinates, type LocationResult } from "../src/lib/locationSearch";
 import { MAP_STYLE, applyMapAppearance, applyTerrain } from "../src/lib/mapStyle";
 import { element, statsPage, weekSummary } from "./stats";
-import { dayName, placesList, tripDetail, tripList as tripRows, tripRow, type RecentTrip } from "./trips";
+import { dayName, placeLabel, placesList, tripDetail, tripList as tripRows, tripRow, type RecentTrip } from "./trips";
 import { dueList, odometerNow, type Book } from "../src/lib/logbook";
 import { dots } from "./dots";
 import { SENT_KEY, sendTracker } from "./send";
@@ -304,7 +304,7 @@ const recentTrips = (): RecentTrip[] => stats?.stats?.recentTrips ?? [];
 function drawCarTitle() {
 	const last = recentTrips()[0];
 	const there = car && last?.to && last.toName && away([car.lng, car.lat], last.to, true) <= 250;
-	$("car-title").textContent = there ? `Parked at ${last.toName}` : "Your car";
+	$("car-title").textContent = there ? `Parked at ${placeLabel(last.toName)}` : "Your car";
 }
 
 function goTo(name: string, coords: Coordinates) {

@@ -10,7 +10,7 @@ const load = (file) => {
 	new Function("module", "exports", ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(module, module.exports);
 	return module.exports;
 };
-const { knownName, nameFromLookup, fillNames, placeName, spotKey, topPlaces, LOOKUPS_PER_RUN } = load("src/lib/tripNames.ts");
+const { knownName, nameFromLookup, fillNames, placeName, shortName, spotKey, topPlaces, LOOKUPS_PER_RUN, NAME_MAX } = load("src/lib/tripNames.ts");
 
 const home = [172.6, -43.5];
 const nearHome = [172.6015, -43.5]; // about 120 m east
@@ -60,4 +60,17 @@ test("the places the car goes most are counted, busiest first, with a typical dr
 	assert.equal(places.length, 2); // a place driven to once is left out
 	assert.deepEqual([places[0].name, places[0].visits, places[0].typicalS], ["Home", 3, 25 * 60]);
 	assert.deepEqual([places[1].name, places[1].visits, places[1].lastAt], ["Unnamed place", 2, 4e6 + 12 * 60000]);
+});
+
+test("a place's name is never its whole address", () => {
+	assert.equal(shortName("Countdown Hornby, 8 Chappie Place, Hornby, Christchurch 8042, New Zealand"), "Countdown Hornby");
+	assert.equal(shortName("12 Main Road, Hornby, Christchurch 8042, New Zealand"), "12 Main Road");
+	assert.equal(shortName("12, Main Road, Hornby"), "12 Main Road");
+	assert.equal(shortName("Main Road, Hornby"), "Main Road, Hornby");
+	assert.equal(shortName("Home"), "Home");
+	const long = shortName("Westfield Riccarton Shopping Centre Car Park Building Level 3, 129 Riccarton Road");
+	assert.ok(long.length <= NAME_MAX && long.endsWith("…"), long);
+	assert.equal(long, "Westfield Riccarton Shopping…");
+	// Saved and navigated-to places are shortened too, as well as looked-up ones.
+	assert.equal(placeName(home, [{ name: "Sumner Beach, Esplanade, Sumner, Christchurch 8081", coords: home }], {}), "Sumner Beach");
 });

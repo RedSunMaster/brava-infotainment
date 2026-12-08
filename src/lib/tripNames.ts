@@ -89,9 +89,28 @@ export function writeNameCache(cache: NameCache, storage: Pick<Storage, "setItem
 	try { storage.setItem(CACHE_KEY, JSON.stringify(Object.fromEntries(entries.slice(-CACHE_MAX)))); } catch { /* Names are looked up again. */ }
 }
 
+/** Longest name shown for a place: about what fits on one line of the phone. */
+export const NAME_MAX = 32;
+
+/**
+ * A place's name without the rest of its address: "Countdown Hornby, 8 Chappie Place, Hornby, Christchurch 8042, New Zealand"
+ * becomes "Countdown Hornby". A house number stays with its street, a street keeps its suburb while that is short, and
+ * anything still too long is cut at a word.
+ */
+export function shortName(text: string): string {
+	const parts = text.split(",").map((part) => part.trim()).filter(Boolean);
+	if (!parts.length) return text.trim();
+	let name = /^\d+[a-z]?$/i.test(parts[0]) && parts[1] ? `${parts[0]} ${parts[1]}` : parts[0];
+	if (parts.length === 2 && `${parts[0]}, ${parts[1]}`.length <= NAME_MAX && !/\d/.test(parts[1])) name = `${parts[0]}, ${parts[1]}`;
+	if (name.length <= NAME_MAX) return name;
+	const cut = name.slice(0, NAME_MAX - 1), space = cut.lastIndexOf(" ");
+	return `${(space > NAME_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,.-]+$/, "")}…`;
+}
+
 /** A place's name: known first, then looked up. Null while it has not been looked up yet, or nothing was found. */
 export function placeName(point: LngLat, places: readonly KnownPlace[], cache: NameCache): string | null {
-	return knownName(point, places) ?? (cache[spotKey(point)] || null);
+	const name = knownName(point, places) ?? (cache[spotKey(point)] || null);
+	return name && shortName(name);
 }
 
 /**
