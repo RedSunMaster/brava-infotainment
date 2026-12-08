@@ -132,8 +132,6 @@ interface Props {
 	provider: RoutingProvider;
 	onToggleProvider: () => void;
 	isDriving: boolean;
-	/** Home and Work shortcuts, shown beside the other map buttons while idle. */
-	quickPlaces?: React.ReactNode;
 	/** Stop-category buttons that sit beside Add stop while navigating. */
 	quickStops?: React.ReactNode;
 	/** Extra buttons shown with the map utilities (navigation only). */
@@ -209,7 +207,6 @@ export default function MapControls({
 	onToggleProvider,
 	isDriving,
 	extraActions,
-	quickPlaces,
 	quickStops,
 	searchTitle,
 	onSetPlace,
@@ -275,7 +272,6 @@ export default function MapControls({
 						<RouteRounded />
 					</DriveButton>
 				)}
-				{!isNavActive && quickPlaces}
 				{extraActions}
 				</Box>
 				<DriveButton className="map-action"

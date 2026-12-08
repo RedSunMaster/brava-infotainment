@@ -88,7 +88,6 @@ import ExplorePanel from "./components/ExplorePanel";
 import { usePersistentState, isBool } from "./lib/usePersistentState";
 import { distanceKm, placeDetails, fetchPlaceDetails, sameBusinessName, type PlaceDetails } from "./lib/locationSearch";
 import { forgetTrip, readTrip, saveTrip } from "./lib/savedTrip";
-import QuickDestinations from "./components/QuickDestinations";
 import FlagRounded from "@mui/icons-material/FlagRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
@@ -1300,7 +1299,6 @@ export default function App() {
 					provider={provider}
 					onToggleProvider={handleToggleProvider}
 					isDriving={isDriving}
-					quickPlaces={!pendingDest && !arrivedAt && <QuickDestinations saved={savedPlaces} onGo={handleQuickDestination} onSet={handleSetPlace} disabled={routeBusy} />}
 					quickStops={navActive ? <QuickStops selected={openPanel === "search" ? stopCategory : null} onSelect={handleQuickStop} /> : undefined}
 					extraActions={<>{!inService && <MessagesButton open={phoneOpen} onClick={togglePhone} />}<DriveButton className="map-action" color="inherit" aria-label="Clear view: hide the controls" onClick={enterClearView}><VisibilityOffRounded /></DriveButton></>}
 				/>
