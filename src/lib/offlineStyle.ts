@@ -18,6 +18,14 @@ import type { ExpressionSpecification, LayerSpecification, StyleSpecification } 
 import { NZ_BBOX, MAP_MAX_ZOOM, OFFLINE_MAP_SCHEME } from "./offlineMaps";
 
 const SOURCE = "protomaps";
+/**
+ * The download is New Zealand's tiles plus the one tile that covers the whole world at the lowest zoom. The world's land, water and
+ * borders are drawn from that tile while zoomed out, so the globe is a whole Earth rather than New Zealand's corner of it.
+ */
+const WORLD = "protomaps-world";
+const WORLD_LAYERS = ["earth", "landcover", "water", "boundaries_country"];
+/** Past this zoom the world layers are not drawn (New Zealand has its own detail; elsewhere the one tile is too coarse to look at). */
+const WORLD_MAX_ZOOM = 7;
 export const OFFLINE_TILES_URL = `${OFFLINE_MAP_SCHEME}://tiles/{z}/{x}/{y}.mvt`;
 export const OFFLINE_GLYPHS_URL = `${OFFLINE_MAP_SCHEME}://fonts/{fontstack}/{range}.pbf`;
 export const OFFLINE_SPRITE_URL = `${OFFLINE_MAP_SCHEME}://sprites/light`;
@@ -136,6 +144,9 @@ export function offlineBasemap(): StyleSpecification {
 		layers.push(out);
 	});
 	layers.push({ id: "top", type: "slot" });
+	const world = WORLD_LAYERS.map(id => layers.find(layer => layer.id === id)).filter((layer): layer is Record<string, Json> => !!layer)
+		.map(layer => ({ ...layer, id: `world_${String(layer.id)}`, source: WORLD, maxzoom: WORLD_MAX_ZOOM }));
+	layers.splice(layers.findIndex(layer => layer.type !== "background"), 0, ...world);
 	return {
 		version: 8,
 		name: "Brava offline",
@@ -147,6 +158,7 @@ export function offlineBasemap(): StyleSpecification {
 				type: "vector", tiles: [OFFLINE_TILES_URL], minzoom: 0, maxzoom: MAP_MAX_ZOOM, bounds: NZ_BBOX,
 				attribution: "© OpenStreetMap contributors, Protomaps",
 			},
+			[WORLD]: { type: "vector", tiles: [OFFLINE_TILES_URL], minzoom: 0, maxzoom: 0 },
 		},
 		featuresets: {
 			poi: { selectors: [{ layer: "pois", properties: { name: NAME, class: ["get", "kind"], group: ["get", "kind"] } }] },

@@ -78,6 +78,9 @@ test("the offline map passes Mapbox's style validation and has Standard's slots,
 	assert.equal(style.featuresets.buildings, undefined, "merged buildings cannot be highlighted one at a time");
 	for (const name of ["lightPreset", "showRoadLabels", "showPlaceLabels", "showPointOfInterestLabels"]) assert.ok(style.schema[name], `setting ${name}`);
 	assert.ok(style.sources.protomaps.tiles[0].startsWith("bravamap://"));
+	const world = ids.filter(id => id.startsWith("world_"));
+	assert.ok(world.length >= 3, "the whole Earth's land and water for the globe");
+	assert.ok(ids.indexOf(world.at(-1)) < ids.indexOf("earth"), "under New Zealand's own detail");
 	assert.ok(style.glyphs.startsWith("bravamap://") && style.sprite.startsWith("bravamap://"), "no fonts or icons from the internet");
 });
 
