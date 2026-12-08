@@ -481,6 +481,12 @@ async function loadMap() {
 	}
 }
 
+// The app is pinned to the screen, but a phone may still have scrolled the page to show the search box over the keyboard.
+// Once the keyboard is gone, put it back so the tab bar is on screen.
+const unscroll = () => { if (window.scrollY || document.scrollingElement?.scrollTop) window.scrollTo(0, 0); };
+document.addEventListener("focusout", () => window.setTimeout(unscroll, 100));
+window.visualViewport?.addEventListener("resize", unscroll);
+
 // A live link shows only the drive it was made for, whether or not this phone is paired.
 const watching = /^#watch=([a-f0-9]{32})$/.exec(location.hash)?.[1];
 if (watching) void watchDrive(watching);

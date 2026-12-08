@@ -44,7 +44,12 @@ button.icon { flex: none; width: 48px; padding: 0; }
 #pair-button { min-height: 56px; }
 #pair footer { margin-top: auto; display: grid; text-align: center; color: var(--muted); }
 
-#main { height: 100dvh; display: flex; flex-direction: column; }
+/*
+ * Pinned to the visible screen, so the page itself never scrolls: a phone that scrolls it to show the search box over the
+ * keyboard, or as its address bar comes and goes, would otherwise leave the tab bar below the screen. Pages scroll inside.
+ */
+#main, #watch { position: fixed; inset: 0; display: flex; flex-direction: column; }
+body:has(#main:not([hidden])), body:has(#watch:not([hidden])) { overflow: hidden; overscroll-behavior: none; }
 /* The sheet sits under the map rather than over it, so nothing ever covers the map's own controls. */
 #home-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #map-area { position: relative; flex: 1; min-height: 160px; }
@@ -71,7 +76,7 @@ button.icon { flex: none; width: 48px; padding: 0; }
 #chosen-name { font-size: 20px; }
 #send { min-height: 56px; }
 
-.page { flex: 1; overflow: auto; padding: calc(24px + env(safe-area-inset-top)) 16px 16px; }
+.page { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: calc(24px + env(safe-area-inset-top)) 16px 16px; }
 .page > header { margin: 0 4px 20px; }
 .page > header .dots { height: 28px; max-width: 100%; margin-bottom: 8px; }
 .page article { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
@@ -108,7 +113,6 @@ a.chip { display: inline-flex; align-items: center; padding: 0 16px; border: 1px
 #stops h2 { margin-bottom: 4px; }
 #stop-list { list-style: none; margin: 0; padding: 0; }
 #stop-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 0; }
-#watch { height: 100dvh; display: flex; flex-direction: column; }
 #watch-map { flex: 1; }
 #watch [role="status"] { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); background: var(--paper); border-top: 1px solid var(--line); }
 h3 { margin: 12px 0 4px; font-size: 14px; }
