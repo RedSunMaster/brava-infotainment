@@ -22,6 +22,7 @@ function start() {
  loaded.require = name => {
   if (name === "electron") return { app: { getPath: () => testDir, on: (event, fn) => { appEvents[event] = fn; } }, net: { isOnline: () => online }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
   if (name === "child_process") return { spawn: (_python, args) => { const c = new EventEmitter(); c.args = args; c.kill = () => { c.killed = true; setImmediate(() => c.emit("close", null)); }; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); spawned.push(c); return c; } };
+  if (name === "./musicDownloadDriver.py?raw") return { __esModule: true, default: "# Brava driver" };
   if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
   if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
   return originalRequire(name);
@@ -47,6 +48,10 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  await waitFor(() => spawned.length === 1, "part 1");
  finishPart(1);
  await waitFor(() => spawned.length === 2, "part 2");
+ // The driver had saved one song of part 2 when the car was switched off.
+ const saved = path.join(child().args[child().args.indexOf("--out") + 1], "Playlist", "Artist - Song 50.m4a");
+ fs.mkdirSync(path.dirname(saved), { recursive: true });
+ fs.writeFileSync(saved, "audio");
  app.appEvents["before-quit"]();
  assert.ok(child().killed, "the running part is stopped when the app quits");
  await new Promise(resolve => setTimeout(resolve, 20));
@@ -66,6 +71,7 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  assert.deepEqual(resumed.source, { kind: "playlist", id: "p1", name: "Road Trip" });
  await waitFor(() => spawned.length === 1, "the resumed part");
  assert.equal(child().args[child().args.indexOf("--out") + 1], path.join(dir, "part-002"), "part 1 is not downloaded again");
+ assert.ok(fs.existsSync(saved), "songs an interrupted part saved are kept, so the driver skips them");
  finishPart(2);
  await waitFor(() => spawned.length === 2, "part 3");
  finishPart(3);
@@ -77,12 +83,13 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  await app.handlers["music-download:dismiss"]({}, first.id);
  assert.equal(await app.handlers["music-download:status"](), null, "a finished download is not started again");
 
- // Losing the network during a part waits for it instead of failing, and does that part again.
+ // Losing the network during a part waits for it instead of failing, and does that part again (for the songs it had not
+ // saved yet), even when it saved some.
  spawned = [];
  const second = await app.handlers["music-download:start"]({}, "Drive", many);
  await waitFor(() => spawned.length === 1, "the second download");
  online = false;
- child().emit("close", 1);
+ finishPart(1, 2);
  await waitFor(() => second.message.includes("Waiting for a network"), "the waiting message");
  assert.equal(second.state, "running");
  assert.ok(!fs.existsSync(path.join(testDir, "offline-music", second.id, "part-001", "part-done")));

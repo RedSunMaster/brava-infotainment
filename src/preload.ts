@@ -94,4 +94,6 @@ import { ipcRenderer } from "electron";
  dismiss: (id: string) => ipcRenderer.invoke("music-download:dismiss", id),
  cancel: () => ipcRenderer.invoke("music-download:cancel"),
  remove: (id: string) => ipcRenderer.invoke("music-download:delete", id),
+ quality: () => ipcRenderer.invoke("music-download:quality"),
+ setQuality: (quality: "normal" | "low") => ipcRenderer.invoke("music-download:set-quality", quality),
 };

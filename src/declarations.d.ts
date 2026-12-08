@@ -5,6 +5,11 @@ declare module "*?url" {
 	export default url;
 }
 
+declare module "*?raw" {
+	const source: string;
+	export default source;
+}
+
 declare module "*.glb" {
 	const url: string;
 	export default url;
