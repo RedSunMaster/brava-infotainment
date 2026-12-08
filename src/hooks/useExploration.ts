@@ -6,6 +6,8 @@ import { FOG_LAYER_ID, FogLayer } from "../lib/fogLayer";
 import type { ExplorationLoad } from "../explorationMain";
 import { cellsInside, contains, outlineFromNominatim, shareExplored, type SuburbOutline } from "../lib/suburbs";
 import { newMilestones, type Milestone } from "../lib/milestones";
+import { MAP_SOURCE_EVENT, offlineMapShown } from "../lib/mapSource";
+import { queueSpot, readPending, writePending, type PendingLookups } from "../lib/explorePending";
 
 /** Explore mode on or off, per profile like the other settings. */
 export const EXPLORE_KEY = "brava-explore-fog";
@@ -14,6 +16,9 @@ const SAVE_EVERY_MS = 30_000;
 const LOOKUP_EVERY_M = 400;
 const LOOKUP_MIN_MS = 15_000;
 const NOTICE_MS = 6_000;
+/** Spots passed offline are looked up this often once there is signal again, this many of each kind at a time. */
+const CATCH_UP_EVERY_MS = 20_000;
+const CATCH_UP_EACH = 6;
 /**
  * Below this zoom the map's labels are switched off while the fog is on. The fog lets a little of the map show through,
  * and big bold names (towns, highway shields) could still be read through it when zoomed out. Closer in, the fog is
@@ -147,7 +152,8 @@ export function cleanAreaName(name: string): string | null {
 async function placesAt([lng, lat]: LngLat, token: string): Promise<DiscoveredPlace[]> {
 	const params = new URLSearchParams({ longitude: String(lng), latitude: String(lat), types: "neighborhood,locality,place", access_token: token });
 	const response = await fetch(`https://api.mapbox.com/search/geocode/v6/reverse?${params}`, { signal: AbortSignal.timeout(8000) });
-	if (!response.ok) return [];
+	// A refusal or a fault on Mapbox's side is tried again later, like no signal.
+	if (!response.ok) throw new Error(`Place lookup failed (${response.status}).`);
 	const data = await response.json() as { features?: { properties?: { mapbox_id?: string; feature_type?: string; name?: string; coordinates?: { longitude?: number; latitude?: number } } }[] };
 	const out: DiscoveredPlace[] = [];
 	for (const feature of data.features ?? []) {
@@ -180,6 +186,11 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const [notices, setNotices] = useState<DiscoveryNotice[]>([]);
 	const statsTimer = useRef<number | undefined>(undefined);
 	const lookup = useRef<{ pos: LngLat; time: number; busy: boolean } | null>(null);
+	/** Spots passed with no signal, looked up once Mapbox and Nominatim can be reached again (kept across restarts). */
+	const pending = useRef<PendingLookups>(readPending(profileId));
+	const keepForLater = useCallback((kind: keyof PendingLookups, pos: LngLat) => {
+		if (queueSpot(pending.current, kind, pos)) writePending(profileId, pending.current);
+	}, [profileId]);
 
 	const announceRef = useRef<(notice: Omit<DiscoveryNotice, "key">) => void>(() => undefined);
 	/** Set when a suburb is first given an outline: whatever share of it was already explored is not news. */
@@ -241,18 +252,20 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	/** Looks up the suburb at a point (one lookup at a time). Resolves once done, true if it found one. */
 	const lookUpSuburb = useCallback(async (pos: LngLat): Promise<boolean> => {
 		const state = suburbLookup.current;
-		if (state.busy || missed(pos) || Date.now() - state.failedAt < RETRY_AFTER_MS || !navigator.onLine) return false;
+		if (state.busy || missed(pos)) return false;
+		// No signal: the spot is looked up once there is.
+		if (Date.now() - state.failedAt < RETRY_AFTER_MS || !navigator.onLine || offlineMapShown()) { keepForLater("suburbs", pos); return false; }
 		state.busy = true;
 		try {
 			const data = await ipcRenderer.invoke("exploration:suburb-at", pos[0], pos[1]) as unknown;
-			if (data === null) { state.failedAt = Date.now(); return false; }
+			if (data === null) { state.failedAt = Date.now(); keepForLater("suburbs", pos); return false; }
 			const outline = outlineFromNominatim(data);
 			if (!outline || !contains(outline, pos)) { misses[missKey(pos)] = Date.now(); storeOutlines(); return false; }
 			if (!outlines.has(outline.id)) { outlines.set(outline.id, { outline }); storeOutlines(); }
 			visitSuburb(outlines.get(outline.id)!.outline);
 			return true;
-		} catch { state.failedAt = Date.now(); return false; } finally { state.busy = false; }
-	}, [visitSuburb]);
+		} catch { state.failedAt = Date.now(); keepForLater("suburbs", pos); return false; } finally { state.busy = false; }
+	}, [visitSuburb, keepForLater]);
 
 	const apply = useCallback((pos: LngLat, time: number) => {
 		const explorer = explorerRef.current!;
@@ -272,15 +285,57 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		if (known) visitSuburb(known.outline);
 		else void lookUpSuburb(pos);
 		// Look up which suburb and town this is now and then, and announce any not seen before.
+		// With no signal the spot is kept and looked up once there is, so nothing passed offline goes undiscovered.
 		const last = lookup.current;
-		if (token && navigator.onLine && (!last || (!last.busy && distanceM(last.pos, pos) > LOOKUP_EVERY_M && time - last.time > LOOKUP_MIN_MS))) {
-			lookup.current = { pos, time, busy: true };
-			void placesAt(pos, token).then(found => {
+		if (token && (!last || (!last.busy && distanceM(last.pos, pos) > LOOKUP_EVERY_M && time - last.time > LOOKUP_MIN_MS))) {
+			const online = navigator.onLine && !offlineMapShown();
+			lookup.current = { pos, time, busy: online };
+			if (!online) keepForLater("places", pos);
+			else void placesAt(pos, token).then(found => {
 				for (const place of found) if (explorerRef.current?.discover(place)) { dirty.current = true; labelsDirty.current = true; announce(place); }
 				refreshStats();
-			}).catch(() => { /* Offline: tried again further on. */ }).finally(() => { if (lookup.current) lookup.current.busy = false; });
+			}).catch(() => { keepForLater("places", pos); }).finally(() => { if (lookup.current) lookup.current.busy = false; });
 		}
-	}, [announce, lookUpSuburb, mapRef, refreshStats, token, visitSuburb]);
+	}, [announce, keepForLater, lookUpSuburb, mapRef, refreshStats, token, visitSuburb]);
+
+	// Catching up: spots passed with no signal are looked up a few at a time once there is signal again. What they turn up is
+	// announced as found while offline, and milestones it completes follow as usual.
+	const catchingUp = useRef(false);
+	useEffect(() => {
+		pending.current = readPending(profileId);
+		const catchUp = async () => {
+			const queue = pending.current;
+			if (catchingUp.current || !explorerRef.current || blocked.current || !navigator.onLine || offlineMapShown()) return;
+			if (!queue.places.length && !queue.suburbs.length) return;
+			catchingUp.current = true;
+			try {
+				for (let done = 0; done < CATCH_UP_EACH && queue.places.length && token; done++) {
+					const pos = queue.places[0];
+					let found: DiscoveredPlace[];
+					try { found = await placesAt(pos, token); } catch { return; }
+					queue.places.shift();
+					writePending(profileId, queue);
+					for (const place of found) if (explorerRef.current?.discover({ ...place, at: Date.now() })) { dirty.current = true; labelsDirty.current = true; notify({ kind: place.kind, name: place.name, detail: `${KIND_LABEL[place.kind]} while offline` }); }
+					refreshStats();
+				}
+				for (let done = 0; done < CATCH_UP_EACH && queue.suburbs.length; done++) {
+					const pos = queue.suburbs.shift()!;
+					writePending(profileId, queue);
+					const known = outlineAt(pos);
+					if (known) { visitSuburb(known.outline); continue; }
+					suburbLookup.current.failedAt = 0;
+					await lookUpSuburb(pos);
+					// Failed again (the spot went back on the list): wait for the next round.
+					if (suburbLookup.current.failedAt) return;
+				}
+			} finally { catchingUp.current = false; }
+		};
+		const timer = window.setInterval(() => { void catchUp(); }, CATCH_UP_EVERY_MS);
+		const soon = () => { window.setTimeout(() => { void catchUp(); }, 5000); };
+		window.addEventListener("online", soon);
+		window.addEventListener(MAP_SOURCE_EVENT, soon);
+		return () => { window.clearInterval(timer); window.removeEventListener("online", soon); window.removeEventListener(MAP_SOURCE_EVENT, soon); };
+	}, [profileId, token, lookUpSuburb, notify, refreshStats, visitSuburb]);
 
 	// Load this profile's map. Fixes that arrive first wait for it.
 	useEffect(() => {

@@ -12,18 +12,19 @@
  * working. The routing server runs whenever its data is there; the search server (about 440 MB of memory) starts only when an
  * offline search needs it and stops again after a while unused.
  */
-import { app, ipcMain } from "electron";
+import { app, ipcMain, protocol } from "electron";
 import { spawn, type ChildProcess } from "child_process";
 import { createReadStream, createWriteStream, existsSync } from "fs";
-import { mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from "fs/promises";
-import { join } from "path";
+import { mkdir, open, readdir, readFile, rename, rm, stat, statfs, writeFile, type FileHandle } from "fs/promises";
+import { extname, join, resolve, sep } from "path";
+import { PMTiles } from "pmtiles";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { createZstdDecompress } from "zlib";
 import { ensurePython } from "./downloaderSetupMain";
 import {
-	MAP_MAX_ZOOM, NEEDED_BYTES, NZ_BBOX, OSM_URL, PARTS, PHOTON_DUMP_URL, PHOTON_JAR_URL, PHOTON_PORT, PROTOMAPS_BUILDS_URL, VALHALLA_PORT,
-	javaMajor, latestProtomapsBuild, photonQuery, pmtilesAsset, type OfflineMapsStatus, type OfflinePart,
+	MAP_MAX_ZOOM, NEEDED_BYTES, NZ_BBOX, OFFLINE_MAP_SCHEME, OSM_URL, PARTS, PHOTON_DUMP_URL, PHOTON_JAR_URL, PHOTON_PORT, PROTOMAPS_BUILDS_URL, VALHALLA_PORT,
+	javaMajor, latestProtomapsBuild, photonQuery, pmtilesAsset, tileAddress, type OfflineMapsStatus, type OfflinePart,
 } from "./lib/offlineMaps";
 
 const windows = process.platform === "win32";
@@ -322,8 +323,70 @@ async function installMap(signal: AbortSignal): Promise<void> {
 		signal,
 		onLine: line => { const sizes = /transferred ([\d.]+ \w+)/i.exec(line); report(sizes ? `Downloading the map… ${sizes[1]}` : "Downloading the map…"); },
 	});
+	await closeMapReader();
 	await rename(next, mapFile());
 	await updateMarker(current => ({ ...current, map: { updated: Date.now() } }));
+}
+
+// ── Showing the map ──────────────────────────────────────────────────────────
+
+/** The fonts and icons the offline map is drawn with: public/map in the project, copied beside the packaged app (forge.config.ts). */
+const mapAssets = () => app.isPackaged ? join(process.resourcesPath, "map") : join(app.getAppPath(), "public", "map");
+
+let mapReader: { file: FileHandle; tiles: PMTiles } | undefined;
+let mapReaderOpening: Promise<{ file: FileHandle; tiles: PMTiles }> | undefined;
+/** The map file, opened once and read a tile at a time. */
+function openMapReader(): Promise<{ file: FileHandle; tiles: PMTiles }> {
+	if (mapReader) return Promise.resolve(mapReader);
+	mapReaderOpening ??= (async () => {
+		const path = mapFile();
+		const file = await open(path, "r");
+		const tiles = new PMTiles({
+			getKey: () => path,
+			getBytes: async (offset: number, length: number) => {
+				const data = Buffer.alloc(length);
+				const { bytesRead } = await file.read(data, 0, length, offset);
+				return { data: data.buffer.slice(data.byteOffset, data.byteOffset + bytesRead) as ArrayBuffer };
+			},
+		});
+		mapReader = { file, tiles };
+		return mapReader;
+	})().finally(() => { mapReaderOpening = undefined; });
+	return mapReaderOpening;
+}
+/** Lets go of the map file, so a new one can be put in its place or it can be deleted. */
+async function closeMapReader(): Promise<void> {
+	const reader = mapReader ?? await mapReaderOpening?.catch((): undefined => undefined);
+	mapReader = undefined;
+	await reader?.file.close().catch((): void => undefined);
+}
+
+const TYPES: Record<string, string> = { ".pbf": "application/x-protobuf", ".json": "application/json", ".png": "image/png" };
+const headers = (type: string) => ({ "Content-Type": type, "Access-Control-Allow-Origin": "*", "Cache-Control": "no-cache" });
+
+/** Answers bravamap:// requests: map tiles from the downloaded file, fonts and icons from the app. */
+async function serveMap(request: Request): Promise<Response> {
+	const url = new URL(request.url);
+	const tile = tileAddress(url.host, url.pathname);
+	if (tile) {
+		if (!existsSync(mapFile())) return new Response(null, { status: 404, headers: headers("text/plain") });
+		try {
+			const found = await (await openMapReader()).tiles.getZxy(...tile);
+			// No tile there (the sea, or outside New Zealand): an empty answer, which the map draws as nothing.
+			if (!found) return new Response(null, { status: 204, headers: headers("application/x-protobuf") });
+			return new Response(Buffer.from(found.data), { headers: headers("application/x-protobuf") });
+		} catch (error) {
+			await closeMapReader();
+			return new Response(String((error as Error).message), { status: 500, headers: headers("text/plain") });
+		}
+	}
+	if (url.host !== "fonts" && url.host !== "sprites") return new Response(null, { status: 404, headers: headers("text/plain") });
+	const base = resolve(mapAssets(), url.host);
+	const path = resolve(base, `.${decodeURIComponent(url.pathname)}`);
+	if (!path.startsWith(base + sep)) return new Response(null, { status: 404, headers: headers("text/plain") });
+	try { return new Response(await readFile(path), { headers: headers(TYPES[extname(path)] ?? "application/octet-stream") }); }
+	// Fonts come for the Latin, Greek and Cyrillic letters only; a missing range is just drawn without those letters.
+	catch { return new Response(null, { status: 404, headers: headers("text/plain") }); }
 }
 
 // ── Search (Photon) ──────────────────────────────────────────────────────────
@@ -449,6 +512,11 @@ async function install(parts: readonly OfflinePart[]): Promise<void> {
 }
 
 export function registerOfflineMapsIpc(): void {
+	// The map's fetches come from Mapbox's workers, so the address has to work like a web one (fetch, CORS). Only allowed before the app is ready.
+	protocol.registerSchemesAsPrivileged([{ scheme: OFFLINE_MAP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
+	app.whenReady().then(() => protocol.handle(OFFLINE_MAP_SCHEME, serveMap)).catch((error: Error) => console.error("Offline map address not set up:", error.message));
+	// Asked once while the map is being made, which has to decide straight away whether it can start offline.
+	ipcMain.on("offline-maps:map-ready", (event) => { event.returnValue = existsSync(mapFile()); });
 	ipcMain.handle("offline-maps:status", status);
 	// Returns at once; Settings follows progress through the status. With no parts named, sets up the ones not downloaded yet.
 	ipcMain.handle("offline-maps:install", async (_event, wanted: unknown) => {
@@ -466,6 +534,7 @@ export function registerOfflineMapsIpc(): void {
 		if (installing) return false;
 		await stopRouting();
 		await stopPhoton();
+		await closeMapReader();
 		// Python and the venv stay (the music downloader shares the Python); the data, which is what takes the room, goes.
 		for (const path of [routingDir(), join(root(), "map"), searchDir(), join(root(), "osm"), join(root(), "routing-new"), join(root(), "search-new")]) await rm(path, { recursive: true, force: true });
 		await rm(marker(), { force: true });

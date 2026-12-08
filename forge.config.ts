@@ -14,6 +14,8 @@ import { rendererConfig, preloadConfig } from './webpack.renderer.config';
 const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
+    // The offline map's fonts and icons, served by brava-map:// (offlineMapsMain.ts).
+    extraResource: ['./public/map'],
     // The app runs on castLabs' Electron (the "+wvcus" builds, with Widevine for Spotify playback). Those builds are not on the standard
     // Electron downloads page, so package from the same place node_modules/electron installs them from (see its install.js).
     download: { mirrorOptions: { mirror: 'https://github.com/castlabs/electron-releases/releases/download/' } },

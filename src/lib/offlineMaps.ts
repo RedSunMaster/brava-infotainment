@@ -12,6 +12,19 @@ export const PHOTON_JAR_URL = "https://github.com/komoot/photon/releases/downloa
 export const PROTOMAPS_BUILDS_URL = "https://build-metadata.protomaps.dev/builds.json";
 /** Zoom 14 is the most detail worth storing: the map draws closer views from it (zoom 15 doubles the size, to about 635 MB). */
 export const MAP_MAX_ZOOM = 14;
+/**
+ * The app's own address for the offline map: bravamap://tiles/{z}/{x}/{y}.mvt from the downloaded map file, and the fonts and
+ * icons it is drawn with (bravamap://fonts/..., bravamap://sprites/...), which come with the app.
+ */
+export const OFFLINE_MAP_SCHEME = "bravamap";
+/** The tile address for a request, or null if it is not one ("tiles/14/16247/10203.mvt" → [14, 16247, 10203]). */
+export function tileAddress(host: string, path: string): [number, number, number] | null {
+	if (host !== "tiles") return null;
+	const match = /^\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.mvt$/.exec(path);
+	if (!match) return null;
+	const [z, x, y] = match.slice(1).map(Number);
+	return z <= 22 && x < 2 ** z && y < 2 ** z ? [z, x, y] : null;
+}
 export const VALHALLA_PORT = 8002;
 export const PHOTON_PORT = 2322;
 /** Free space needed to start: the downloads, the routing build's working files and Photon's import, with room to spare. */

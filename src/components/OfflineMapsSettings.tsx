@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Box, CircularProgress, Typography } from "@mui/material";
 import DriveButton from "./DriveButton";
 import { NEEDED_BYTES, PARTS, formatBytes, type OfflineMapsStatus, type OfflinePart } from "../lib/offlineMaps";
+import { MAP_SOURCE_EVENT, offlineMapShown, readMapSourceSetting, writeMapSourceSetting, type MapSourceSetting } from "../lib/mapSource";
 
 interface Bridge { status(): Promise<OfflineMapsStatus>; install(parts?: OfflinePart[]): Promise<void>; cancel(): Promise<void>; remove(): Promise<boolean> }
 const bridge = (): Bridge | undefined => (typeof window === "undefined" ? undefined : (window as unknown as { electronOfflineMaps?: Bridge }).electronOfflineMaps);
@@ -9,7 +10,7 @@ const bridge = (): Bridge | undefined => (typeof window === "undefined" ? undefi
 const NAMES: Record<OfflinePart, string> = { routing: "Directions", map: "Map", search: "Place search" };
 const WHAT: Record<OfflinePart, string> = {
 	routing: "Turn-by-turn routes with no signal.",
-	map: "The map of New Zealand (shown offline in a later update).",
+	map: "The map of New Zealand, shown when there is no signal.",
 	search: "Addresses and places.",
 };
 const dated = (time?: number) => time ? new Date(time).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric" }) : "";
@@ -18,6 +19,13 @@ const dated = (time?: number) => time ? new Date(time).toLocaleDateString("en-NZ
 export default function OfflineMapsSettings({ isDriving }: { isDriving: boolean }) {
 	const [status, setStatus] = useState<OfflineMapsStatus | null>(null);
 	const [confirmRemove, setConfirmRemove] = useState(false);
+	const [source, setSource] = useState<MapSourceSetting>(readMapSourceSetting);
+	const [showingOffline, setShowingOffline] = useState(offlineMapShown);
+	useEffect(() => {
+		const update = () => { setSource(readMapSourceSetting()); setShowingOffline(offlineMapShown()); };
+		window.addEventListener(MAP_SOURCE_EVENT, update);
+		return () => window.removeEventListener(MAP_SOURCE_EVENT, update);
+	}, []);
 	const refresh = useCallback(async () => { try { const next = await bridge()?.status(); if (next) setStatus(next); } catch { /* Asked again on the next check. */ } }, []);
 	useEffect(() => { void refresh(); }, [refresh]);
 	const installing = !!status?.installing;
@@ -59,6 +67,16 @@ export default function OfflineMapsSettings({ isDriving }: { isDriving: boolean 
 					</Typography>
 				</Box>;
 			})}
+		</Box>}
+		{status?.parts.map.ready && <Box sx={{ display: "grid", gap: 0.75 }}>
+			<Typography sx={{ fontSize: 20, fontWeight: 600 }}>Show the offline map</Typography>
+			<Box role="radiogroup" aria-label="Show the offline map" sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+				{([["auto", "When there's no signal"], ["offline", "Always"]] as const).map(([value, label]) =>
+					<DriveButton key={value} className="settings-option" role="radio" aria-checked={source === value} variant={source === value ? "contained" : "outlined"} onClick={() => writeMapSourceSetting(value)}>{label}</DriveButton>)}
+			</Box>
+			<Typography sx={{ fontSize: 18, color: "text.secondary" }}>
+				{showingOffline ? "Showing the offline map now. Live traffic and 3D buildings come back with signal; places you discover are looked up then too." : "Showing the online map now."}
+			</Typography>
 		</Box>}
 		{installing
 			? <DriveButton className="settings-option" variant="outlined" onClick={() => void act(() => bridge()?.cancel())} startIcon={<CircularProgress size={28} />}>Stop setting up</DriveButton>

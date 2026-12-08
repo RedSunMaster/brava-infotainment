@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
 import { DEV_ORIGIN } from "../constants";
-import { MAP_STYLE, applyClouds, applyDetail, NIGHT_MAX_ZOOM, applyNight, applyTerrain, applyTraffic, cloudsWanted, detailWanted, nightWanted, setCloudAppearance } from "../lib/mapStyle";
+import { applyClouds, applyDetail, NIGHT_MAX_ZOOM, applyNight, applyTerrain, applyTraffic, cloudsWanted, detailWanted, nightWanted, setCloudAppearance } from "../lib/mapStyle";
 import cloudsUrl from "../../public/textures/earth-clouds.webp";
 import lightsUrl from "../../public/textures/city-lights.webp";
 import { useThemeMode } from "../ThemeContext";
-// In useMapbox.ts — expose a loaded state
+import { MapSourceSwitcher, offlineMapReady, offlineMapShown, readMapSourceSetting, rootStyle } from "../lib/mapSource";
+import { offlineBasemap } from "../lib/offlineStyle";
 
 export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 	const { period } = useThemeMode();
@@ -17,10 +18,13 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 	useEffect(() => {
 		if (!container.current) return;
 		mapboxgl.accessToken = process.env.MAPBOX_TOKEN;
+		// Standard, or the downloaded map when it is there and there is no network at all (or Settings asks for it). A network that
+		// does not reach Mapbox shows up once its requests fail, and the switcher puts the downloaded map in.
+		const config = { lightPreset: initialPeriod.current, showPointOfInterestLabels: true, show3dObjects: true, showHdRoads: detailWanted(), show3dTrees: detailWanted(), showLandmarkIcons: true };
+		const startOffline = offlineMapReady() && (readMapSourceSetting() === "offline" || navigator.onLine === false);
 		mapRef.current = new mapboxgl.Map({
 			container: container.current,
-			style: MAP_STYLE,
-			config: { basemap: { lightPreset: initialPeriod.current, showPointOfInterestLabels: true, show3dObjects: true, showHdRoads: detailWanted(), show3dTrees: detailWanted(), showLandmarkIcons: true } },
+			style: rootStyle(startOffline, config, startOffline ? offlineBasemap() : undefined),
 			center: DEV_ORIGIN,
 			zoom: 1.5,
 			pitch: 0,
@@ -29,8 +33,14 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 
 		// Lets the dev tools (and UI tests) inspect the live map; never exposed in packaged builds.
 		if (process.env.NODE_ENV !== "production") (window as unknown as { __bravaMap?: mapboxgl.Map }).__bravaMap = mapRef.current;
-		mapRef.current.on("style.load", () => { applyTerrain(mapRef.current!); applyTraffic(mapRef.current!); applyClouds(mapRef.current!, cloudsUrl, cloudsWanted()); void applyNight(mapRef.current!, nightWanted(), new Date(), lightsUrl); setCloudAppearance(mapRef.current!, initialPeriod.current);
-			// Shadows (part of the detail setting) need the basemap's lights, which may come in a moment after the style.
+		const switcher = new MapSourceSwitcher(mapRef.current, startOffline, config, offlineBasemap);
+		mapRef.current.on("style.load", () => {
+			// Hills come from Mapbox. With no signal the Standard style may have failed to load, and Mapbox then refuses terrain
+			// (the switcher puts it back once Mapbox is reachable).
+			if (!offlineMapShown()) { try { applyTerrain(mapRef.current!); } catch { /* No Mapbox: no hills. */ } }
+			applyTraffic(mapRef.current!); applyClouds(mapRef.current!, cloudsUrl, cloudsWanted()); void applyNight(mapRef.current!, nightWanted(), new Date(), lightsUrl); setCloudAppearance(mapRef.current!, initialPeriod.current);
+			// Shadows (part of the detail setting) need the basemap's lights, which may come in a moment after the style. The offline map
+			// has none, so this keeps trying until Standard is back.
 			const map = mapRef.current!;
 			if (!applyDetail(map, detailWanted())) { const retry = () => { if (applyDetail(map, detailWanted())) map.off("styledata", retry); }; map.on("styledata", retry); }
 		});
@@ -56,6 +66,7 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 		const resize = new ResizeObserver(() => mapRef.current?.resize());
         resize.observe(container.current);
         return () => {
+			switcher.dispose();
 			window.clearInterval(nightTimer);
 			document.removeEventListener("visibilitychange", onVisible);
 			window.removeEventListener("focus", drawNight);

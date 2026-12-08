@@ -86,6 +86,8 @@ const createWindow = (): void => {
 	configureDisplayPreview(mainWindow, previewMode);
 
 	mainWindow.show();
+	// For testing the offline map with the network still up: every request to Mapbox fails, as it does with no signal.
+	if (hasArg("--block-mapbox")) session.defaultSession.webRequest.onBeforeRequest({ urls: ["*://*.mapbox.com/*"] }, (_details, callback) => callback({ cancel: true }));
 	session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
 		callback({
 			responseHeaders: {
@@ -97,8 +99,8 @@ const createWindow = (): void => {
 						"worker-src blob: 'self';" +
 						"frame-src https://sdk.scdn.co;" +
 						"media-src 'self' blob: data: https://*;" +
-						"connect-src 'self' blob: https://*.mapbox.com https://*.tiles.mapbox.com https://* wss://*.spotify.com wss://*.scdn.co http://localhost:8002;" +
-						"img-src 'self' data: blob: https://*;" +
+						"connect-src 'self' blob: https://*.mapbox.com https://*.tiles.mapbox.com https://* wss://*.spotify.com wss://*.scdn.co http://localhost:8002 bravamap:;" +
+						"img-src 'self' data: blob: https://* bravamap:;" +
 						"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;" +
 						"font-src 'self' data: https://fonts.gstatic.com;",
 				],
