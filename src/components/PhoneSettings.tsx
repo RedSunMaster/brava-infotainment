@@ -5,6 +5,7 @@ import { usePhoneLink } from "../hooks/usePhoneLink";
 import VoiceVolumes from "./VoiceVolumes";
 import RemotePairing from "./RemotePairing";
 import { timeAgo } from "../lib/phoneLink";
+import { AppIcon } from "./PhoneNotifications";
 
 function Section({ title, hint, children }: { title: string; hint?: string; children?: React.ReactNode }) {
 	return <Box sx={{ display: "grid", gap: 1.25 }}>
@@ -45,7 +46,8 @@ export default function PhoneSettings() {
 		<Section title="Apps" hint={apps.length ? "Choose which apps can send notifications to the car." : "Apps appear here after they have sent a notification."}>
 			{apps.map(([app, name]) => {
 				const allowed = !settings.blocked.includes(app);
-				return <Box key={app} sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+				return <Box key={app} sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+					{phone.icons[app] ? <AppIcon src={phone.icons[app]} size={44} /> : <Box sx={{ width: 44, flexShrink: 0 }} />}
 					<Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: 24 }}>{name}</Typography>
 					<DriveButton className="settings-option" variant={allowed ? "contained" : "outlined"} aria-pressed={allowed} aria-label={`${name} notifications`} onClick={() => phone.setBlocked(app, allowed)} sx={{ flex: "0 0 150px" }}>{allowed ? "On" : "Off"}</DriveButton>
 				</Box>;

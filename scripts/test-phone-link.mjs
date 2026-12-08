@@ -177,3 +177,11 @@ test("ones already on the phone when the link comes up are listed but do not cou
 	assert.equal(store.get().items.length, 3);
 	assert.deepEqual(store.get().items.filter((item) => !item.read).map((item) => item.key).sort(), ["new", "v1"]);
 });
+test("an app icon is accepted only as a real PNG of sensible size", () => {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	assert.deepEqual(parsePhoneMessage(JSON.stringify({ t: "icon", app: "com.msg", png })), { t: "icon", app: "com.msg", png });
+	assert.equal(parsePhoneMessage(JSON.stringify({ t: "icon", app: "com.msg", png: "PHN2Zz48L3N2Zz4=" })), null, "not a PNG");
+	assert.equal(parsePhoneMessage(JSON.stringify({ t: "icon", app: "com.msg", png: png + "\"><script>" })), null, "not base64");
+	assert.equal(parsePhoneMessage(JSON.stringify({ t: "icon", app: "com.msg", png: png + "A".repeat(30_000) })), null, "too big");
+	assert.equal(parsePhoneMessage(JSON.stringify({ t: "icon", png })), null, "no app");
+});

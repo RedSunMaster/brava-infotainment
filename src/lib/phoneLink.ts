@@ -10,6 +10,7 @@
  *                  "messages":[{"from":"Sam","text":"Running late","time":1760000000000,"me":false}],"canReply":true,"canMarkRead":true,"alert":true}
  *                 {"t":"gone","key":"…"}        the notification was dismissed on the phone
  *                 {"t":"result","key":"…","action":"reply","ok":true}   how a request from the car went
+ *                 {"t":"icon","app":"com.facebook.orca","png":"iVBORw0…"}   an app's icon, before its first notification
  *                 {"t":"ping"}
  *   car → phone   {"t":"dismiss","key":"…"}     the driver dismissed it on the car screen
  *                 {"t":"read","key":"…"}        mark it read, with the app's own "Mark as read" button
@@ -61,11 +62,19 @@ export type PhoneMessage =
 	| ({ t: "notif" } & PhoneNotification)
 	| { t: "gone"; key: string }
 	| { t: "result"; key: string; action: "reply" | "read"; ok: boolean }
+	| { t: "icon"; app: string; png: string }
 	| { t: "ping" };
 
 export type CarMessage = { t: "dismiss"; key: string } | { t: "read"; key: string } | { t: "reply"; key: string; text: string } | { t: "pong" };
 
 const LIMITS = { key: 300, app: 200, appName: 80, title: 200, text: 1000, sender: 100, conversation: 150, device: 80, reply: 500 } as const;
+/** The longest icon accepted, in base64 characters (about 18 KB of PNG; the phone sends about 10). */
+export const MAX_ICON = 24_000;
+/** "PNG
+
+" in base64: anything else is not an icon. */
+const PNG_START = "iVBORw0KGgo";
+
 /** How many of a conversation's messages are kept. */
 export const MAX_THREAD = 6;
 
@@ -114,6 +123,12 @@ export function parsePhoneMessage(line: string, now: number = Date.now()): Phone
 		case "gone": {
 			const key = text(m.key, LIMITS.key);
 			return key ? { t: "gone", key } : null;
+		}
+		case "icon": {
+			const app = text(m.app, LIMITS.app);
+			const png = typeof m.png === "string" ? m.png : "";
+			if (!app || png.length > MAX_ICON || !png.startsWith(PNG_START) || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) return null;
+			return { t: "icon", app, png };
 		}
 		case "result": {
 			const key = text(m.key, LIMITS.key);

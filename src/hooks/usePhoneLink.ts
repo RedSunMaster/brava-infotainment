@@ -39,8 +39,12 @@ interface Shared {
 	/** How many alerting notifications arrived while the card was already up, not counting the one on it. */
 	waiting: number;
 	reply: ReplyState | null;
+	/** Each app's icon from the phone, as an image address, by package name. */
+	icons: Record<string, string>;
 }
-let shared: Shared = { link: { connected: false, device: null, transport: null, lastSeen: null }, card: null, waiting: 0, reply: null };
+let shared: Shared = { link: { connected: false, device: null, transport: null, lastSeen: null }, card: null, waiting: 0, reply: null, icons: {} };
+/** A phone with hundreds of apps cannot grow this without limit. */
+const MAX_ICONS = 150;
 const listeners = new Set<() => void>();
 const update = (next: Partial<Shared>) => { shared = { ...shared, ...next }; listeners.forEach((listener) => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
@@ -106,6 +110,10 @@ function start() {
 			heardNotSettled.delete(message.key);
 			phoneNotifications.remove(message.key);
 			if (shared.card === message.key && shared.reply?.key !== message.key) update({ card: null, waiting: 0 });
+		} else if (message.t === "icon") {
+			const url = `data:image/png;base64,${message.png}`;
+			if (shared.icons[message.app] === url || (!(message.app in shared.icons) && Object.keys(shared.icons).length >= MAX_ICONS)) return;
+			update({ icons: { ...shared.icons, [message.app]: url } });
 		} else if (message.t === "result" && message.action === "reply") {
 			finishReply(message.key, message.ok);
 		}
@@ -130,6 +138,8 @@ export function usePhoneLink() {
 		card,
 		waiting: state.waiting,
 		reply: state.reply,
+		/** The icon of an app (by package name), if the phone has sent it. */
+		icons: state.icons,
 		settings,
 		/** The driver has heard it (or read it on screen): read here now, and on the phone once they move on. */
 		heard(key: string) { phoneNotifications.markRead(key); heardNotSettled.add(key); },

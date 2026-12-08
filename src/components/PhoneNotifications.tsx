@@ -16,10 +16,30 @@ import { QUICK_REPLIES, spokenNotification, timeAgo, unreadMessages, whoFrom, ty
 const CARD_MS = 45_000;
 
 const AVATAR_HUES = [210, 160, 25, 280, 340, 45, 190, 120];
-function Avatar({ name, size = 64 }: { name: string; size?: number }) {
+function Initial({ name, size }: { name: string; size: number }) {
 	const hue = AVATAR_HUES[[...name].reduce((sum, char) => sum + char.codePointAt(0)!, 0) % AVATAR_HUES.length];
 	const letter = [...name.trim()][0]?.toUpperCase() ?? "?";
-	return <Box aria-hidden sx={{ width: size, height: size, flexShrink: 0, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.45, fontWeight: 800, bgcolor: `hsl(${hue} 55% 32%)`, color: `hsl(${hue} 90% 92%)` }}>{letter}</Box>;
+	return <Box sx={{ width: size, height: size, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.45, fontWeight: 800, bgcolor: `hsl(${hue} 55% 32%)`, color: `hsl(${hue} 90% 92%)` }}>{letter}</Box>;
+}
+
+/** The app's own icon, from the phone. */
+export function AppIcon({ src, size }: { src: string; size: number }) {
+	return <Box component="img" src={src} alt="" sx={{ width: size, height: size, display: "block", borderRadius: "22%", objectFit: "contain" }} />;
+}
+
+/**
+ * Who or what it is from, as Android shows it: a chat gets the sender's initial with the app's icon as a badge; anything
+ * else gets the app's icon itself. Initials alone until the phone has sent the icon.
+ */
+function Avatar({ item, size = 64 }: { item: StoredNotification; size?: number }) {
+	const icon = usePhoneLink().icons[item.app];
+	const name = whoFrom(item);
+	if (icon && item.kind !== "message") return <Box aria-hidden sx={{ flexShrink: 0 }}><AppIcon src={icon} size={size} /></Box>;
+	const badge = Math.round(size * 0.52);
+	return <Box aria-hidden sx={{ position: "relative", flexShrink: 0, width: size, height: size }}>
+		<Initial name={name} size={size} />
+		{icon && <Box sx={{ position: "absolute", right: -badge * 0.18, bottom: -badge * 0.18, p: "2px", borderRadius: "28%", bgcolor: "background.paper" }}><AppIcon src={icon} size={badge} /></Box>}
+	</Box>;
 }
 
 /** Where it came from: the app, and the group chat when the sender is one of several people. */
@@ -89,7 +109,7 @@ export function MessageCard({ quiet = false, onRead, onOpenList }: CardProps) {
 	const read = () => { onRead(spokenNotification(item)); phone.heard(item.key); setHeard(true); };
 	return <Box role="region" aria-label={`New ${item.kind === "message" ? "message" : "notification"} from ${whoFrom(item)}`} data-map-obstruction sx={(theme: Theme) => ({ mx: 2, mb: 1.5, p: 2, display: "grid", gap: 1.5, bgcolor: alpha(theme.palette.background.paper, 0.97), border: "2px solid", borderColor: "primary.main", borderRadius: 3, boxShadow: 8 })}>
 		<Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-			<Avatar name={whoFrom(item)} />
+			<Avatar item={item} />
 			<DriveButton color="inherit" aria-label={`Open all notifications`} onClick={() => { phone.closeCard(); onOpenList(); }} sx={{ flex: 1, minWidth: 0, minHeight: 72, p: 0.5, justifyContent: "flex-start", textAlign: "left" }}>
 				<Box sx={{ minWidth: 0, width: "100%" }}>
 					<Typography noWrap sx={{ fontSize: 30, fontWeight: 800, lineHeight: 1.2 }}>{whoFrom(item)}</Typography>
@@ -127,7 +147,7 @@ function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean
 	const toggle = () => { if (!open && !quiet) phone.heard(item.key); setOpen(!open); setReplying(false); };
 	return <Box sx={{ borderTop: "1px solid", borderColor: "divider", bgcolor: item.read ? undefined : (theme: Theme) => alpha(theme.palette.primary.main, 0.08) }}>
 		<DriveButton color="inherit" aria-expanded={open} aria-label={`${whoFrom(item)}, ${item.appName}${item.read ? "" : ", new"}. ${open ? "Show less" : "Show more"}`} onClick={toggle} sx={{ width: "100%", minHeight: 104, px: 2, py: 1.25, gap: 1.5, justifyContent: "flex-start", textAlign: "left", borderRadius: 0 }}>
-			<Avatar name={whoFrom(item)} size={56} />
+			<Avatar item={item} size={56} />
 			<Box sx={{ minWidth: 0, flex: 1 }}>
 				<Box sx={{ display: "flex", alignItems: "baseline", gap: 1 }}>
 					<Typography noWrap sx={{ flex: 1, fontSize: 27, fontWeight: item.read ? 600 : 800 }}>{whoFrom(item)}</Typography>
