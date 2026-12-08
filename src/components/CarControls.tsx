@@ -94,7 +94,7 @@ function HazardOverlay() {
  </Box>;
 }
 
-interface Props { /** A route is being followed: the open music library leaves the guidance and some map showing. */ navigating?: boolean; /** Shown above the dock at the right (the speed signs). */ overlay?: React.ReactNode; isDriving: boolean; panel: "media" | null; setPanel: (panel: "media" | null) => void; /** Dock layout editing is on (parked only). */ editing: boolean; onEditingChange: (editing: boolean) => void; /** Where the dock sits: along the bottom, or down the left or right edge. */ side?: DockSide; /** Clear view: the dock, music and climate are hidden; only the speed signs (and hazard flashing) stay. */ clear?: boolean; /** Service mode: the owner's music is paused and its controls hidden. */ noMusic?: boolean }
+interface Props { /** A route is being followed: the open music library leaves the guidance and some map showing. */ navigating?: boolean; /** Shown above the dock at the right (the speed signs). */ overlay?: React.ReactNode; isDriving: boolean; panel: "media" | null; setPanel: (panel: "media" | null) => void; /** Dock layout editing is on (parked only). */ editing: boolean; onEditingChange: (editing: boolean) => void; /** Where the dock sits: along the bottom, or down the left or right edge. */ side?: DockSide; /** Clear view: the dock, music and climate are hidden; only the speed signs (and hazard flashing) stay. */ clear?: boolean; /** Service mode: the owner's music is paused and its controls hidden. */ noMusic?: boolean; /** A new phone notification, shown just above the music. */ messageCard?: React.ReactNode }
 interface StepControlProps { label: string; /** Shown beside the value instead of the label, which stays as the accessible name. */ icon?: React.ElementType; value: number; onChange: (value: number) => void; maximum: number; step?: number; displayValue?: string; /** A picture of the value, shown under the number. */ meter?: React.ReactNode; /** Share of the row, relative to the other steppers. */ grow?: number; disabled?: boolean; className?: string; /** In a side dock: up and down buttons stacked above and below the value. */ vertical?: boolean }
 /** The ‹ › beside a value: flat chevrons with the value as the centre of the cell. */
 const CHEVRON_BUTTON = { flex: "0 0 56px", minWidth: 0, minHeight: 96, borderRadius: 0, color: "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" }, "& .MuiSvgIcon-root": { fontSize: 40 } } as const;
@@ -190,7 +190,7 @@ const STATUS_BAR_HEIGHT = 48;
 // A side dock hangs straight down from the status bar: same colour, square at the top, and starting one pixel up so the bar's
 // bottom line does not run across it. That makes the two read as one piece instead of two panels meeting at a corner.
 
-function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing, onEditingChange, side = "bottom", clear = false, navigating = false, noMusic = false }: Props) {
+function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing, onEditingChange, side = "bottom", clear = false, navigating = false, noMusic = false, messageCard }: Props) {
  const [libraryOpen, setLibraryOpen] = useState(false);
  const spotify = useSpotify();
  const [localDucked, setLocalDucked] = useState(false);
@@ -382,6 +382,7 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
   {overlay && <Box data-speed-overlay sx={{ alignSelf: "flex-end", px: 2, pb: 1.5, "&&": { pointerEvents: "none" } }}>{overlay}</Box>}
   {!noMusic && <OfflineOffer local={local} localMode={isLocal} contextUri={spotify.track?.contextUri} trackName={spotify.track?.name} onAccept={music.playLocal} />}
   {error && <Box sx={{ mx: 2, mb: 1.5 }}><QuietNotice onClose={() => setError(null)}>{error}</QuietNotice></Box>}
+  {messageCard}
   {tab && !noMusic && <Box role="region" id="dashboard-panel" data-map-obstruction aria-label="media controls" sx={{ maxHeight: libraryOpen ? "none" : "min(50vh, 760px)", overflowY: "auto", position: "relative", mx: 2, mb: 1.5, bgcolor: (theme) => alpha(theme.palette.background.paper, libraryOpen ? 0.98 : 0.92), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8, p: 1.5 }}>
    <MusicPlayer music={music} local={local} isDriving={isDriving} navigating={navigating} onLibraryChange={setLibraryOpen} onClose={() => setTab(null)} />
   </Box>}

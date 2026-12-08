@@ -1,90 +1,188 @@
 import React, { useEffect, useState } from "react";
 import { Box, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+import { alpha, type Theme } from "@mui/material/styles";
 import CloseRounded from "@mui/icons-material/CloseRounded";
 import VolumeUpRounded from "@mui/icons-material/VolumeUpRounded";
-import PhoneAndroidRounded from "@mui/icons-material/PhoneAndroidRounded";
+import ReplyRounded from "@mui/icons-material/ReplyRounded";
+import ChatRounded from "@mui/icons-material/ChatRounded";
+import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
+import ErrorOutlineRounded from "@mui/icons-material/ErrorOutlineRounded";
+import DeleteSweepRounded from "@mui/icons-material/DeleteSweepRounded";
 import DriveButton from "./DriveButton";
 import { usePhoneLink } from "../hooks/usePhoneLink";
-import { spokenNotification, timeAgo, type StoredNotification } from "../lib/phoneLink";
+import { QUICK_REPLIES, spokenNotification, timeAgo, unreadMessages, whoFrom, type StoredNotification } from "../lib/phoneLink";
+
+/** The card closes itself after this long untouched; the notification stays unread in the list and on the count. */
+const CARD_MS = 45_000;
+
+const AVATAR_HUES = [210, 160, 25, 280, 340, 45, 190, 120];
+function Avatar({ name, size = 64 }: { name: string; size?: number }) {
+	const hue = AVATAR_HUES[[...name].reduce((sum, char) => sum + char.codePointAt(0)!, 0) % AVATAR_HUES.length];
+	const letter = [...name.trim()][0]?.toUpperCase() ?? "?";
+	return <Box aria-hidden sx={{ width: size, height: size, flexShrink: 0, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.45, fontWeight: 800, bgcolor: `hsl(${hue} 55% 32%)`, color: `hsl(${hue} 90% 92%)` }}>{letter}</Box>;
+}
+
+/** Where it came from: the app, and the group chat when the sender is one of several people. */
+const subtitle = (n: StoredNotification) => [n.appName, n.conversation && n.conversation !== whoFrom(n) ? n.conversation : null, timeAgo(n.time)].filter(Boolean).join(" · ");
+
+/** The newest messages since the driver last replied, or the notification's text. */
+function Body({ item, lines }: { item: StoredNotification; lines: number }) {
+	const fresh = unreadMessages(item);
+	const sender = whoFrom(item);
+	const shown = fresh.length > 1 ? fresh.slice(-3) : [];
+	if (!shown.length) return item.text ? <Typography sx={{ fontSize: 26, display: "-webkit-box", WebkitLineClamp: lines, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" }}>{item.text}</Typography> : null;
+	return <Box sx={{ display: "grid", gap: 0.25 }}>
+		{shown.map((message, index) => <Typography key={index} sx={{ fontSize: 24, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", overflowWrap: "anywhere" }}>
+			{message.from && message.from !== sender && <Box component="span" sx={{ fontWeight: 700 }}>{message.from}: </Box>}{message.text}
+		</Typography>)}
+	</Box>;
+}
+
+/** The ready-made replies, and how sending one went. Replaces the card's buttons while it is up. */
+function ReplyPicker({ item, onCancel }: { item: StoredNotification; onCancel: () => void }) {
+	const phone = usePhoneLink();
+	const reply = phone.reply?.key === item.key ? phone.reply : null;
+	if (reply) {
+		const tone = reply.status === "failed" ? "error.main" : reply.status === "sent" ? "success.main" : "text.secondary";
+		return <Box role="status" sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 96, px: 1 }}>
+			{reply.status === "sent" ? <CheckCircleRounded sx={{ fontSize: 44, color: tone }} /> : reply.status === "failed" ? <ErrorOutlineRounded sx={{ fontSize: 44, color: tone }} /> : null}
+			<Box sx={{ flex: 1, minWidth: 0 }}>
+				<Typography sx={{ fontSize: 26, fontWeight: 700, color: tone }}>{reply.status === "sending" ? "Sending…" : reply.status === "sent" ? `Sent to ${whoFrom(item)}` : "Not sent"}</Typography>
+				<Typography noWrap sx={{ fontSize: 22, color: "text.secondary" }}>{reply.status === "failed" ? "The phone could not send it. Reply on the phone when you have stopped." : `"${reply.text}"`}</Typography>
+			</Box>
+			{reply.status === "failed" && <DriveButton color="inherit" variant="outlined" onClick={() => { phone.clearReply(); onCancel(); }} sx={{ minHeight: 88, px: 3 }}>OK</DriveButton>}
+		</Box>;
+	}
+	return <Box role="group" aria-label={`Reply to ${whoFrom(item)}`} sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+		{QUICK_REPLIES.map((text) => <DriveButton key={text} color="inherit" variant="outlined" onClick={() => phone.sendReply(item.key, text)} sx={{ minHeight: 88, fontSize: 24, px: 1.5, justifyContent: "flex-start", textAlign: "left" }}>{text}</DriveButton>)}
+		<DriveButton color="inherit" onClick={onCancel} sx={{ minHeight: 88, fontSize: 24, color: "text.secondary" }}>Cancel</DriveButton>
+	</Box>;
+}
+
+interface CardProps {
+	/** Driving with navigation on: show who it is from, not what it says. Read aloud still works. */
+	quiet?: boolean;
+	/** Speaks the text. */
+	onRead: (text: string) => void;
+	onOpenList: () => void;
+}
+
+/**
+ * A new notification, waiting above the music for the driver: one tap to hear it, one more to reply. It stays until the
+ * driver deals with it, or puts it away for later (or 45 s pass), so a glance away does not lose it.
+ */
+export function MessageCard({ quiet = false, onRead, onOpenList }: CardProps) {
+	const phone = usePhoneLink();
+	const item = phone.card;
+	const [replying, setReplying] = useState(false);
+	const [heard, setHeard] = useState(false);
+	useEffect(() => { setReplying(false); setHeard(false); }, [item?.key]);
+	const busy = replying || phone.reply?.key === item?.key;
+	// Untouched, the card puts itself away. Not while a reply is being chosen or sent.
+	useEffect(() => {
+		if (!item || busy) return;
+		const timer = setTimeout(phone.closeCard, CARD_MS);
+		return () => clearTimeout(timer);
+	}, [item?.key, item?.time, busy, heard]);
+	if (!phone.available || !item) return null;
+	const showText = phone.settings.showText && !quiet;
+	const read = () => { onRead(spokenNotification(item)); phone.heard(item.key); setHeard(true); };
+	return <Box role="region" aria-label={`New ${item.kind === "message" ? "message" : "notification"} from ${whoFrom(item)}`} data-map-obstruction sx={(theme: Theme) => ({ mx: 2, mb: 1.5, p: 2, display: "grid", gap: 1.5, bgcolor: alpha(theme.palette.background.paper, 0.97), border: "2px solid", borderColor: "primary.main", borderRadius: 3, boxShadow: 8 })}>
+		<Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+			<Avatar name={whoFrom(item)} />
+			<DriveButton color="inherit" aria-label={`Open all notifications`} onClick={() => { phone.closeCard(); onOpenList(); }} sx={{ flex: 1, minWidth: 0, minHeight: 72, p: 0.5, justifyContent: "flex-start", textAlign: "left" }}>
+				<Box sx={{ minWidth: 0, width: "100%" }}>
+					<Typography noWrap sx={{ fontSize: 30, fontWeight: 800, lineHeight: 1.2 }}>{whoFrom(item)}</Typography>
+					<Typography noWrap sx={{ fontSize: 21, color: "text.secondary" }}>{subtitle(item)}{phone.waiting > 0 ? ` · ${phone.waiting} more` : ""}</Typography>
+				</Box>
+			</DriveButton>
+			<DriveButton color="inherit" aria-label={heard ? "Done" : "Later"} onClick={phone.closeCard} sx={{ minWidth: 0, flex: "0 0 auto", minHeight: 72, px: 2, fontSize: 24, color: "text.secondary" }}>{heard ? "Done" : <><CloseRounded sx={{ mr: 0.5 }} />Later</>}</DriveButton>
+		</Box>
+		{showText && !busy && <Body item={item} lines={3} />}
+		{busy ? <ReplyPicker item={item} onCancel={() => { phone.clearReply(); setReplying(false); }} />
+			: <Box sx={{ display: "grid", gridTemplateColumns: item.canReply ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)", gap: 1 }}>
+				<DriveButton variant="contained" onClick={read} sx={{ minHeight: 96, fontSize: 28, gap: 1 }}><VolumeUpRounded />{heard ? "Read again" : "Read aloud"}</DriveButton>
+				{item.canReply && <DriveButton color="inherit" variant="outlined" onClick={() => setReplying(true)} sx={{ minHeight: 96, fontSize: 28, gap: 1 }}><ReplyRounded />Reply</DriveButton>}
+			</Box>}
+	</Box>;
+}
+
+/** The way into the list, in the row of map buttons, with the number not yet seen. */
+export function MessagesButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+	const phone = usePhoneLink();
+	if (!phone.visible) return null;
+	const count = phone.unread > 9 ? "9+" : String(phone.unread);
+	return <DriveButton className="map-action" color="inherit" aria-expanded={open} variant={open ? "contained" : "text"}
+		aria-label={`Phone notifications${phone.unread ? `, ${phone.unread} new` : ""}${phone.connection.connected ? "" : ", phone not connected"}`}
+		onClick={onClick} sx={{ position: "relative", color: phone.connection.connected ? undefined : "text.disabled" }}>
+		<ChatRounded />
+		{phone.unread > 0 && <Box aria-hidden sx={{ position: "absolute", top: 6, right: 6, minWidth: 34, height: 34, px: 0.75, borderRadius: 17, bgcolor: "error.main", color: "error.contrastText", fontSize: 20, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{count}</Box>}
+	</DriveButton>;
+}
+
+function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean; onRead: (text: string) => void }) {
+	const phone = usePhoneLink();
+	const [open, setOpen] = useState(false);
+	const [replying, setReplying] = useState(false);
+	const toggle = () => { if (!open && !quiet) phone.heard(item.key); setOpen(!open); setReplying(false); };
+	return <Box sx={{ borderTop: "1px solid", borderColor: "divider", bgcolor: item.read ? undefined : (theme: Theme) => alpha(theme.palette.primary.main, 0.08) }}>
+		<DriveButton color="inherit" aria-expanded={open} aria-label={`${whoFrom(item)}, ${item.appName}${item.read ? "" : ", new"}. ${open ? "Show less" : "Show more"}`} onClick={toggle} sx={{ width: "100%", minHeight: 104, px: 2, py: 1.25, gap: 1.5, justifyContent: "flex-start", textAlign: "left", borderRadius: 0 }}>
+			<Avatar name={whoFrom(item)} size={56} />
+			<Box sx={{ minWidth: 0, flex: 1 }}>
+				<Box sx={{ display: "flex", alignItems: "baseline", gap: 1 }}>
+					<Typography noWrap sx={{ flex: 1, fontSize: 27, fontWeight: item.read ? 600 : 800 }}>{whoFrom(item)}</Typography>
+					<Typography sx={{ flexShrink: 0, fontSize: 20, color: "text.secondary" }}>{timeAgo(item.time)}</Typography>
+				</Box>
+				<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{subtitle(item).replace(/ · [^·]+$/, "")}</Typography>
+				{!open && !quiet && item.text && <Typography noWrap sx={{ fontSize: 23, color: item.read ? "text.secondary" : "text.primary" }}>{item.text}</Typography>}
+			</Box>
+		</DriveButton>
+		{open && <Box sx={{ px: 2, pb: 2, display: "grid", gap: 1.5 }}>
+			{!quiet && (item.messages.length > 0
+				? <Box sx={{ display: "grid", gap: 0.75 }}>{item.messages.map((message, index) => <Box key={index} sx={{ justifySelf: message.me ? "end" : "start", maxWidth: "85%", px: 1.5, py: 0.75, borderRadius: 2, bgcolor: (theme: Theme) => message.me ? alpha(theme.palette.primary.main, 0.22) : alpha(theme.palette.text.primary, 0.08) }}>
+					{!message.me && message.from && message.from !== whoFrom(item) && <Typography sx={{ fontSize: 19, fontWeight: 700, color: "text.secondary" }}>{message.from}</Typography>}
+					<Typography sx={{ fontSize: 24, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</Typography>
+				</Box>)}</Box>
+				: item.text && <Typography sx={{ fontSize: 24, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.text}</Typography>)}
+			{replying || phone.reply?.key === item.key
+				? <ReplyPicker item={item} onCancel={() => setReplying(false)} />
+				: <Box sx={{ display: "grid", gridTemplateColumns: `repeat(${item.canReply ? 3 : 2}, minmax(0, 1fr))`, gap: 1 }}>
+					<DriveButton variant="contained" onClick={() => { onRead(spokenNotification(item)); phone.heard(item.key); }} sx={{ minHeight: 88, fontSize: 24, gap: 1 }}><VolumeUpRounded />Read aloud</DriveButton>
+					{item.canReply && <DriveButton color="inherit" variant="outlined" onClick={() => setReplying(true)} sx={{ minHeight: 88, fontSize: 24, gap: 1 }}><ReplyRounded />Reply</DriveButton>}
+					<DriveButton color="inherit" variant="outlined" onClick={() => phone.dismiss(item.key)} sx={{ minHeight: 88, fontSize: 24, gap: 1, color: "text.secondary" }}><CloseRounded />Dismiss</DriveButton>
+				</Box>}
+		</Box>}
+	</Box>;
+}
 
 interface Props {
 	open: boolean;
-	onOpen: () => void;
 	onClose: () => void;
-	/** Hide the pop-up while it could cover something the driver needs (navigating at speed). The list and the count still work. */
+	/** Driving with navigation on: the list shows who each is from, and reads them aloud, without the text. */
 	quiet?: boolean;
 	/** Reads text aloud. Only ever called when the driver taps Read. */
 	onRead: (text: string) => void;
 }
 
-const CARD = (theme: import("@mui/material/styles").Theme) => ({
-	bgcolor: alpha(theme.palette.background.paper, 0.96),
-	border: "1px solid",
-	borderColor: "divider",
-	borderRadius: 3,
-	boxShadow: 8,
-});
-
-const who = (n: StoredNotification) => n.kind === "message" ? (n.sender ?? n.title) : (n.title || n.appName);
-
-/** A card that appears over the map for a few seconds when a notification arrives. Tap it to open the list. */
-function Toast({ item, showText, onOpen, onClose }: { item: StoredNotification; showText: boolean; onOpen: () => void; onClose: () => void }) {
-	return <Box role="status" aria-live="polite" sx={(theme) => ({ ...CARD(theme), position: "fixed", top: 64, right: 16, zIndex: 35, width: "min(560px, calc(100vw - 32px))", display: "flex", alignItems: "center", gap: 1, pl: 2, pr: 0.5, py: 1 })}>
-		<DriveButton color="inherit" aria-label={`Notification from ${item.appName}. Open the list`} onClick={onOpen} sx={{ flex: 1, minWidth: 0, justifyContent: "flex-start", textAlign: "left", py: 0.5 }}>
-			<Box sx={{ minWidth: 0, width: "100%" }}>
-				<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{item.appName}</Typography>
-				<Typography noWrap sx={{ fontSize: 26, fontWeight: 700 }}>{who(item)}</Typography>
-				<Typography sx={{ fontSize: 23, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", color: "text.secondary" }}>{showText ? item.text : "New notification"}</Typography>
-			</Box>
-		</DriveButton>
-		<DriveButton color="inherit" aria-label="Dismiss pop-up" onClick={onClose} sx={{ minWidth: 0, flex: "0 0 64px", minHeight: 64, color: "text.secondary" }}><CloseRounded /></DriveButton>
-	</Box>;
-}
-
-function Row({ item, onRead, onDismiss }: { item: StoredNotification; onRead: () => void; onDismiss: () => void }) {
-	const [expanded, setExpanded] = useState(false);
-	return <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, borderTop: "1px solid", borderColor: "divider", pl: 1 }}>
-		<DriveButton color="inherit" aria-expanded={expanded} aria-label={`${item.appName}: ${who(item)}. ${expanded ? "Show less" : "Show more"}`} onClick={() => setExpanded((value) => !value)} sx={{ flex: 1, minWidth: 0, justifyContent: "flex-start", textAlign: "left", py: 1 }}>
-			<Box sx={{ minWidth: 0, width: "100%" }}>
-				<Box sx={{ display: "flex", gap: 1, color: "text.secondary" }}>
-					<Typography noWrap sx={{ fontSize: 19, flex: 1 }}>{item.appName}{item.conversation && item.conversation !== item.sender ? ` · ${item.conversation}` : ""}</Typography>
-					<Typography sx={{ fontSize: 19, flexShrink: 0 }}>{timeAgo(item.time)}</Typography>
-				</Box>
-				<Typography noWrap={!expanded} sx={{ fontSize: 25, fontWeight: 700 }}>{who(item)}</Typography>
-				{item.text && <Typography sx={{ fontSize: 22, color: "text.secondary", ...(expanded ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }) }}>{item.text}</Typography>}
-			</Box>
-		</DriveButton>
-		<DriveButton color="inherit" aria-label={`Read ${who(item)} aloud`} onClick={onRead} sx={{ minWidth: 0, flex: "0 0 72px", minHeight: 72 }}><VolumeUpRounded /></DriveButton>
-		<DriveButton color="inherit" aria-label={`Dismiss ${who(item)}`} onClick={onDismiss} sx={{ minWidth: 0, flex: "0 0 72px", minHeight: 72, color: "text.secondary" }}><CloseRounded /></DriveButton>
-	</Box>;
-}
-
-/** The pop-up for a new notification, and the list of recent ones that the status bar's phone button opens. */
-export default function PhoneNotifications({ open, onOpen, onClose, quiet = false, onRead }: Props) {
+/** Everything from the phone, newest first. Tap one to see it in full, hear it, reply, or dismiss it on the phone too. */
+export default function PhoneNotifications({ open, onClose, quiet = false, onRead }: Props) {
 	const phone = usePhoneLink();
-	// Opening the list is what reads them, so the count goes back to nothing.
-	useEffect(() => { if (open) phone.markAllRead(); }, [open, phone.items.length]);
-	if (!phone.available) return null;
-	if (!open) {
-		return phone.toast && phone.settings.toasts && !quiet
-			? <Toast item={phone.toast} showText={phone.settings.showText} onOpen={() => { phone.dismissToast(); onOpen(); }} onClose={phone.dismissToast} />
-			: null;
-	}
-	return <Box role="region" aria-label="Phone notifications" sx={(theme) => ({ ...CARD(theme), position: "fixed", top: 56, right: 16, zIndex: 40, width: "min(680px, calc(100vw - 32px))", maxHeight: "calc(100vh - 220px)", display: "flex", flexDirection: "column", overflow: "hidden" })}>
-		<Box sx={{ display: "flex", alignItems: "center", gap: 1, pl: 2, pr: 0.5, py: 0.5 }}>
-			<PhoneAndroidRounded aria-hidden sx={{ color: phone.connection.connected ? "success.main" : "text.disabled" }} />
+	// Heard ones are marked read on the phone once the driver has finished with the list, not while it is open.
+	useEffect(() => { if (!open) phone.settleAll(); }, [open]);
+	if (!phone.available || !open) return null;
+	return <Box role="region" aria-label="Phone notifications" data-map-obstruction sx={(theme: Theme) => ({ position: "fixed", top: 196, left: 24, right: 24, zIndex: 40, maxHeight: "calc(100vh - 460px)", display: "flex", flexDirection: "column", overflow: "hidden", bgcolor: alpha(theme.palette.background.paper, 0.98), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8 })}>
+		<Box sx={{ display: "flex", alignItems: "center", gap: 1, pl: 2.5, pr: 1, py: 1 }}>
 			<Box sx={{ flex: 1, minWidth: 0 }}>
-				<Typography sx={{ fontSize: 26, fontWeight: 800 }}>Phone</Typography>
-				<Typography noWrap sx={{ fontSize: 19, color: "text.secondary" }}>{phone.connection.connected ? `Connected${phone.connection.device ? ` to ${phone.connection.device}` : ""}` : "Not connected. Notifications will return when the phone does."}</Typography>
+				<Typography sx={{ fontSize: 30, fontWeight: 800 }}>Notifications</Typography>
+				<Typography noWrap sx={{ fontSize: 20, color: phone.connection.connected ? "text.secondary" : "warning.main" }}>{phone.connection.connected ? `From ${phone.connection.device ?? "your phone"}` : "Phone not connected. New ones arrive when it is back."}</Typography>
 			</Box>
-			{phone.items.length > 0 && <DriveButton color="inherit" onClick={phone.clearAll} sx={{ minHeight: 64, px: 2, fontSize: 21 }}>Clear all</DriveButton>}
-			<DriveButton color="inherit" aria-label="Close" onClick={onClose} sx={{ minWidth: 0, flex: "0 0 64px", minHeight: 64 }}><CloseRounded /></DriveButton>
+			{phone.items.length > 0 && <DriveButton color="inherit" onClick={phone.clearAll} sx={{ minHeight: 80, px: 2, fontSize: 22, gap: 1 }}><DeleteSweepRounded />Clear all</DriveButton>}
+			<DriveButton color="inherit" aria-label="Close" onClick={onClose} sx={{ minWidth: 0, flex: "0 0 80px", minHeight: 80 }}><CloseRounded /></DriveButton>
 		</Box>
 		<Box sx={{ overflowY: "auto" }}>
 			{phone.items.length === 0
-				? <Typography sx={{ px: 2, py: 3, fontSize: 23, color: "text.secondary" }}>No notifications.</Typography>
-				: phone.items.map((item) => <Row key={item.key} item={item} onRead={() => onRead(spokenNotification(item))} onDismiss={() => phone.dismiss(item.key)} />)}
+				? <Typography sx={{ px: 2.5, py: 4, fontSize: 24, color: "text.secondary", borderTop: "1px solid", borderColor: "divider" }}>Nothing from your phone right now. New messages show up above the music as they arrive.</Typography>
+				: phone.items.map((item) => <Row key={item.key} item={item} quiet={quiet} onRead={onRead} />)}
 		</Box>
 	</Box>;
 }

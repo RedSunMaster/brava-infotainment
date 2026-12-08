@@ -51,7 +51,7 @@ import { LiveSpeedSigns } from "./components/SpeedSigns";
 import { createSpeedSignsFeed } from "./lib/speedSignsFeed";
 import { limitAt, speedSignState } from "./lib/speedSigns";
 import ClockWeatherChip from "./components/ClockWeatherChip";
-import PhoneNotifications from "./components/PhoneNotifications";
+import PhoneNotifications, { MessageCard, MessagesButton } from "./components/PhoneNotifications";
 import ProfileDialog from "./components/ProfileDialog";
 import { SIDE_DOCK_WIDTH, isDockSide } from "./lib/dockLayout";
 import lightsUrl from "../public/textures/city-lights.webp";
@@ -1194,9 +1194,10 @@ export default function App() {
 							estimating={estimating}
 							previewMode={previewMode}
 							onProfile={inService ? noop : openProfiles}
-							onPhone={inService ? noop : togglePhone}
+							// The Messages button sits in the map buttons; while navigating those are tucked away, so the status bar has one.
+							onPhone={inService || !(navActive && !navToolsOpen) ? undefined : togglePhone}
 						/>
-						{!inService && <PhoneNotificationsPanel open={phoneOpen} onOpen={openPhone} onClose={closePhone} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
+						{!inService && <PhoneNotificationsPanel open={phoneOpen} onClose={closePhone} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
 						{!inService && <ProfileSwitcher open={profilesOpen} onClose={closeProfiles} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
 					</Box>}
 					{/* Floats over the map just below the top bar, so nothing else moves when a discovery is announced. */}
@@ -1301,7 +1302,7 @@ export default function App() {
 					isDriving={isDriving}
 					quickPlaces={!pendingDest && !arrivedAt && <QuickDestinations saved={savedPlaces} onGo={handleQuickDestination} onSet={handleSetPlace} disabled={routeBusy} />}
 					quickStops={navActive ? <QuickStops selected={openPanel === "search" ? stopCategory : null} onSelect={handleQuickStop} /> : undefined}
-					extraActions={<DriveButton className="map-action" color="inherit" aria-label="Clear view: hide the controls" onClick={enterClearView}><VisibilityOffRounded /></DriveButton>}
+					extraActions={<>{!inService && <MessagesButton open={phoneOpen} onClick={togglePhone} />}<DriveButton className="map-action" color="inherit" aria-label="Clear view: hide the controls" onClick={enterClearView}><VisibilityOffRounded /></DriveButton></>}
 				/>
 					</Box>}
 
@@ -1399,7 +1400,7 @@ export default function App() {
 				/>
 
 			</Box>
-			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} />
+			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={!inService && !phoneOpen ? <MessageCard quiet={navActive && isDriving} onRead={guidance.readAloud} onOpenList={openPhone} /> : undefined} />
 			{/* Clear view hides everything else, so the way back is always here: a quiet button in the corner. */}
 			{clearView && <DriveButton color="inherit" aria-label="Show the controls" onClick={() => setClearView(false)} sx={{ position: "absolute", left: 24, bottom: 24, zIndex: 30, minWidth: 0, width: 72, height: 72, borderRadius: "50%", opacity: 0.6, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.85), border: "1px solid", borderColor: "divider", boxShadow: 6, "&:hover, &:focus-visible": { opacity: 1, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.95) } }}><VisibilityRounded sx={{ fontSize: 36 }} /></DriveButton>}
 		</Box>

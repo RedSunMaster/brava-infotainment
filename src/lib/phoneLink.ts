@@ -5,14 +5,21 @@
  * (RFCOMM) and over the TCP link used for development. Everything received is untrusted input: it is checked and cut to a
  * sensible size here before anything else sees it.
  *
- *   phone → car   {"t":"hello","v":1,"device":"Pixel 9"}
- *                 {"t":"notif","key":"…","app":"com.google.android.apps.messaging","appName":"Messages","title":"Sam","text":"Running late","sender":"Sam","conversation":null,"kind":"message","time":1760000000000}
+ *   phone → car   {"t":"hello","v":2,"device":"Pixel 9"}
+ *                 {"t":"notif","key":"…","app":"com.google.android.apps.messaging","appName":"Messages","title":"Sam","text":"Running late","sender":"Sam","conversation":null,"kind":"message","time":1760000000000,
+ *                  "messages":[{"from":"Sam","text":"Running late","time":1760000000000,"me":false}],"canReply":true,"canMarkRead":true,"alert":true}
  *                 {"t":"gone","key":"…"}        the notification was dismissed on the phone
+ *                 {"t":"result","key":"…","action":"reply","ok":true}   how a request from the car went
  *                 {"t":"ping"}
  *   car → phone   {"t":"dismiss","key":"…"}     the driver dismissed it on the car screen
+ *                 {"t":"read","key":"…"}        mark it read, with the app's own "Mark as read" button
+ *                 {"t":"reply","key":"…","text":"On my way"}   reply with the app's own reply button
  *                 {"t":"pong"}
+ *
+ * Version 2 added messages, canReply, canMarkRead, alert, result, read and reply. A version 1 phone sends none of them, and
+ * the car then alerts by the age of the notification and offers no reply.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 /** A line longer than this is dropped; it is far more than any real notification needs. */
 export const MAX_LINE = 32 * 1024;
 
@@ -30,17 +37,37 @@ export interface PhoneNotification {
 	kind: "message" | "other";
 	/** Milliseconds since 1970, as stamped by the phone. */
 	time: number;
+	/** A chat's latest messages, oldest first. Empty for anything else. */
+	messages: ThreadMessage[];
+	/** The app has a reply button the phone can press for us. */
+	canReply: boolean;
+	/** The app has a "Mark as read" button. */
+	canMarkRead: boolean;
+	/** Whether the phone itself would make itself heard for this (null from a version 1 phone, which does not say). */
+	alert: boolean | null;
+}
+
+export interface ThreadMessage {
+	/** Who sent it; null for the phone's owner. */
+	from: string | null;
+	text: string;
+	time: number;
+	/** Sent by the phone's owner (a reply). */
+	me: boolean;
 }
 
 export type PhoneMessage =
 	| { t: "hello"; v: number; device: string }
 	| ({ t: "notif" } & PhoneNotification)
 	| { t: "gone"; key: string }
+	| { t: "result"; key: string; action: "reply" | "read"; ok: boolean }
 	| { t: "ping" };
 
-export type CarMessage = { t: "dismiss"; key: string } | { t: "pong" };
+export type CarMessage = { t: "dismiss"; key: string } | { t: "read"; key: string } | { t: "reply"; key: string; text: string } | { t: "pong" };
 
-const LIMITS = { key: 300, app: 200, appName: 80, title: 200, text: 1000, sender: 100, conversation: 150, device: 80 } as const;
+const LIMITS = { key: 300, app: 200, appName: 80, title: 200, text: 1000, sender: 100, conversation: 150, device: 80, reply: 500 } as const;
+/** How many of a conversation's messages are kept. */
+export const MAX_THREAD = 6;
 
 function text(value: unknown, max: number): string {
 	// Control characters (other than ordinary spacing) have no business in a notification.
@@ -49,6 +76,25 @@ function text(value: unknown, max: number): string {
 }
 function optional(value: unknown, max: number): string | null {
 	const cleaned = text(value, max).trim();
+	return cleaned ? cleaned : null;
+}
+
+function thread(value: unknown, now: number): ThreadMessage[] {
+	if (!Array.isArray(value)) return [];
+	return value.slice(-MAX_THREAD).flatMap((item): ThreadMessage[] => {
+		if (!item || typeof item !== "object") return [];
+		const m = item as Record<string, unknown>;
+		const body = text(m.text, LIMITS.text).trim();
+		if (!body) return [];
+		const me = m.me === true;
+		const time = typeof m.time === "number" && Number.isFinite(m.time) && m.time > 0 ? Math.min(Math.trunc(m.time), now) : 0;
+		return [{ from: me ? null : optional(m.from, LIMITS.sender), text: body, time, me }];
+	});
+}
+
+/** A reply the driver chose, cleaned and cut to size. Null if there is nothing to send. */
+export function replyText(value: string): string | null {
+	const cleaned = text(value, LIMITS.reply).trim();
 	return cleaned ? cleaned : null;
 }
 
@@ -69,6 +115,11 @@ export function parsePhoneMessage(line: string, now: number = Date.now()): Phone
 			const key = text(m.key, LIMITS.key);
 			return key ? { t: "gone", key } : null;
 		}
+		case "result": {
+			const key = text(m.key, LIMITS.key);
+			if (!key || (m.action !== "reply" && m.action !== "read")) return null;
+			return { t: "result", key, action: m.action, ok: m.ok === true };
+		}
 		case "notif": {
 			const key = text(m.key, LIMITS.key);
 			if (!key) return null;
@@ -85,6 +136,10 @@ export function parsePhoneMessage(line: string, now: number = Date.now()): Phone
 				kind: m.kind === "message" ? "message" : "other",
 				// A phone with a wrong clock must not put a notification in the future.
 				time: Math.min(time, now),
+				messages: thread(m.messages, now),
+				canReply: m.canReply === true,
+				canMarkRead: m.canMarkRead === true,
+				alert: typeof m.alert === "boolean" ? m.alert : null,
 			};
 		}
 		default: return null;
@@ -125,7 +180,10 @@ export function createNotificationStore(options: { max?: number; isAllowed?: (ap
 		/** Adds or updates (the same key again is an edited notification, such as a new message in a chat). Returns the stored one, or null if the app is not allowed. */
 		add(notification: PhoneNotification): StoredNotification | null {
 			if (options.isAllowed && !options.isAllowed(notification.app)) return null;
-			const stored: StoredNotification = { ...notification, read: false };
+			// An update that the phone does not alert for (the driver's own reply showing up, an unchanged re-post) keeps
+			// whether it had been read; anything new is unread again.
+			const before = items.find((item) => item.key === notification.key);
+			const stored: StoredNotification = { ...notification, read: before ? before.read && notification.alert !== true && sameNewest(before, notification) : false };
 			items = [stored, ...items.filter((item) => item.key !== notification.key)].sort((a, b) => b.time - a.time).slice(0, max);
 			commit();
 			return stored;
@@ -133,6 +191,11 @@ export function createNotificationStore(options: { max?: number; isAllowed?: (ap
 		remove(key: string): void {
 			if (!items.some((item) => item.key === key)) return;
 			items = items.filter((item) => item.key !== key);
+			commit();
+		},
+		markRead(key: string): void {
+			if (!items.some((item) => item.key === key && !item.read)) return;
+			items = items.map((item) => (item.key === key ? { ...item, read: true } : item));
 			commit();
 		},
 		markAllRead(): void {
@@ -144,6 +207,33 @@ export function createNotificationStore(options: { max?: number; isAllowed?: (ap
 	};
 }
 export type NotificationStore = ReturnType<typeof createNotificationStore>;
+
+function newestFromOthers(n: PhoneNotification): string {
+	const last = [...(n.messages ?? [])].reverse().find((message) => !message.me);
+	return last ? `${last.time}:${last.text}` : n.text;
+}
+function sameNewest(a: PhoneNotification, b: PhoneNotification): boolean { return newestFromOthers(a) === newestFromOthers(b); }
+
+/** The messages since the driver last replied: what is new to them in a chat. All of it when they have not replied. */
+export function unreadMessages(n: PhoneNotification): ThreadMessage[] {
+	const messages = n.messages ?? [];
+	const lastMine = messages.map((message) => message.me).lastIndexOf(true);
+	return messages.slice(lastMine + 1);
+}
+
+/** Who a notification is from, in a word or two: the sender of a message, otherwise its title or app. */
+export function whoFrom(n: PhoneNotification): string {
+	return (n.kind === "message" ? n.sender ?? n.title : n.title) || n.appName;
+}
+
+/** Whether an arriving notification should alert (pop up and chime, subject to the driver's settings). */
+export function alertDue(n: Pick<PhoneNotification, "alert" | "time">, now: number): boolean {
+	// The phone knows best when it says; a version 1 phone does not, so go by age as before.
+	return n.alert !== false && popupDue(n.time, now);
+}
+
+/** The replies offered on the car screen. Short enough to pick at a glance; they go through the chat app as typed. */
+export const QUICK_REPLIES = ["Driving, I'll reply soon", "On my way", "Running a bit late", "Can't talk now, I'll call you soon", "OK 👍"] as const;
 
 /** How long ago, in the few words a glance needs: "now", "5 min", "2 h", then the day. */
 export function timeAgo(time: number, now: number = Date.now()): string {
@@ -166,6 +256,18 @@ export function spokenNotification(n: PhoneNotification): string {
 	if (n.kind === "message") {
 		const who = clean(n.sender ?? n.title) || "Someone";
 		const group = n.conversation ? clean(n.conversation) : "";
+		const fresh = unreadMessages(n).filter((message) => clean(message.text));
+		if (fresh.length > 1) {
+			// Several messages: read them in order, naming the sender only when it changes.
+			let previous = "";
+			const parts = fresh.map((message) => {
+				const name = clean(message.from ?? "") || who;
+				const said = name === previous ? clean(message.text) : `${name}: ${clean(message.text)}`;
+				previous = name;
+				return said;
+			});
+			return `${fresh.length} messages ${group ? `in ${group}` : `from ${who}`}. ${parts.join(". ")}`;
+		}
 		const from = group && group !== who ? `${who} in ${group}` : who;
 		return text ? `Message from ${from}: ${text}` : `Message from ${from}.`;
 	}

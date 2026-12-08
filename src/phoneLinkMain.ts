@@ -3,7 +3,7 @@ import { chmodSync, existsSync, unlinkSync } from "fs";
 import { createServer, type Socket } from "net";
 import { join } from "path";
 import { tmpdir } from "os";
-import { createLineSplitter, frame, parsePhoneMessage, type CarMessage } from "./lib/phoneLink";
+import { createLineSplitter, frame, parsePhoneMessage, replyText, type CarMessage } from "./lib/phoneLink";
 
 /**
  * Receives notifications from the Brava Phone Link Android app and passes them to the screen.
@@ -29,6 +29,11 @@ export function startPhoneLink(getWindow: () => BrowserWindow | null): void {
 
 	ipcMain.handle("phone:state", () => state);
 	ipcMain.on("phone:dismiss", (_event, key: unknown) => { if (typeof key === "string" && key.length <= 300) write({ t: "dismiss", key }); });
+	ipcMain.on("phone:read", (_event, key: unknown) => { if (typeof key === "string" && key.length <= 300) write({ t: "read", key }); });
+	ipcMain.on("phone:reply", (_event, key: unknown, text: unknown) => {
+		const reply = typeof text === "string" ? replyText(text) : null;
+		if (typeof key === "string" && key.length <= 300 && reply) write({ t: "reply", key, text: reply });
+	});
 
 	function accept(socket: Socket, transport: "tcp" | "bluetooth") {
 		// One phone at a time: a newer connection replaces an older one (the phone reconnecting after a drop).

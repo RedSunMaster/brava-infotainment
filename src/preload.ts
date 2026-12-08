@@ -62,6 +62,8 @@ import { ipcRenderer } from "electron";
 (window as any).electronPhone = {
 	getState: () => ipcRenderer.invoke("phone:state"),
 	dismiss: (key: string) => ipcRenderer.send("phone:dismiss", key),
+	markRead: (key: string) => ipcRenderer.send("phone:read", key),
+	reply: (key: string, text: string) => ipcRenderer.send("phone:reply", key, text),
 	onState: (cb: (state: unknown) => void) => {
 		const handler = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state);
 		ipcRenderer.on("phone:state", handler);

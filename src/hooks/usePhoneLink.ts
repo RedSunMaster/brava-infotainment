@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { chimeDue, createNotificationStore, popupDue, parsePhoneMessage, type StoredNotification } from "../lib/phoneLink";
+import { alertDue, chimeDue, createNotificationStore, parsePhoneMessage, replyText, type StoredNotification } from "../lib/phoneLink";
 import { audioDucking } from "../lib/audioDucking";
 import { playChime } from "../lib/notificationChime";
 import { voiceLevels } from "./useMasterVolume";
@@ -11,46 +11,81 @@ export interface PhoneLinkState { connected: boolean; device: string | null; tra
 interface ElectronPhone {
 	getState(): Promise<PhoneLinkState>;
 	dismiss(key: string): void;
+	markRead?(key: string): void;
+	reply?(key: string, text: string): void;
 	onState(cb: (state: PhoneLinkState) => void): () => void;
 	onMessage(cb: (message: unknown) => void): () => void;
 }
 const bridge = (): ElectronPhone | null => (typeof window === "undefined" ? null : ((window as unknown as { electronPhone?: ElectronPhone }).electronPhone ?? null));
 const storage = (): Storage | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
 
-/** How long a pop-up stays over the map. */
-const TOAST_MS = 7000;
 const SEEN_KEY = "brava-phone-seen";
+/** With no answer from the phone in this long, a reply is reported as not sent. */
+const REPLY_TIMEOUT_MS = 10_000;
+/** How long "Sent" stays on the card before it closes. */
+const SENT_MS = 2_500;
 
 export const phoneSettings = createPhoneSettings(storage());
 export const phoneNotifications = createNotificationStore({ isAllowed: phoneSettings.isAllowed });
 
+/** Where a reply from the car has got to. */
+export type ReplyState = { key: string; text: string; status: "sending" | "sent" | "failed" };
+
 // ── Shared state, outside React so every part of the screen sees the same thing ──
-let link: PhoneLinkState = { connected: false, device: null, transport: null, lastSeen: null };
-let toast: StoredNotification | null = null;
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
+interface Shared {
+	link: PhoneLinkState;
+	/** The notification shown on the card above the music, waiting for the driver. */
+	card: string | null;
+	/** How many alerting notifications arrived while the card was already up, not counting the one on it. */
+	waiting: number;
+	reply: ReplyState | null;
+}
+let shared: Shared = { link: { connected: false, device: null, transport: null, lastSeen: null }, card: null, waiting: 0, reply: null };
 const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((listener) => listener());
+const update = (next: Partial<Shared>) => { shared = { ...shared, ...next }; listeners.forEach((listener) => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
 
-function setToast(next: StoredNotification | null) {
-	if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
-	toast = next;
-	if (next) toastTimer = setTimeout(() => { toast = null; toastTimer = null; emit(); }, TOAST_MS);
-	emit();
-}
+/** Heard on the car but not yet marked read on the phone: done when the driver moves on, so it does not vanish mid-glance. */
+const heardNotSettled = new Set<string>();
+let replyTimer: ReturnType<typeof setTimeout> | null = null;
+let lastChime: number | null = null;
 
 function markSeen() { try { localStorage.setItem(SEEN_KEY, "1"); } catch { /* Not remembered. */ } }
 const seen = (): boolean => { try { return localStorage.getItem(SEEN_KEY) === "1"; } catch { return false; } };
+const find = (key: string): StoredNotification | undefined => phoneNotifications.get().items.find((item) => item.key === key);
 
-let lastChime: number | null = null;
+/** Marks it read on the phone too (with the app's own button), if it was heard here and the app has one. */
+function settle(key: string) {
+	if (!heardNotSettled.delete(key)) return;
+	if (find(key)?.canMarkRead) bridge()?.markRead?.(key);
+}
+
+function closeCard() {
+	if (shared.card) settle(shared.card);
+	update({ card: null, waiting: 0, reply: shared.reply?.status === "sending" ? shared.reply : null });
+}
+
+function finishReply(key: string, ok: boolean) {
+	if (shared.reply?.key !== key || shared.reply.status !== "sending") return;
+	if (replyTimer) { clearTimeout(replyTimer); replyTimer = null; }
+	if (!ok) { update({ reply: { ...shared.reply, status: "failed" } }); return; }
+	phoneNotifications.markRead(key);
+	heardNotSettled.delete(key); // Replying marks a chat read in the app itself.
+	update({ reply: { ...shared.reply, status: "sent" } });
+	setTimeout(() => {
+		if (shared.reply?.key !== key || shared.reply.status !== "sent") return;
+		update({ reply: null, ...(shared.card === key ? { card: null, waiting: 0 } : {}) });
+	}, SENT_MS);
+}
 
 let started = false;
 function start() {
 	const electron = bridge();
 	if (started || !electron) return;
 	started = true;
-	void electron.getState().then((state) => { link = state; if (state.connected) markSeen(); emit(); }).catch((): void => undefined);
-	electron.onState((state) => { link = state; if (state.connected) markSeen(); emit(); });
+	const onLink = (state: PhoneLinkState) => { if (state.connected) markSeen(); update({ link: state }); };
+	void electron.getState().then(onLink).catch((): void => undefined);
+	electron.onState(onLink);
 	electron.onMessage((raw) => {
 		// The main process has already checked it; checking again costs nothing and keeps this safe on its own.
 		const message = parsePhoneMessage(JSON.stringify(raw));
@@ -58,40 +93,76 @@ function start() {
 		if (message.t === "notif") {
 			phoneSettings.noteApp(message.app, message.appName);
 			const stored = phoneNotifications.add(message);
-			if (stored) {
-				const now = Date.now();
-				if (popupDue(stored.time, now)) setToast(stored);
-				const level = voiceLevels.get().chime;
-				if (chimeDue({ muted: phoneSettings.get().chimeMuted, level, ducked: audioDucking.ducked, time: stored.time, now, lastChime })) { lastChime = now; playChime(level); }
+			const now = Date.now();
+			if (!stored || !alertDue(stored, now)) return;
+			if (phoneSettings.get().toasts) {
+				if (shared.card && shared.card !== stored.key) update({ waiting: shared.waiting + 1 });
+				// A reply being chosen or sent keeps its card; the new one waits in the list and on the count.
+				if (!shared.reply || shared.reply.key === stored.key) update({ card: stored.key });
 			}
+			const level = voiceLevels.get().chime;
+			if (chimeDue({ muted: phoneSettings.get().chimeMuted, level, ducked: audioDucking.ducked, time: stored.time, now, lastChime })) { lastChime = now; playChime(level); }
 		} else if (message.t === "gone") {
+			heardNotSettled.delete(message.key);
 			phoneNotifications.remove(message.key);
-			if (toast?.key === message.key) setToast(null);
+			if (shared.card === message.key && shared.reply?.key !== message.key) update({ card: null, waiting: 0 });
+		} else if (message.t === "result" && message.action === "reply") {
+			finishReply(message.key, message.ok);
 		}
 	});
 }
 
 export function usePhoneLink() {
 	useEffect(() => { start(); phoneSettings.reload(); }, []);
-	const connection = useSyncExternalStore(subscribe, () => link, () => link);
-	const popup = useSyncExternalStore(subscribe, () => toast, () => toast);
+	const state = useSyncExternalStore(subscribe, () => shared, () => shared);
 	const list = useSyncExternalStore(phoneNotifications.subscribe, phoneNotifications.get, phoneNotifications.get);
 	const settings = useSyncExternalStore(phoneSettings.subscribe, phoneSettings.get, phoneSettings.get);
+	const card = state.card ? list.items.find((item) => item.key === state.card) ?? null : null;
 	return {
 		/** False on a computer with no phone link at all (such as a development PC). */
 		available: bridge() !== null,
-		/** Worth showing in the status bar: connected now, or connected at some time before. */
-		visible: bridge() !== null && (connection.connected || seen()),
-		connection,
+		/** Worth showing: connected now, or connected at some time before. */
+		visible: bridge() !== null && (state.link.connected || seen()),
+		connection: state.link,
 		items: list.items,
 		unread: list.unread,
-		toast: popup,
+		/** The notification waiting on the card above the music, and how many more came in behind it. */
+		card,
+		waiting: state.waiting,
+		reply: state.reply,
 		settings,
-		dismissToast: () => setToast(null),
-		markAllRead: phoneNotifications.markAllRead,
+		/** The driver has heard it (or read it on screen): read here now, and on the phone once they move on. */
+		heard(key: string) { phoneNotifications.markRead(key); heardNotSettled.add(key); },
+		/** Puts the card away. Heard ones are marked read on the phone; the rest stay unread for later. */
+		closeCard,
+		/** Shows a notification on the card (from the list). */
+		showOnCard(key: string) { update({ card: key, waiting: 0 }); },
+		/** Marks every heard one read on the phone, such as when the list is closed. */
+		settleAll() { [...heardNotSettled].forEach(settle); },
+		/** Sends a reply through the chat app on the phone. The card shows how it went. */
+		sendReply(key: string, text: string) {
+			const reply = replyText(text);
+			const electron = bridge();
+			if (!reply || !electron?.reply) return;
+			if (replyTimer) clearTimeout(replyTimer);
+			update({ reply: { key, text: reply, status: "sending" } });
+			electron.reply(key, reply);
+			replyTimer = setTimeout(() => finishReply(key, false), REPLY_TIMEOUT_MS);
+		},
+		clearReply() { if (shared.reply?.status !== "sending") update({ reply: null }); },
 		/** Removes it here, and on the phone. */
-		dismiss(key: string) { phoneNotifications.remove(key); if (toast?.key === key) setToast(null); bridge()?.dismiss(key); },
-		clearAll() { phoneNotifications.get().items.forEach((item) => bridge()?.dismiss(item.key)); phoneNotifications.clear(); setToast(null); },
+		dismiss(key: string) {
+			heardNotSettled.delete(key);
+			phoneNotifications.remove(key);
+			if (shared.card === key) update({ card: null, waiting: 0 });
+			bridge()?.dismiss(key);
+		},
+		clearAll() {
+			heardNotSettled.clear();
+			phoneNotifications.get().items.forEach((item) => bridge()?.dismiss(item.key));
+			phoneNotifications.clear();
+			update({ card: null, waiting: 0 });
+		},
 		setToasts: phoneSettings.setToasts,
 		setShowText: phoneSettings.setShowText,
 		setChimeMuted: phoneSettings.setChimeMuted,

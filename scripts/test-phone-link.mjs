@@ -7,13 +7,13 @@ const load = async name => {
 	const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2021 } }).outputText;
 	return import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 };
-const { parsePhoneMessage, createLineSplitter, createNotificationStore, frame, timeAgo, spokenNotification, chimeDue, popupDue } = await load("lib/phoneLink");
+const { parsePhoneMessage, createLineSplitter, createNotificationStore, frame, timeAgo, spokenNotification, chimeDue, popupDue, alertDue, unreadMessages, whoFrom, replyText } = await load("lib/phoneLink");
 const { createPhoneSettings, readPhoneSettings } = await load("lib/phoneSettings");
 const memory = (data = {}) => ({ data, getItem(k) { return k in data ? data[k] : null; }, setItem(k, v) { data[k] = String(v); } });
 const notif = (extra = {}) => ({ t: "notif", key: "k1", app: "com.msg", appName: "Messages", title: "Sam", text: "Running late", sender: "Sam", kind: "message", time: 1000, ...extra });
 
 test("a message notification is read in full", () => {
-	assert.deepEqual(parsePhoneMessage(JSON.stringify(notif()), 5000), { ...notif(), conversation: null });
+	assert.deepEqual(parsePhoneMessage(JSON.stringify(notif()), 5000), { ...notif(), conversation: null, messages: [], canReply: false, canMarkRead: false, alert: null });
 });
 test("junk, unknown types and missing keys are refused", () => {
 	for (const line of ["", "nope", "[]", "null", '{"t":"unknown"}', '{"t":"notif"}', '{"t":"gone"}', '{"t":"hello"}', '{"t":"hello","v":0}']) assert.equal(parsePhoneMessage(line), null, line);
@@ -111,4 +111,61 @@ test("only a fresh notification pops up, not ones re-sent when the link comes up
 	assert.equal(popupDue(100_000, 100_000 + 30_000), true);
 	assert.equal(popupDue(100_000, 100_000 + 30_001), false);
 	assert.equal(popupDue(100_000, 100_000 + 3_600_000), false);
+});
+
+const thread = (...messages) => messages.map(([from, text, time]) => (from === null ? { from: null, text, time, me: true } : { from, text, time, me: false }));
+test("protocol 2: a conversation, what the phone can do with it, and whether it alerts", () => {
+	const line = JSON.stringify(notif({ messages: [{ from: "Sam", text: "Hi", time: 900, me: false }, { from: "x", text: "Yo", time: 950, me: true }, { text: "" }, "junk", { from: "Sam", text: "Late", time: 99999 }], canReply: true, canMarkRead: true, alert: true }));
+	const m = parsePhoneMessage(line, 5000);
+	assert.deepEqual(m.messages, [{ from: "Sam", text: "Hi", time: 900, me: false }, { from: null, text: "Yo", time: 950, me: true }, { from: "Sam", text: "Late", time: 5000, me: false }]);
+	assert.equal(m.canReply, true);
+	assert.equal(m.canMarkRead, true);
+	assert.equal(m.alert, true);
+	const many = parsePhoneMessage(JSON.stringify(notif({ messages: Array.from({ length: 20 }, (_, i) => ({ from: "A", text: String(i), time: i + 1 })) })), 5000);
+	assert.equal(many.messages.length, 6);
+	assert.equal(many.messages[5].text, "19");
+});
+test("results from the phone are read; anything odd is refused", () => {
+	assert.deepEqual(parsePhoneMessage('{"t":"result","key":"k","action":"reply","ok":true}'), { t: "result", key: "k", action: "reply", ok: true });
+	assert.deepEqual(parsePhoneMessage('{"t":"result","key":"k","action":"read","ok":"yes"}'), { t: "result", key: "k", action: "read", ok: false });
+	assert.equal(parsePhoneMessage('{"t":"result","key":"k","action":"delete","ok":true}'), null);
+	assert.equal(parsePhoneMessage('{"t":"result","action":"reply","ok":true}'), null);
+});
+test("the car alerts when the phone says so, and by age for an older phone", () => {
+	assert.equal(alertDue({ alert: true, time: 1000 }, 2000), true);
+	assert.equal(alertDue({ alert: false, time: 1000 }, 2000), false);
+	assert.equal(alertDue({ alert: null, time: 1000 }, 2000), true);
+	assert.equal(alertDue({ alert: null, time: 1000 }, 1000 + 60_000), false);
+	assert.equal(alertDue({ alert: true, time: 1000 }, 1000 + 60_000), false);
+});
+test("what is new in a chat is what came after the driver last replied", () => {
+	const n = notif({ messages: thread(["Sam", "a", 1], [null, "ok", 2], ["Sam", "b", 3], ["Sam", "c", 4]) });
+	assert.deepEqual(unreadMessages(n).map((m) => m.text), ["b", "c"]);
+	assert.deepEqual(unreadMessages(notif({ messages: thread(["Sam", "a", 1]) })).map((m) => m.text), ["a"]);
+	assert.deepEqual(unreadMessages(notif({ messages: thread(["Sam", "a", 1], [null, "ok", 2]) })), []);
+});
+test("several new messages are read in order, naming each sender once", () => {
+	assert.equal(spokenNotification(notif({ messages: thread(["Sam", "Hi", 1], ["Sam", "Running late 😀", 2]) })), "2 messages from Sam. Sam: Hi. Running late");
+	assert.equal(spokenNotification(notif({ sender: "Mum", conversation: "Family", messages: thread(["Dad", "Dinner at 6", 1], ["Mum", "Bring bread", 2], ["Mum", "And milk", 3]) })), "3 messages in Family. Dad: Dinner at 6. Mum: Bring bread. And milk");
+	// One new message after the driver's reply reads as before.
+	assert.equal(spokenNotification(notif({ text: "Thanks", messages: thread(["Sam", "Hi", 1], [null, "On my way", 2], ["Sam", "Thanks", 3]) })), "Message from Sam: Thanks");
+});
+test("who a notification is from", () => {
+	assert.equal(whoFrom(notif()), "Sam");
+	assert.equal(whoFrom(notif({ sender: null, title: "" })), "Messages");
+	assert.equal(whoFrom(notif({ kind: "other", title: "Dentist" })), "Dentist");
+});
+test("a reply is cleaned and cut; an empty one is not sent", () => {
+	assert.equal(replyText("  On my way   "), "On my way");
+	assert.equal(replyText("   "), null);
+	assert.equal(replyText("x".repeat(900)).length, 500);
+});
+test("the driver's own reply showing up keeps the chat read; a new message makes it unread", () => {
+	const store = createNotificationStore();
+	store.add({ ...notif({ messages: thread(["Sam", "Hi", 1]), alert: true }), conversation: null });
+	store.markRead("k1");
+	store.add({ ...notif({ messages: thread(["Sam", "Hi", 1], [null, "On my way", 2]), alert: false }), conversation: null });
+	assert.equal(store.get().unread, 0);
+	store.add({ ...notif({ messages: thread(["Sam", "Hi", 1], [null, "On my way", 2], ["Sam", "Great", 3]), alert: true }), conversation: null });
+	assert.equal(store.get().unread, 1);
 });
