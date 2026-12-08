@@ -20,6 +20,7 @@ import RemoveRounded from "@mui/icons-material/RemoveRounded";
 import CloseRounded from "@mui/icons-material/CloseRounded";
 import KeyboardArrowUpRounded from "@mui/icons-material/KeyboardArrowUpRounded";
 import KeyboardArrowDownRounded from "@mui/icons-material/KeyboardArrowDownRounded";
+import ConstructionRounded from "@mui/icons-material/ConstructionRounded";
 import { DEFAULT_LAYOUT, DOCK_COLUMNS, SIDE_DOCK_WIDTH, sideColumns, type DockSide, WIDGETS, addWidget, availableWidgets, canStep, dragWidget, freeCells, isStoredLayout, moveWidget, normaliseLayout, removeWidget, sizeThatFits, startColumns, stepWidgetSize, type DockLayout, type WidgetId } from "../lib/dockLayout";
 import DriveButton from "./DriveButton";
 import Marquee from "./Marquee";
@@ -45,6 +46,25 @@ import RecirculateIcon from "../../public/icons/carFanOutIn.svg";
 
 // Flip when a real vehicle interface (CAN/serial) drives these controls.
 const VEHICLE_CONNECTED = false;
+/** The tiles that need the vehicle link. Until it exists the dock is covered in hazard tape with a construction sign. */
+const VEHICLE_TILES: ReadonlySet<WidgetId> = new Set<WidgetId>(["fan", "warmth", "airflow", "recirculate", "demist", "ac", "hazards"]);
+const WIP_TAPE = "repeating-linear-gradient(-45deg, #f2b705 0 18px, #141414 18px 36px)";
+/**
+ * Covers the whole dock, inside its own bounds, so nothing above it moves or is covered. It swallows taps on the
+ * tiles, but a press still reaches the dock, so holding it while parked opens the customiser (which hides the cover).
+ */
+function WipCover({ vertical, radius }: { vertical: boolean; radius: string }) {
+ return <Box role="note" onClick={(event) => event.stopPropagation()} sx={{ position: "absolute", inset: 0, zIndex: 7, borderRadius: radius, overflow: "hidden", background: WIP_TAPE, display: "flex", alignItems: "center", justifyContent: "center", p: vertical ? 1 : 0.75 }}>
+  <Box sx={{ display: "flex", flexDirection: vertical ? "column" : "row", alignItems: "center", gap: vertical ? 1 : 2, px: vertical ? 1 : 3, py: vertical ? 2 : 0.75, maxWidth: "100%", maxHeight: "100%", boxSizing: "border-box", bgcolor: "#141414", border: "3px solid #f2b705", borderRadius: 2.5 }}>
+   <ConstructionRounded aria-hidden sx={{ fontSize: 40, color: "#f2b705" }} />
+   <Box sx={{ minWidth: 0, ...(vertical ? { writingMode: "vertical-rl" } : {}) }}>
+    <Typography noWrap sx={{ fontSize: vertical ? 20 : 24, fontWeight: 800, letterSpacing: 2, lineHeight: 1.2, color: "#f2b705" }}>CAR CONTROLS UNDER CONSTRUCTION</Typography>
+    <Typography noWrap sx={{ fontSize: vertical ? 15 : 18, lineHeight: 1.3, color: "#d9d9d9" }}>Steven needs to hurry up with the PCB</Typography>
+   </Box>
+   <WarningAmberRounded aria-hidden sx={{ fontSize: 40, color: "#f2b705" }} />
+  </Box>
+ </Box>;
+}
 /**
  * Where the fan blows, in the order a car steps through them. The pictograms are the standard
  * ones: a seated person with arrows to the face and feet, and the windscreen symbol for demisting
@@ -306,6 +326,7 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
  const suffix = VEHICLE_CONNECTED ? "" : " (preview)";
  // The "on" bar of a switch runs along the outer edge of the screen: the bottom, or the left or right side.
  const barEdge: "bottom" | "left" | "right" = side;
+ const wip = !VEHICLE_CONNECTED && layout.some(item => VEHICLE_TILES.has(item.id));
  const tile = (id: WidgetId, className?: string, span = 1): React.ReactNode => {
   // Bigger switch tiles name themselves.
   const caption = (text: string) => (span >= 2 ? text : undefined);
@@ -323,7 +344,8 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
   }
  };
  const dockBar = (
- <Box component="nav" aria-label="Climate and safety controls" ref={gridRef} data-dock-side={vertical ? side : undefined} onPointerDown={holdStart} onClickCapture={(event) => { if (suppressClick.current) { suppressClick.current = false; event.stopPropagation(); event.preventDefault(); } }} sx={vertical ? { position: "absolute", top: STATUS_BAR_HEIGHT - 1, bottom: 0, [side]: 0, width: SIDE_DOCK_WIDTH, zIndex: 20, bgcolor: (theme) => alpha(theme.palette.surface.main, 0.94), color: "text.primary", borderLeft: side === "right" ? "1px solid" : 0, borderRight: side === "left" ? "1px solid" : 0, borderColor: (theme) => alpha(theme.palette.text.primary, 0.16), display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: `repeat(${columns}, minmax(0, 1fr))`, alignItems: "stretch", ...(side === "left" ? { borderBottomRightRadius: 20 } : { borderBottomLeftRadius: 20 }) } : { bgcolor: "background.paper", color: "text.primary", borderTop: "1px solid", borderColor: "divider", display: "grid", gridTemplateColumns: `repeat(${DOCK_COLUMNS}, minmax(0, 1fr))`, alignItems: "stretch", position: "relative", borderTopLeftRadius: 20, borderTopRightRadius: 20, "& .dock-start": { borderTopLeftRadius: 20, overflow: "hidden" }, "& .dock-end": { borderTopRightRadius: 20 } }}>
+ <Box component="nav" aria-label="Climate and safety controls" ref={gridRef} data-dock-side={vertical ? side : undefined} onPointerDown={holdStart} onClickCapture={(event) => { if (suppressClick.current) { suppressClick.current = false; event.stopPropagation(); event.preventDefault(); } }} sx={{ ...(vertical ? { position: "absolute", top: STATUS_BAR_HEIGHT - 1, bottom: 0, [side]: 0, width: SIDE_DOCK_WIDTH, zIndex: 20, bgcolor: (theme) => alpha(theme.palette.surface.main, 0.94), color: "text.primary", borderLeft: side === "right" ? "1px solid" : 0, borderRight: side === "left" ? "1px solid" : 0, borderColor: (theme) => alpha(theme.palette.text.primary, 0.16), display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: `repeat(${columns}, minmax(0, 1fr))`, alignItems: "stretch", ...(side === "left" ? { borderBottomRightRadius: 20 } : { borderBottomLeftRadius: 20 }) } : { bgcolor: "background.paper", color: "text.primary", borderTop: "1px solid", borderColor: "divider", display: "grid", gridTemplateColumns: `repeat(${DOCK_COLUMNS}, minmax(0, 1fr))`, alignItems: "stretch", position: "relative", borderTopLeftRadius: 20, borderTopRightRadius: 20, "& .dock-start": { borderTopLeftRadius: 20, overflow: "hidden" }, "& .dock-end": { borderTopRightRadius: 20 } }) }}>
+   {wip && !editing && <WipCover vertical={vertical} radius={vertical ? (side === "left" ? "0 0 20px 0" : "0 0 0 20px") : "20px 20px 0 0"} />}
    {airflowNote && !vertical && <Box role="status" sx={{ position: "absolute", left: "50%", bottom: "calc(100% + 112px)", transform: "translateX(-50%)", px: 3, py: 1, borderRadius: 8, bgcolor: (theme) => alpha(theme.palette.background.paper, 0.95), border: "1px solid", borderColor: "divider", boxShadow: 6, fontSize: 24, fontWeight: 600, whiteSpace: "nowrap" }}>Air to {airflowNote}</Box>}
    {layout.map((item, index) => {
     const start = starts[index];
