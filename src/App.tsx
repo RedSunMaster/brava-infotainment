@@ -36,6 +36,7 @@ import { useMapStyle } from "./hooks/useMapStyle";
 import { useGps } from "./hooks/useGps";
 import { useRemoteDestination } from "./hooks/useRemoteDestination";
 import { useStatsSync } from "./hooks/useStatsSync";
+import { useTripNames } from "./hooks/useTripNames";
 import { useLocationSync } from "./hooks/useLocationSync";
 import { useFogSync } from "./hooks/useFogSync";
 import { usePhoneSync } from "./hooks/usePhoneSync";
@@ -952,7 +953,8 @@ export default function App() {
 	});
 	const serviceReminders = useServiceReminders(family?.carDistanceM ?? null);
 	// In service mode the phone keeps the owner's stats and explored map, not the garage's empty ones. It still sees where the car is.
-	useStatsSync(drives.loaded && !inService, () => carStats(activeProfile.name, withOpenTrip(drives.trips, drives.openTrip()), explore.stats, pacman.stats, Date.now(), family));
+	const tripName = useTripNames(drives.trips, savedPlaces, favourites, process.env.MAPBOX_TOKEN);
+	useStatsSync(drives.loaded && !inService, () => carStats(activeProfile.name, withOpenTrip(drives.trips, drives.openTrip()), explore.stats, pacman.stats, Date.now(), family, tripName));
 	// Only a real position (or the preview's), never a guess.
 	useLocationSync(() => gpsStatus === "fix" || previewMode ? { lng: lastPosRef.current[0], lat: lastPosRef.current[1], heading: lastBearingRef.current } : null);
 	useFogSync(() => inService ? null : explore.fogVersion(), explore.fogMap);

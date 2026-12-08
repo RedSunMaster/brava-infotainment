@@ -64,28 +64,25 @@ function list(rows: [string, string, string?][], none: string) {
 	return items;
 }
 
-export function tripsPage({ driving, streaks, challenges, recentTrips }: CarStats): Node[] {
+/** The week so far, shown above every part of the Trips tab. */
+export function weekSummary({ driving, streaks }: CarStats): Node {
 	const { week } = driving;
-	const thisWeek = hero("This week", (week.distanceM / 1000).toFixed(1), `kilometres · ${week.trips} ${week.trips === 1 ? "trip" : "trips"} · ${duration(week.drivingS)}`);
-	thisWeek.append(tiles([["Day streak", streaks.days], ["Smooth in a row", streaks.smooth], ["Week's score", score(week.averageScore)]]));
-	const goals = [...challenges.daily, ...challenges.weekly];
-	return [
-		thisWeek,
-		card("Challenges", ...(goals.length ? goals.map((c) => bar(c.title, c.done ? "Done" : c.display, c.fraction, c.done)) : [empty("None right now.")])),
-		card("Recent trips", list(recentTrips.map((trip) => [day(trip.start), `${km(trip.distanceM)} · ${duration(trip.movingS)}`, trip.score === null ? "" : `Score ${trip.score}`]), "No trips yet.")),
-		card("All time", tiles([["Trips", driving.trips], ["Distance", km(driving.distanceM)], ["Driving", duration(driving.drivingS)], ["Best score", score(driving.bestScore)], ["Average score", score(driving.averageScore)], ["Best day streak", streaks.bestDays]])),
-	];
+	return tiles([["km this week", (week.distanceM / 1000).toFixed(1)], [week.trips === 1 ? "trip" : "trips", week.trips], ["day streak", streaks.days]]);
 }
 
-export function explorePage({ exploration, pacman }: CarStats, showFog: () => void): Node[] {
-	const fog = element("button", "See the Fog of War map", "primary wide");
+/** Everything that is for fun rather than for using the car: challenges, totals, exploring and Pac-Man. */
+export function statsPage({ driving, streaks, challenges, exploration, pacman }: CarStats, showFog: () => void): Node[] {
+	const goals = [...challenges.daily, ...challenges.weekly];
+	const fog = element("button", "See the Fog of War map", "wide");
 	fog.addEventListener("click", showFog);
 	const { suburbs, milestones } = exploration;
 	return [
+		card("Challenges", ...(goals.length ? goals.map((c) => bar(c.title, c.done ? "Done" : c.display, c.fraction, c.done)) : [empty("None right now.")])),
+		card("All time", tiles([["Trips", driving.trips], ["Distance", km(driving.distanceM)], ["Driving", duration(driving.drivingS)], ["Best score", score(driving.bestScore)], ["Week's score", score(driving.week.averageScore)], ["Best day streak", streaks.bestDays]])),
 		hero("Uncovered", exploration.areaKm2.toFixed(1), `square kilometres · ${km(exploration.distanceKm * 1000)} recorded`),
 		fog,
 		card("Suburbs", ...(suburbs.length ? suburbs.map((s) => bar(s.name, `${Math.floor(Math.min(1, s.share) * 100)}%`, s.share, s.share >= 1)) : [empty("Drive through a suburb to start filling it in.")])),
 		card("Milestones", list(milestones.map((m) => [m.title, day(m.at)]), "None reached yet.")),
-		card("Pac-Man", tiles([["Score", pacman.score], ["Today", pacman.today], ["Best day", pacman.bestDay], ["Dots eaten", pacman.dots], ["Best streak", pacman.bestStreak], ["Ghosts eaten", pacman.ghostsEaten], ["Times caught", pacman.caught], ["Fruit", pacman.fruit]])),
+		card("Pac-Man", tiles([["Score", pacman.score], ["Today", pacman.today], ["Best day", pacman.bestDay], ["Dots eaten", pacman.dots], ["Best streak", pacman.bestStreak], ["Ghosts eaten", pacman.ghostsEaten]])),
 	];
 }

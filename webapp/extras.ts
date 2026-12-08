@@ -1,4 +1,4 @@
-/** The cards added to the Trips and Settings pages: leaderboard, trip replay, music and notifications. */
+/** The cards added to the Trips, Car and Settings pages: leaderboard, trip replay, music and notifications. */
 import mapboxgl from "mapbox-gl";
 import { element } from "./stats";
 import type { Api } from "./api";
@@ -30,18 +30,6 @@ export function leaderboard(drivers: readonly Driver[]): Node[] {
 }
 
 export interface SharedTrip { start: number; distanceM: number; track: number[] }
-
-export function tripList(trips: readonly SharedTrip[], play: (trip: SharedTrip) => void): Node[] {
-	const card = element("article");
-	card.append(element("h2", "Replay a trip"));
-	if (!trips.length) card.append(element("p", "To see routes here, turn on Share trip routes with phone in the car's Settings, then Phone.", "muted"));
-	for (const trip of trips) {
-		const button = element("button", `${new Date(trip.start).toLocaleString("en-NZ", { dateStyle: "medium", timeStyle: "short" })} · ${(trip.distanceM / 1000).toFixed(1)} km`, "wide");
-		button.addEventListener("click", () => play(trip));
-		card.append(button);
-	}
-	return [card];
-}
 
 const REPLAY_MS = 12000;
 let stop: () => void = () => {};

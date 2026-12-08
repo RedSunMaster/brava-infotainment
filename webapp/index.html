@@ -44,7 +44,7 @@
 	</section>
 
 	<main id="main" hidden>
-		<section id="car-view">
+		<section id="home-view">
 			<div id="map-area">
 				<div id="map"></div>
 				<button id="fog" class="chip" aria-pressed="false" hidden>Fog of War</button>
@@ -53,7 +53,7 @@
 			<div id="sheet">
 				<div id="car-row">
 					<div>
-						<strong>Your car</strong>
+						<strong id="car-title">Your car</strong>
 						<small id="car-seen">Looking for it…</small>
 					</div>
 					<button id="find-car" class="chip" disabled>Show on map</button>
@@ -65,6 +65,18 @@
 				</div>
 				<small id="share-note" hidden></small>
 				<button id="replay-stop" class="wide" type="button" hidden>End replay</button>
+
+				<div id="glance">
+					<div id="last" hidden>
+						<h2>Last drive</h2>
+						<div id="last-drive"></div>
+					</div>
+					<div id="attention-box" hidden>
+						<h2>Coming up</h2>
+						<ul id="attention" class="list"></ul>
+					</div>
+					<button id="open-finder" class="primary wide" type="button">Send a place to the car</button>
+				</div>
 
 				<div id="stops" hidden>
 					<h2>Stops on the way</h2>
@@ -79,10 +91,11 @@
 					<button id="sent-close" class="icon close" aria-label="Dismiss"></button>
 				</div>
 
-				<div id="finder">
+				<div id="finder" hidden>
 					<form id="search" role="search">
 						<input id="query" type="search" placeholder="Where should the car go?" aria-label="Search for a destination" enterkeyhint="search">
 						<button class="primary icon" aria-label="Search" data-icon="search"></button>
+						<button id="finder-close" class="icon close" type="button" aria-label="Close"></button>
 					</form>
 					<p id="hint" class="muted">Or press and hold the map to drop a pin.</p>
 					<div id="saved" class="chips" hidden></div>
@@ -109,7 +122,9 @@
 		</section>
 
 		<section id="trips-view" class="page" hidden></section>
-		<section id="explore-view" class="page" hidden></section>
+		<section id="car-view" class="page" hidden>
+			<header><svg id="car-title-dots"></svg></header>
+		</section>
 
 		<section id="settings-view" class="page" hidden>
 			<header><svg id="settings-title"></svg></header>
@@ -132,9 +147,9 @@
 		</section>
 
 		<nav>
-			<button data-tab="car" data-icon="car" aria-current="page">Car</button>
+			<button data-tab="home" data-icon="home" aria-current="page">Home</button>
 			<button data-tab="trips" data-icon="trips">Trips</button>
-			<button data-tab="explore" data-icon="explore">Explore</button>
+			<button data-tab="car" data-icon="car">Car</button>
 			<button data-tab="settings" data-icon="settings">Settings</button>
 		</nav>
 	</main>

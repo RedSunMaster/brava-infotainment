@@ -2,6 +2,7 @@
 const GLYPHS: Record<string, string> = {
 	"A": ".XXX. X...X X...X XXXXX X...X X...X X...X",
 	"B": "XXXX. X...X X...X XXXX. X...X X...X XXXX.",
+	"C": ".XXX. X...X X.... X.... X.... X...X .XXX.",
 	"D": "XXXX. X...X X...X X...X X...X X...X XXXX.",
 	"E": "XXXXX X.... X.... XXXX. X.... X.... XXXXX",
 	"G": ".XXX. X...X X.... X.XXX X...X X...X .XXX.",

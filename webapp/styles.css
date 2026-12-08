@@ -25,7 +25,7 @@ strong { display: block; }
 [data-icon="search"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5'/%3E%3C/svg%3E"); }
 [data-icon="car"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 16v-4l2-5h12l2 5v4zM4 12h16M7 16v3M17 16v3'/%3E%3C/svg%3E"); }
 [data-icon="trips"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 19h9a3.5 3.5 0 000-7H7a3.5 3.5 0 010-7h9'/%3E%3C/svg%3E"); }
-[data-icon="explore"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3a9 9 0 100 18 9 9 0 000-18zM15.5 8.5l-2 5-5 2 2-5z'/%3E%3C/svg%3E"); }
+[data-icon="home"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5'/%3E%3C/svg%3E"); }
 [data-icon="settings"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h9M19 7h1M4 17h1M11 17h9M16 4v6M8 14v6'/%3E%3C/svg%3E"); }
 .close { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
 button.icon { flex: none; width: 48px; padding: 0; }
@@ -46,7 +46,7 @@ button.icon { flex: none; width: 48px; padding: 0; }
 
 #main { height: 100dvh; display: flex; flex-direction: column; }
 /* The sheet sits under the map rather than over it, so nothing ever covers the map's own controls. */
-#car-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#home-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #map-area { position: relative; flex: 1; min-height: 160px; }
 /* A held finger drops a pin, so it must not also select text or open the phone's own menu. */
 #map { position: absolute; inset: 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
@@ -62,6 +62,7 @@ button.icon { flex: none; width: 48px; padding: 0; }
 #sent[data-state="collected"] { border-color: var(--good); }
 #finder, #chosen { display: grid; gap: 10px; }
 #search { display: flex; gap: 8px; }
+#search .close { background: none; }
 #search input { flex: 1; min-width: 0; }
 #hint { margin: 0; font-size: 14px; }
 .places { list-style: none; margin: 0; padding: 0; }
@@ -124,3 +125,41 @@ details input { width: 100%; color: var(--text); font-size: 16px; }
 li.soon b { color: var(--bad); }
 /* With a place chosen, its buttons matter more than the car's. */
 #sheet:has(#chosen:not([hidden])) > .chips, #sheet:has(#chosen:not([hidden])) > #share-note { display: none; }
+
+/* Home: the car at a glance until a place is being chosen. */
+#glance { display: grid; gap: 12px; }
+#glance h2 { margin-bottom: 4px; }
+#sheet:has(#finder:not([hidden])) #glance, #sheet:has(#chosen:not([hidden])) #glance { display: none; }
+#open-finder { min-height: 52px; }
+.list li.tap { cursor: pointer; }
+.list li.good b { color: var(--good); }
+
+/* A trip as a row: its line, where it went, how far. */
+button.trip { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 0; text-align: left; font-weight: 400; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
+button.trip:last-child { border-bottom: 0; }
+button.trip > div { flex: 1; min-width: 0; }
+button.trip span { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.trip b { white-space: nowrap; }
+#last-drive button.trip { padding: 4px 0; border: 0; }
+.route { flex: none; display: block; }
+button.trip .route { width: 44px; height: 44px; background: var(--raised); border-radius: 10px; }
+.route .line { fill: none; stroke: var(--primary); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.route .start { fill: var(--good); }
+.route .end { fill: var(--primary); stroke: var(--bg); stroke-width: 1; }
+.page article.trips { padding: 4px 16px; }
+.page > h2 { margin: 16px 4px 8px; }
+.parts { margin: 16px 0 4px; }
+.parts .chip { flex: 1; }
+.page > .tiles { margin: 0; }
+
+/* A trip's own page. */
+.page > header.detail { display: grid; gap: 4px; }
+.page > header.detail strong { font-size: 22px; }
+.back { justify-self: start; margin-bottom: 8px; padding: 0 14px; }
+.back::before { content: "‹ "; }
+.route-card .route { width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--raised); border-radius: 12px; }
+.route-card .route .line { stroke-width: 4; }
+.route-card small { margin-top: 8px; }
+.page article .tiles { margin: 0 0 8px; }
+.actions { display: grid; gap: 8px; }
+.actions .wide { margin: 0; min-height: 52px; }

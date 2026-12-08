@@ -5,14 +5,16 @@ import { DEV_ORIGIN } from "../src/constants";
 import { ambientAppearance } from "../src/lib/ambientTheme";
 import { resolveLocation, searchLocations, type Coordinates, type LocationResult } from "../src/lib/locationSearch";
 import { MAP_STYLE, applyMapAppearance, applyTerrain } from "../src/lib/mapStyle";
-import { element, explorePage, tripsPage } from "./stats";
+import { element, statsPage, weekSummary } from "./stats";
+import { dayName, placesList, tripDetail, tripList as tripRows, tripRow, type RecentTrip } from "./trips";
+import { dueList, odometerNow, type Book } from "../src/lib/logbook";
 import { dots } from "./dots";
 import { SENT_KEY, sendTracker } from "./send";
 import type { CarStats } from "../src/lib/carStats";
 import { shuttleLayer, type CarPosition } from "./shuttle";
 import { fogView } from "./fog";
 import { setupPairing } from "./pairing";
-import { leaderboard, music, notifications, replay, stopNotifications, stopReplay, tripList, type SharedTrip } from "./extras";
+import { leaderboard, music, notifications, replay, stopNotifications, stopReplay, type SharedTrip } from "./extras";
 import { liveShare, savedPlaces, stopList, STOPS_KEY, walkUrl } from "./journey";
 import { logbook } from "./logbook";
 import { readShared } from "./shared";
@@ -29,6 +31,8 @@ let code = localStorage.getItem(KEY) ?? "";
 let position: Coordinates = DEV_ORIGIN;
 interface Place { name: string; address: string; coords: Coordinates }
 let chosen: Place | null = null;
+/** Whether closing the chosen place goes back to the search it was found in. */
+let backToFinder = false;
 let car: CarPosition | null = null;
 let marker: mapboxgl.Marker | null = null;
 let showPlace: (place: Place) => void = () => say("The map is still loading.");
@@ -69,6 +73,7 @@ function startMap() {
 
 	showPlace = (place) => {
 		chosen = place;
+		backToFinder = !$("finder").hidden;
 		marker!.setLngLat(place.coords).addTo(map);
 		map.flyTo({ center: place.coords, zoom: 15 });
 		$("chosen-name").textContent = place.name;
@@ -163,6 +168,7 @@ function followCar(map: mapboxgl.Map) {
 		const ago = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} d`;
 		$("car-seen").textContent = car ? (minutes < 1 ? "Seen just now" : `Last seen ${ago} ago`)
 			: failed ? "Can't reach Brava. Check your internet." : "No location from the car yet.";
+		drawCarTitle();
 	};
 	button.addEventListener("click", () => { if (car) map.flyTo({ center: [car.lng, car.lat], zoom: 16, pitch: 45 }); });
 	map.on("style.load", () => map.addLayer(shuttleLayer(() => car)));
@@ -170,10 +176,13 @@ function followCar(map: mapboxgl.Map) {
 	window.setInterval(() => void check(), 10000);
 }
 
-function away([lng1, lat1]: Coordinates, [lng2, lat2]: Coordinates) {
+function away([lng1, lat1]: Coordinates, [lng2, lat2]: Coordinates): string;
+function away(from: Coordinates, to: Coordinates, inMetres: true): number;
+function away([lng1, lat1]: Coordinates, [lng2, lat2]: Coordinates, inMetres = false): string | number {
 	const rad = Math.PI / 180;
 	const h = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lng2 - lng1) * rad) / 2) ** 2;
 	const metres = 2 * 6371000 * Math.asin(Math.sqrt(h));
+	if (inMetres) return metres;
 	return metres < 1000 ? `${Math.round(metres / 10) * 10} m` : `${(metres / 1000).toFixed(1)} km`;
 }
 
@@ -200,21 +209,37 @@ function showRecent() {
 	$("recents").hidden = !places.length || !$("results").hidden;
 }
 
-function closePlace() {
+/** Back from a chosen place: to the search it came from, or to the car's summary. */
+function closePlace(toFinder = backToFinder) {
 	chosen = null;
 	marker?.remove();
 	$("chosen").hidden = true;
-	$("finder").hidden = false;
+	$("finder").hidden = !toFinder;
 	showRecent();
 }
-$("chosen-close").addEventListener("click", closePlace);
+$("chosen-close").addEventListener("click", () => closePlace());
+
+function openFinder() {
+	$("finder").hidden = false;
+	showRecent();
+	$<HTMLInputElement>("query").focus();
+}
+$("open-finder").addEventListener("click", openFinder);
+$("finder-close").addEventListener("click", () => {
+	searching?.abort();
+	searching = null;
+	$<HTMLInputElement>("query").value = "";
+	$("results").hidden = true;
+	$("finder").hidden = true;
+	say("");
+});
 
 $("add-stop").addEventListener("click", () => {
 	if (!chosen) return;
 	if (!stops.add(chosen)) { say("That is as many stops as a trip can have."); return; }
 	$<HTMLInputElement>("query").value = "";
 	$("results").hidden = true;
-	closePlace();
+	closePlace(true);
 });
 
 /** A place shared to the app from somewhere else on the phone. */
@@ -234,6 +259,7 @@ async function receiveShared() {
 	}
 	if (shared?.kind === "place") showPlace({ name: shared.name, address: "Shared to Brava", coords: shared.coords });
 	else if (shared?.kind === "search") {
+		$("finder").hidden = false;
 		$<HTMLInputElement>("query").value = shared.query;
 		$<HTMLFormElement>("search").requestSubmit();
 	}
@@ -255,7 +281,7 @@ $("send").addEventListener("click", async () => {
 		$<HTMLInputElement>("query").value = "";
 		$("results").hidden = true;
 		stops.clear();
-		closePlace();
+		closePlace(false);
 	} catch {
 		say("Could not send. Check your internet and try again.");
 	}
@@ -263,38 +289,106 @@ $("send").addEventListener("click", async () => {
 	button.textContent = "Send to car";
 });
 
-type Tab = "car" | "trips" | "explore" | "settings";
-let tab: Tab = "car";
+type Tab = "home" | "trips" | "car" | "settings";
+let tab: Tab = "home";
 let stats: { stats: CarStats | null; updated: number | null } | null = null;
+let statsFailed = false;
+let logbookDoc: Book | null = null;
+type TripsPart = "trips" | "places" | "stats";
+let tripsPart: TripsPart = "trips";
+let openTrip: RecentTrip | null = null;
 
-function drawPage(name: "trips" | "explore", failed = false) {
+const recentTrips = (): RecentTrip[] => stats?.stats?.recentTrips ?? [];
+
+/** "Parked at Home" when the car is where its last trip ended. */
+function drawCarTitle() {
+	const last = recentTrips()[0];
+	const there = car && last?.to && last.toName && away([car.lng, car.lat], last.to, true) <= 250;
+	$("car-title").textContent = there ? `Parked at ${last.toName}` : "Your car";
+}
+
+function goTo(name: string, coords: Coordinates) {
+	show("home");
+	requestAnimationFrame(() => showPlace({ name, address: "From your trips", coords }));
+}
+
+/** The car at a glance, under the map: its last drive and what is coming up. */
+function drawHome() {
+	drawCarTitle();
+	const last = recentTrips()[0];
+	$("last").hidden = !last;
+	if (last) $("last-drive").replaceChildren(tripRow(last, trips, (trip) => { openTrip = trip; tripsPart = "trips"; show("trips"); }));
+
+	const items: HTMLElement[] = [];
+	const item = (title: string, detail: string, tone = "", open?: () => void) => {
+		const row = element("li", undefined, tone);
+		row.append(element("span", title), element("b", detail));
+		if (open) { row.classList.add("tap"); row.tabIndex = 0; row.setAttribute("role", "button"); row.addEventListener("click", open); }
+		items.push(row);
+	};
+	const toCar = () => show("car");
+	if (logbookDoc) {
+		const due = dueList(logbookDoc, odometerNow(logbookDoc, stats?.stats?.carDistanceM ?? null), new Date());
+		for (const entry of due) item(entry.title, entry.detail, entry.soon ? "soon" : "", toCar);
+		if (!due.length) item("WOF and rego", "Add dates", "", toCar);
+	}
+	const streak = stats?.stats?.streaks.days ?? 0;
+	if (streak > 1 && !recentTrips().some((trip) => dayName(trip.start) === "Today")) item(`${streak}-day streak`, "Drive today to keep it");
+	$("attention").replaceChildren(...items);
+	$("attention-box").hidden = !items.length;
+}
+
+function partButtons() {
+	const row = element("div", undefined, "chips parts");
+	for (const [part, label] of [["trips", "Trips"], ["places", "Places"], ["stats", "Stats"]] as const) {
+		const button = element("button", label, "chip");
+		button.type = "button";
+		button.setAttribute("aria-pressed", String(tripsPart === part));
+		button.addEventListener("click", () => { tripsPart = part; openTrip = null; drawTrips(); });
+		row.append(button);
+	}
+	return row;
+}
+
+function drawTrips() {
+	const view = $("trips-view");
+	const data = stats?.stats;
+	if (data && openTrip) {
+		const current = data.recentTrips.find((trip) => trip.start === openTrip!.start) ?? openTrip;
+		view.replaceChildren(...tripDetail(current, trips, { replay: playTrip, goTo }, () => { openTrip = null; drawTrips(); }));
+		view.scrollTop = 0;
+		return;
+	}
 	const header = element("header");
-	header.append(dots(name));
+	header.append(dots("trips"));
 	let body: Node[];
-	if (stats?.stats) {
-		const when = new Date(stats.updated ?? 0).toLocaleString("en-NZ", { dateStyle: "medium", timeStyle: "short" });
-		header.append(element("small", `${failed ? "Couldn't refresh. " : ""}From the car, ${when}`));
-		body = name === "trips" ? tripsPage(stats.stats) : explorePage(stats.stats, () => {
-			show("car");
+	if (data) {
+		const when = new Date(stats!.updated ?? 0).toLocaleString("en-NZ", { dateStyle: "medium", timeStyle: "short" });
+		header.append(element("small", `${statsFailed ? "Couldn't refresh. " : ""}From the car, ${when}`));
+		body = [weekSummary(data), partButtons()];
+		if (tripsPart === "trips") body.push(...tripRows(data.recentTrips, trips, (trip) => { openTrip = trip; drawTrips(); }));
+		else if (tripsPart === "places") body.push(...placesList(data.places, goTo));
+		else body.push(...statsPage(data, () => {
+			show("home");
 			if ($("fog").getAttribute("aria-pressed") !== "true") $("fog").click();
-		});
-		if (name === "trips") body.push(...leaderboard(stats.stats.drivers ?? []), ...tripList(trips, playTrip), book.card);
+		}), ...leaderboard(data.drivers ?? []));
 	} else {
-		const message = failed ? "Could not load. Check your internet."
+		const message = statsFailed ? "Could not load. Check your internet."
 			: stats ? "Nothing from the car yet. It arrives within a minute or so of the car running with internet." : "Loading…";
 		body = [element("p", message, "muted")];
 	}
-	$(`${name}-view`).replaceChildren(header, ...body);
+	view.replaceChildren(header, ...body);
 }
 
 const book = logbook(api, () => stats?.stats?.carDistanceM ?? null);
 const musicCard = music(api);
 const notifyCard = notifications(api);
-$("settings-view").append(musicCard.card, notifyCard.card);
+$("car-view").append(book.card, musicCard.card);
+$("settings-view").append(notifyCard.card);
 
 function playTrip(trip: SharedTrip) {
 	if (!mapRef) return;
-	show("car");
+	show("home");
 	$("replay-stop").hidden = false;
 	// After the tab is on screen again, so the map has its size.
 	requestAnimationFrame(() => { mapRef!.resize(); replay(mapRef!, trip, () => { $("replay-stop").hidden = true; }); });
@@ -306,23 +400,30 @@ async function loadTrips() {
 	if (response?.ok) trips = ((await response.json()) as { value: { trips: SharedTrip[] } | null }).value?.trips ?? [];
 }
 
+async function loadLogbook() {
+	const response = await api("/logbook").catch((): null => null);
+	if (response?.ok) logbookDoc = ((await response.json()) as { value: Book | null }).value ?? { entries: [], reminders: {}, odometer: null };
+}
+
 async function loadStats() {
-	let failed = false;
-	await loadTrips().catch((): void => undefined);
+	await Promise.all([loadTrips(), loadLogbook()]).catch((): void => undefined);
 	try {
 		const response = await api("/stats");
 		if (!response.ok) throw new Error();
 		stats = await response.json();
+		statsFailed = false;
 	} catch {
-		failed = true;
+		statsFailed = true;
 	}
 	$("profile").textContent = stats?.stats ? `Showing ${stats.stats.profile}'s car.` : "Paired.";
-	if (tab === "trips" || tab === "explore") drawPage(tab, failed);
+	drawHome();
+	if (tab === "trips") drawTrips();
 	// After the stats, which say how far the car has driven.
-	if (tab === "trips") void book.load();
+	if (tab === "car") void book.load();
 }
 
 function show(next: Tab) {
+	if (next !== "trips") openTrip = null;
 	tab = next;
 	for (const button of document.querySelectorAll<HTMLButtonElement>("nav button")) {
 		const name = button.dataset.tab as Tab;
@@ -330,13 +431,21 @@ function show(next: Tab) {
 		if (name === next) button.setAttribute("aria-current", "page");
 		else button.removeAttribute("aria-current");
 	}
-	if (next === "trips" || next === "explore") drawPage(next);
-	if (next !== "car") void loadStats();
-	else void loadPlaces();
-	if (next === "settings") { void musicCard.load(); void notifyCard.load(); }
+	if (next === "trips") drawTrips();
+	void loadStats();
+	if (next === "home") void loadPlaces();
+	if (next === "car") void musicCard.load();
+	if (next === "settings") void notifyCard.load();
 }
-for (const button of document.querySelectorAll<HTMLButtonElement>("nav button")) button.addEventListener("click", () => show(button.dataset.tab as Tab));
+for (const button of document.querySelectorAll<HTMLButtonElement>("nav button")) button.addEventListener("click", () => {
+	// Tapping Trips again goes back to the list.
+	if (button.dataset.tab === "trips" && tab === "trips") { openTrip = null; drawTrips(); }
+	else show(button.dataset.tab as Tab);
+});
 dots("settings", $("settings-title") as unknown as SVGSVGElement);
+dots("car", $("car-title-dots") as unknown as SVGSVGElement);
+// The car's summary stays fresh while the app is open.
+window.setInterval(() => { if (code && document.visibilityState === "visible") void loadStats(); }, 60000);
 
 const confirmUnpair = (asking: boolean) => { $("unpair").hidden = asking; $("unpair-confirm").hidden = !asking; };
 $("unpair").addEventListener("click", () => confirmUnpair(true));
@@ -359,6 +468,7 @@ function start() {
 	void loadPlaces();
 	showRecent();
 	void loadMap();
+	void loadStats();
 }
 
 async function loadMap() {
