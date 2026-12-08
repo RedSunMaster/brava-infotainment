@@ -178,6 +178,14 @@ export const CHIME_MAX_AGE_MS = 30_000;
 /** At most one chime this often, so a burst of notifications is one sound, not a rattle. */
 export const CHIME_MIN_GAP_MS = 2_000;
 
+/**
+ * Whether an arriving notification should pop up over the map. Not for ones the phone is only re-sending because the link has
+ * just come up (it sends everything still showing): at every start of the car those popped up one after another.
+ */
+export function popupDue(time: number, now: number): boolean {
+	return now - time <= CHIME_MAX_AGE_MS;
+}
+
 /** Whether an arriving notification should play the chime. `ducked` is true while a spoken prompt is being said. */
 export function chimeDue(input: { muted: boolean; level: number; ducked: boolean; time: number; now: number; lastChime: number | null }): boolean {
 	if (input.muted || input.level <= 0 || input.ducked) return false;

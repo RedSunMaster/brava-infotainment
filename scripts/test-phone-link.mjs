@@ -7,7 +7,7 @@ const load = async name => {
 	const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2021 } }).outputText;
 	return import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 };
-const { parsePhoneMessage, createLineSplitter, createNotificationStore, frame, timeAgo, spokenNotification, chimeDue } = await load("lib/phoneLink");
+const { parsePhoneMessage, createLineSplitter, createNotificationStore, frame, timeAgo, spokenNotification, chimeDue, popupDue } = await load("lib/phoneLink");
 const { createPhoneSettings, readPhoneSettings } = await load("lib/phoneSettings");
 const memory = (data = {}) => ({ data, getItem(k) { return k in data ? data[k] : null; }, setItem(k, v) { data[k] = String(v); } });
 const notif = (extra = {}) => ({ t: "notif", key: "k1", app: "com.msg", appName: "Messages", title: "Sam", text: "Running late", sender: "Sam", kind: "message", time: 1000, ...extra });
@@ -105,4 +105,10 @@ test("the chime is on by default and mute is remembered", () => {
 	assert.equal(s.get().chimeMuted, false);
 	s.setChimeMuted(true);
 	assert.equal(readPhoneSettings(memory(data)).chimeMuted, true);
+});
+test("only a fresh notification pops up, not ones re-sent when the link comes up", () => {
+	assert.equal(popupDue(100_000, 100_500), true);
+	assert.equal(popupDue(100_000, 100_000 + 30_000), true);
+	assert.equal(popupDue(100_000, 100_000 + 30_001), false);
+	assert.equal(popupDue(100_000, 100_000 + 3_600_000), false);
 });

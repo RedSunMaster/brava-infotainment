@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { chimeDue, createNotificationStore, parsePhoneMessage, type StoredNotification } from "../lib/phoneLink";
+import { chimeDue, createNotificationStore, popupDue, parsePhoneMessage, type StoredNotification } from "../lib/phoneLink";
 import { audioDucking } from "../lib/audioDucking";
 import { playChime } from "../lib/notificationChime";
 import { voiceLevels } from "./useMasterVolume";
@@ -59,8 +59,8 @@ function start() {
 			phoneSettings.noteApp(message.app, message.appName);
 			const stored = phoneNotifications.add(message);
 			if (stored) {
-				setToast(stored);
 				const now = Date.now();
+				if (popupDue(stored.time, now)) setToast(stored);
 				const level = voiceLevels.get().chime;
 				if (chimeDue({ muted: phoneSettings.get().chimeMuted, level, ducked: audioDucking.ducked, time: stored.time, now, lastChime })) { lastChime = now; playChime(level); }
 			}
