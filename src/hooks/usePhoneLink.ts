@@ -137,8 +137,8 @@ export function usePhoneLink() {
 		closeCard,
 		/** Shows a notification on the card (from the list). */
 		showOnCard(key: string) { update({ card: key, waiting: 0 }); },
-		/** Marks every heard one read on the phone, such as when the list is closed. */
-		settleAll() { [...heardNotSettled].forEach(settle); },
+		/** Marks every heard one read on the phone, such as when the list is closed. Not the one on the card, which is still being dealt with. */
+		settleAll() { [...heardNotSettled].filter((key) => key !== shared.card).forEach(settle); },
 		/** Sends a reply through the chat app on the phone. The card shows how it went. */
 		sendReply(key: string, text: string) {
 			const reply = replyText(text);

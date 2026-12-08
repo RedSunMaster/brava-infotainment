@@ -169,3 +169,11 @@ test("the driver's own reply showing up keeps the chat read; a new message makes
 	store.add({ ...notif({ messages: thread(["Sam", "Hi", 1], [null, "On my way", 2], ["Sam", "Great", 3]), alert: true }), conversation: null });
 	assert.equal(store.get().unread, 1);
 });
+test("ones already on the phone when the link comes up are listed but do not count as new", () => {
+	const store = createNotificationStore();
+	store.add({ ...notif({ key: "old", alert: false }), conversation: null });
+	store.add({ ...notif({ key: "v1" }), conversation: null, alert: null });
+	store.add({ ...notif({ key: "new", alert: true }), conversation: null });
+	assert.equal(store.get().items.length, 3);
+	assert.deepEqual(store.get().items.filter((item) => !item.read).map((item) => item.key).sort(), ["new", "v1"]);
+});

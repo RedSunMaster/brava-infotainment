@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import { alpha, type Theme } from "@mui/material/styles";
 import CloseRounded from "@mui/icons-material/CloseRounded";
@@ -134,7 +134,7 @@ function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean
 					<Typography sx={{ flexShrink: 0, fontSize: 20, color: "text.secondary" }}>{timeAgo(item.time)}</Typography>
 				</Box>
 				<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{subtitle(item).replace(/ · [^·]+$/, "")}</Typography>
-				{!open && !quiet && item.text && <Typography noWrap sx={{ fontSize: 23, color: item.read ? "text.secondary" : "text.primary" }}>{item.text}</Typography>}
+				{!open && !quiet && item.text && <Typography noWrap sx={{ fontSize: 23, color: item.read ? "text.secondary" : "text.primary" }}>{item.messages[item.messages.length - 1]?.me ? `You: ${item.text}` : item.text}</Typography>}
 			</Box>
 		</DriveButton>
 		{open && <Box sx={{ px: 2, pb: 2, display: "grid", gap: 1.5 }}>
@@ -167,8 +167,9 @@ interface Props {
 /** Everything from the phone, newest first. Tap one to see it in full, hear it, reply, or dismiss it on the phone too. */
 export default function PhoneNotifications({ open, onClose, quiet = false, onRead }: Props) {
 	const phone = usePhoneLink();
-	// Heard ones are marked read on the phone once the driver has finished with the list, not while it is open.
-	useEffect(() => { if (!open) phone.settleAll(); }, [open]);
+	// Heard ones are marked read on the phone once the driver has finished with the list (when it closes), not while it is open.
+	const wasOpen = useRef(open);
+	useEffect(() => { if (wasOpen.current && !open) phone.settleAll(); wasOpen.current = open; }, [open]);
 	if (!phone.available || !open) return null;
 	return <Box role="region" aria-label="Phone notifications" data-map-obstruction sx={(theme: Theme) => ({ position: "fixed", top: 196, left: 24, right: 24, zIndex: 40, maxHeight: "calc(100vh - 460px)", display: "flex", flexDirection: "column", overflow: "hidden", bgcolor: alpha(theme.palette.background.paper, 0.98), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8 })}>
 		<Box sx={{ display: "flex", alignItems: "center", gap: 1, pl: 2.5, pr: 1, py: 1 }}>

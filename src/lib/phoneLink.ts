@@ -181,9 +181,11 @@ export function createNotificationStore(options: { max?: number; isAllowed?: (ap
 		add(notification: PhoneNotification): StoredNotification | null {
 			if (options.isAllowed && !options.isAllowed(notification.app)) return null;
 			// An update that the phone does not alert for (the driver's own reply showing up, an unchanged re-post) keeps
-			// whether it had been read; anything new is unread again.
+			// whether it had been read; anything new is unread again. A version 1 phone does not say, so compare the newest message.
 			const before = items.find((item) => item.key === notification.key);
-			const stored: StoredNotification = { ...notification, read: before ? before.read && notification.alert !== true && sameNewest(before, notification) : false };
+			// One the phone does not alert for, arriving for the first time, was already on the phone (sent again as the link came
+			// up): it is listed but does not count as new, or every start of the car would show a count of old ones.
+			const stored: StoredNotification = { ...notification, read: before ? before.read && (notification.alert === false || (notification.alert === null && sameNewest(before, notification))) : notification.alert === false };
 			items = [stored, ...items.filter((item) => item.key !== notification.key)].sort((a, b) => b.time - a.time).slice(0, max);
 			commit();
 			return stored;
