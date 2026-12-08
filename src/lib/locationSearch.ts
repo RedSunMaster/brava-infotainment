@@ -460,6 +460,17 @@ export function searchUrls(
 	};
 }
 
+interface OfflineSearchBridge { search(query: string, position: Coordinates): Promise<PhotonResponse> }
+/**
+ * Places from the offline maps on this computer (Settings, System), or null where they are not set up. The first search after
+ * starting can take about 15 seconds while the offline search starts.
+ */
+export async function searchOffline(query: string, position: Coordinates): Promise<LocationResult[] | null> {
+	const bridge = typeof window === "undefined" ? undefined : (window as unknown as { electronOfflineMaps?: OfflineSearchBridge }).electronOfflineMaps;
+	if (!bridge) return null;
+	return photonResults(await bridge.search(query.trim(), position));
+}
+
 export async function searchLocations(
 	query: string,
 	position: Coordinates,
@@ -558,10 +569,14 @@ export async function searchLocations(
 		businesses(),
 	]);
 	if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
-	if (addresses.status === "rejected" && places.status === "rejected")
+	if (addresses.status === "rejected" && places.status === "rejected") {
+		const offline = await searchOffline(query, position).catch((): null => null);
+		if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
+		if (offline) return { results: mergeResults([], offline, query), warning: "No internet: searching offline maps." };
 		throw new Error(
 			"Search could not connect. Check your internet and try again.",
 		);
+	}
 	return {
 		results: mergeResults(
 			addresses.status === "fulfilled" ? mapboxResults(addresses.value) : [],

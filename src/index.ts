@@ -21,6 +21,13 @@ import { registerLocalMusicIpc } from "./localMusicMain";
 import { registerMusicDownloadIpc } from "./musicDownloadMain";
 import { registerDownloaderSetupIpc } from "./downloaderSetupMain";
 import { registerRemoteDestinationIpc } from "./remoteDestinationMain";
+import { registerOfflineMapsIpc } from "./offlineMapsMain";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "net";
+
+// Node tries each of a server's addresses for only 250 ms before moving on to the next. From the car, servers in Europe take
+// longer than that to answer (Geofabrik: about 370 ms over home Wi-Fi, more on a phone hotspot), so every address was given up on
+// just before it would have connected and downloads failed with ETIMEDOUT while curl worked. Wait longer for each.
+setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
@@ -162,6 +169,7 @@ registerLocalMusicIpc();
 registerMusicDownloadIpc();
 registerDownloaderSetupIpc();
 registerRemoteDestinationIpc();
+registerOfflineMapsIpc();
 
 // ── App lifecycle (quit via renderer) ────────────────────────────────────────
 ipcMain.on("app-quit", () => app.quit());
