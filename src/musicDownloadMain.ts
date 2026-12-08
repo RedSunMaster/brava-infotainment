@@ -1,10 +1,12 @@
 import { app, ipcMain, net } from "electron";
 import { spawn } from "child_process";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises";
-import { join } from "path";
+import { dirname, join } from "path";
 import { randomUUID } from "crypto";
 import { parsePlaylist, type LocalPlaylist } from "./localMusicMain";
 import { downloaderCommand } from "./downloaderSetupMain";
+// eslint-disable-next-line import/no-unresolved
+import driverSource from "./musicDownloadDriver.py?raw";
 
 interface DownloadTrack { name: string; artists: string; durationMs: number; uri: string }
 interface Source { kind: "playlist" | "album" | "liked"; id: string; name: string }
@@ -14,13 +16,26 @@ let activeChild: { kill: () => unknown } | null = null;
 let resuming = false;
 let quitting = false;
 const IDLE_LIMIT_MS = 10 * 60 * 1000;
-/** Songs handed to CSVMusic at a time. Its silent search of one part takes a minute or two, well inside the idle limit. */
+/** Songs handed to the driver at a time. Each part is joined into the playlist as soon as it finishes. */
 const PART_SIZE = 50;
 const MAX_EMPTY_PARTS = 3;
 /** How often a download that lost the network checks whether it is back. */
 const NETWORK_CHECK_MS = 15_000;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const root = () => join(app.getPath("userData"), "offline-music");
+/** "low" downloads YouTube's 48 kbps audio instead of its 130 kbps audio: about 1.3 MB a song instead of 3.5 MB. */
+export type DownloadQuality = "normal" | "low";
+const qualityFile = () => join(app.getPath("userData"), "downloader", "quality.json");
+async function readQuality(): Promise<DownloadQuality> {
+ try { return JSON.parse(await readFile(qualityFile(), "utf8")).quality === "low" ? "low" : "normal"; } catch { return "normal"; }
+}
+/** Brava's driver for CSVMusic is written beside the downloader's Python each time a part starts, so it matches this build. */
+async function writeDriver(): Promise<string> {
+ const file = join(app.getPath("userData"), "downloader", "brava_download.py");
+ await mkdir(dirname(file), { recursive: true });
+ await writeFile(file, driverSource, "utf8");
+ return file;
+}
 // A finished download is saved beside its files, so it can still be imported if the app restarted before the library saved it.
 async function findUnimported(): Promise<Job | null> {
  try {
@@ -96,6 +111,12 @@ export function registerMusicDownloadIpc() {
   activeChild?.kill();
   void markStopped(job.id);
  });
+ ipcMain.handle("music-download:quality", () => readQuality());
+ ipcMain.handle("music-download:set-quality", async (_event, quality: unknown) => {
+  if (quality !== "normal" && quality !== "low") return;
+  await mkdir(dirname(qualityFile()), { recursive: true });
+  await writeFile(qualityFile(), JSON.stringify({ quality }), "utf8");
+ });
  ipcMain.handle("music-download:storage", async () => {
   const sizes: Record<string, number> = {};
   for (const id of await downloadIds()) sizes[id] = await folderSize(join(root(), id)).catch(() => 0);
@@ -132,11 +153,11 @@ export function splitParts<T>(items: T[], size = PART_SIZE): T[][] {
 }
 
 interface PartResult { code: number | null; started: boolean; output: string }
-/** Runs CSVMusic on one part. Its progress is shown with the part number when there is more than one. */
-function runPart(active: Job, csv: string, out: string, label: string): Promise<PartResult> {
+/** Runs the driver on one part. Its progress is shown with the part number when there is more than one. */
+function runPart(active: Job, driver: string, csv: string, out: string, label: string, quality: DownloadQuality): Promise<PartResult> {
  return new Promise(resolve => {
   const { python, env } = downloaderCommand();
-  const child = spawn(python, ["-u", "-m", "csvmusic.download_csv", "--csv", csv, "--out", out, "--format", "mp3"], { windowsHide: true, env });
+  const child = spawn(python, ["-u", driver, "--csv", csv, "--out", out, "--quality", quality], { windowsHide: true, env });
   let output = "";
   let started = true;
   activeChild = child;
@@ -153,10 +174,9 @@ function runPart(active: Job, csv: string, out: string, label: string): Promise<
 }
 
 /**
- * CSVMusic looks up every song on YouTube Music before it downloads any, without printing anything, and only writes the
- * playlist at the end. On a big playlist that silent search outlasts the idle limit (or hits YouTube's rate limits), and
- * nothing is saved. So the playlist is downloaded in parts: each part reports progress soon, keeps its songs if a later
- * part fails, and the parts are joined in order at the end.
+ * The playlist is downloaded in parts of 50 songs: a part keeps its songs if a later part fails, a restart carries on
+ * from the part it was on, and the parts are joined in order at the end. Inside a part the driver (musicDownloadDriver.py)
+ * saves each song as it goes and skips the ones an interrupted run already saved.
  */
 async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]) {
  const parts = splitParts(tracks);
@@ -166,21 +186,23 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
  for (let index = 0; index < parts.length && active.state === "running"; index++) {
   const label = parts.length > 1 ? `Part ${index + 1} of ${parts.length}: ` : "";
   const out = partDir(index);
-  // A part that finished before the app was closed is kept; an interrupted one is started again from scratch.
+  // A part that finished before the app was closed is kept; an interrupted one carries on with the songs it has not saved.
   if (await exists(join(out, "part-done"))) continue;
   const csv = join(out, "playlist.csv");
-  try { if (parts.length > 1) await rm(out, { recursive: true, force: true }); await mkdir(out, { recursive: true }); await writeFile(csv, playlistCsv(parts[index]), "utf8"); }
+  let driver: string;
+  try { await mkdir(out, { recursive: true }); await writeFile(csv, playlistCsv(parts[index]), "utf8"); driver = await writeDriver(); }
   catch { return fail("Could not create the download folder."); }
   if (active.state !== "running") return;
-  active.message = `${label}Starting CSVMusic…`;
-  const result = await runPart(active, csv, out, label);
+  active.message = `${label}Starting the download…`;
+  const result = await runPart(active, driver, csv, out, label, await readQuality());
   output = result.output;
   if (quitting) return;
   if (!result.started) return fail("Could not start CSVMusic. Install it in Settings > System.");
   if (active.state !== "running") { if (active.message !== "Download cancelled.") await markStopped(active.id); return; }
   const found = (await partSongs(out)).length;
-  // The network dropped (out of range, car switched to another network): wait for it and do this part again.
-  if (!found && !isOnline()) {
+  // The network dropped (out of range, car switched to another network): wait for it and do this part again. The songs it
+  // saved are kept, so only the rest are downloaded.
+  if (result.code !== 0 && !isOnline()) {
    active.message = `${label}Waiting for a network connection to continue…`;
    while (active.state === "running" && !isOnline()) await wait(NETWORK_CHECK_MS);
    index--;

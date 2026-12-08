@@ -19,6 +19,7 @@ const originalRequire = loaded.require.bind(loaded);
 loaded.require = name => {
  if (name === "electron") return { app: { getPath: () => testDir }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
  if (name === "child_process") return { spawn: (_python, args) => { child = new EventEmitter(); child.args = args; spawned.push(child); child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", null)); }; child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); return child; } };
+ if (name === "./musicDownloadDriver.py?raw") return { __esModule: true, default: "# Brava driver" };
  if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
  if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
  return originalRequire(name);
@@ -31,6 +32,11 @@ loaded.exports.registerMusicDownloadIpc();
  assert.equal(job.state, "running");
  await waitFor(() => spawned.length === 1, "CSVMusic to start");
  const dir = path.join(testDir, "offline-music", job.id);
+ // Brava's driver is written beside the downloader and run with the saved quality (normal until changed).
+ assert.equal(child.args[1], path.join(testDir, "downloader", "brava_download.py"));
+ assert.equal(fs.readFileSync(child.args[1], "utf8"), "# Brava driver");
+ assert.equal(child.args[child.args.indexOf("--quality") + 1], "normal");
+ assert.equal(await handlers["music-download:quality"](), "normal");
  assert.match(fs.readFileSync(path.join(dir, "playlist.csv"), "utf8"), /"A ""song"", yes"/);
  await assert.rejects(handlers["music-download:start"]({}, "Other", [track]), /already downloading/);
  fs.mkdirSync(path.join(dir, "Playlist"));
@@ -64,6 +70,10 @@ loaded.exports.registerMusicDownloadIpc();
  assert.ok(!fs.existsSync(dir));
  await handlers["music-download:clear"]();
  assert.deepEqual(await handlers["music-download:storage"](), {});
+ // Data saver applies to the parts started after it is chosen; anything else is ignored.
+ await handlers["music-download:set-quality"]({}, "low");
+ await handlers["music-download:set-quality"]({}, "best");
+ assert.equal(await handlers["music-download:quality"](), "low");
  // A big playlist is downloaded in parts of 50, in order, and the songs of every part are joined.
  spawned = [];
  const many = Array.from({ length: 120 }, (_, i) => ({ ...track, name: `Song ${i}`, uri: `spotify:track:${i}` }));
@@ -73,6 +83,7 @@ loaded.exports.registerMusicDownloadIpc();
   await waitFor(() => spawned.length === part, `part ${part}`);
   const out = child.args[child.args.indexOf("--out") + 1];
   assert.equal(out, path.join(bigDir, `part-00${part}`));
+  assert.equal(child.args[child.args.indexOf("--quality") + 1], "low");
   const rows = fs.readFileSync(child.args[child.args.indexOf("--csv") + 1], "utf8").trim().split("\r\n").length - 1;
   assert.equal(rows, part < 3 ? 50 : 20);
   child.stdout.emit("data", Buffer.from("Matched: 50 | Skipped: 0\n"));
