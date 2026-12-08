@@ -87,6 +87,13 @@ import { ipcRenderer } from "electron";
  status: () => ipcRenderer.invoke("downloader:status"),
  install: () => ipcRenderer.invoke("downloader:install"),
 };
+(window as any).electronOfflineMaps = {
+	status: () => ipcRenderer.invoke("offline-maps:status"),
+	install: (parts?: string[]) => ipcRenderer.invoke("offline-maps:install", parts),
+	cancel: () => ipcRenderer.invoke("offline-maps:cancel"),
+	remove: () => ipcRenderer.invoke("offline-maps:remove"),
+	search: (query: string, position: [number, number]) => ipcRenderer.invoke("offline-maps:search", query, position),
+};
 (window as any).electronMusicDownload = {
  start: (name: string, tracks: unknown[], source?: unknown) => ipcRenderer.invoke("music-download:start", name, tracks, source),
  storage: () => ipcRenderer.invoke("music-download:storage"),

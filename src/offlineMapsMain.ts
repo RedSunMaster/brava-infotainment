@@ -1,0 +1,490 @@
+/**
+ * Offline maps, set up by the car itself from Settings with no administrator password (see src/lib/offlineMaps.ts for what is
+ * downloaded). Everything lives in `<userData>/offline-maps`:
+ *
+ *   routing/  Valhalla's routing tiles for New Zealand, built here from the OpenStreetMap download (about 4 minutes on the car)
+ *   map/      the New Zealand part of the Protomaps world map, as one .pmtiles file
+ *   search/   Photon (a Java program) and its New Zealand search index
+ *   venv/     a private Python environment with pyvalhalla (Valhalla's programs), on the downloader's private Python
+ *   bin/      the pmtiles tool; java/ a Java runtime, only if the computer has no Java 21 or newer
+ *
+ * Each part is built beside the one in use and swapped in at the end, so an update that fails or is cancelled leaves the old data
+ * working. The routing server runs whenever its data is there; the search server (about 440 MB of memory) starts only when an
+ * offline search needs it and stops again after a while unused.
+ */
+import { app, ipcMain } from "electron";
+import { spawn, type ChildProcess } from "child_process";
+import { createReadStream, createWriteStream, existsSync } from "fs";
+import { mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from "fs/promises";
+import { join } from "path";
+import { Readable } from "stream";
+import { pipeline } from "stream/promises";
+import { createZstdDecompress } from "zlib";
+import { ensurePython } from "./downloaderSetupMain";
+import {
+	MAP_MAX_ZOOM, NEEDED_BYTES, NZ_BBOX, OSM_URL, PARTS, PHOTON_DUMP_URL, PHOTON_JAR_URL, PHOTON_PORT, PROTOMAPS_BUILDS_URL, VALHALLA_PORT,
+	javaMajor, latestProtomapsBuild, photonQuery, pmtilesAsset, type OfflineMapsStatus, type OfflinePart,
+} from "./lib/offlineMaps";
+
+const windows = process.platform === "win32";
+/** The pyvalhalla release this was tested with on the car (its programs and tile format). */
+const PYVALHALLA = "pyvalhalla==3.9.3";
+const PHOTON_IDLE_MS = 15 * 60 * 1000;
+const PHOTON_START_MS = 60 * 1000;
+/** A build step that prints nothing for this long has hung. Photon's import is quiet for a few minutes at a time. */
+const IDLE_LIMIT_MS = 20 * 60 * 1000;
+
+const root = () => join(app.getPath("userData"), "offline-maps");
+const venvDir = () => join(root(), "venv");
+const venvPython = () => join(venvDir(), windows ? "Scripts/python.exe" : "bin/python");
+const venvScript = (name: string) => join(venvDir(), windows ? `Scripts/${name}.exe` : `bin/${name}`);
+const routingDir = () => join(root(), "routing");
+const routingConfig = () => join(routingDir(), "valhalla.json");
+const tilesFile = () => join(routingDir(), "tiles.tar");
+const mapFile = () => join(root(), "map", "new-zealand.pmtiles");
+const searchDir = () => join(root(), "search");
+const photonJar = () => join(searchDir(), "photon.jar");
+const photonData = () => join(searchDir(), "photon_data");
+const marker = () => join(root(), "ready.json");
+
+interface Marker { routing?: { updated: number; bin: string }; map?: { updated: number }; search?: { updated: number; java: string } }
+async function readMarker(): Promise<Marker> {
+	try { return JSON.parse(await readFile(marker(), "utf8")) as Marker; } catch { return {}; }
+}
+async function updateMarker(change: (current: Marker) => Marker): Promise<void> {
+	await mkdir(root(), { recursive: true });
+	const next = change(await readMarker());
+	await writeFile(`${marker()}.tmp`, JSON.stringify(next), "utf8");
+	await rename(`${marker()}.tmp`, marker());
+}
+
+// ── Running programs ─────────────────────────────────────────────────────────
+
+let installing = false;
+let currentPart: OfflinePart | undefined;
+let step = "";
+let failure = "";
+let cancel: AbortController | undefined;
+const report = (text: string) => { step = text; };
+
+/**
+ * Runs a program and resolves with what it printed; rejects with its last line when it fails or is cancelled. Long builds run at
+ * a lower priority on Linux, so the app stays smooth while they work.
+ */
+function run(command: string, args: string[], options: { signal?: AbortSignal; onLine?: (line: string) => void; stdin?: NodeJS.ReadableStream; low?: boolean; cwd?: string; /** Resolve with all of standard output instead. */ stdout?: boolean } = {}): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const [file, fileArgs] = options.low && !windows ? ["nice", ["-n", "10", command, ...args]] : [command, args];
+		const child = spawn(file, fileArgs, { windowsHide: true, cwd: options.cwd, stdio: [options.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
+		let output = "";
+		let stdout = "";
+		if (options.stdout) child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+		let idle: NodeJS.Timeout | undefined;
+		const stop = () => child.kill();
+		const watch = () => { clearTimeout(idle); idle = setTimeout(stop, IDLE_LIMIT_MS); };
+		// Valhalla colours its log lines; the colour codes would show in Settings as stray characters.
+		// eslint-disable-next-line no-control-regex
+		const lastLine = () => output.trim().split(/\r?\n/).pop()?.replace(/\u001b\[[0-9;]*m/g, "").trim().slice(0, 250) ?? "";
+		const collect = (chunk: Buffer) => { watch(); output = (output + chunk.toString("utf8")).slice(-20000); options.onLine?.(lastLine()); };
+		watch();
+		options.signal?.addEventListener("abort", stop, { once: true });
+		child.stdout?.on("data", collect);
+		child.stderr?.on("data", collect);
+		if (options.stdin && child.stdin) {
+			// The program may stop reading early (it failed); its own exit code then says what happened.
+			child.stdin.on("error", (): void => undefined);
+			pipeline(options.stdin, child.stdin).catch((): void => undefined);
+		}
+		const done = () => { clearTimeout(idle); options.signal?.removeEventListener("abort", stop); };
+		child.on("error", (error) => { done(); reject(error); });
+		child.on("close", (code) => {
+			done();
+			if (options.signal?.aborted) reject(new Error("Cancelled."));
+			else if (code === 0) resolve(options.stdout ? stdout : output.trim());
+			else reject(new Error(lastLine() || `${command} stopped without saying why.`));
+		});
+	});
+}
+
+/**
+ * Downloads a file, carrying on from where an earlier attempt stopped. The part already downloaded is kept only while the file
+ * on the server is the same one (If-Range), since these "latest" files are replaced every week or so.
+ */
+async function download(url: string, file: string, label: string, signal: AbortSignal): Promise<void> {
+	const part = `${file}.part`;
+	const tagFile = `${file}.part.tag`;
+	await mkdir(join(file, ".."), { recursive: true });
+	let have = 0;
+	let tag = "";
+	try { have = (await stat(part)).size; tag = await readFile(tagFile, "utf8"); } catch { have = 0; }
+	const headers: Record<string, string> = {};
+	if (have > 0 && tag) { headers.Range = `bytes=${have}-`; headers["If-Range"] = tag; }
+	const response = await fetch(url, { headers, signal });
+	if (!response.ok || !response.body) throw new Error(`Could not download ${label.toLowerCase()} (${response.status}). Check the internet connection.`);
+	const resumed = response.status === 206;
+	if (!resumed) have = 0;
+	const total = have + (Number(response.headers.get("content-length")) || 0);
+	const nextTag = response.headers.get("etag") || response.headers.get("last-modified") || "";
+	await writeFile(tagFile, nextTag, "utf8");
+	let received = have;
+	const body = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
+	body.on("data", (chunk: Buffer) => {
+		received += chunk.length;
+		report(`${label}… ${Math.round(received / 1e6)}${total > have ? ` of ${Math.round(total / 1e6)}` : ""} MB`);
+	});
+	await pipeline(body, createWriteStream(part, { flags: resumed ? "a" : "w" }), { signal });
+	await rename(part, file);
+	await rm(tagFile, { force: true });
+}
+
+/** Unpacks a .tar.gz or .zip (Windows 10 and later ship bsdtar, which reads both; it is called by path so Git's tar is not used). */
+async function unpack(archive: string, into: string): Promise<void> {
+	await rm(into, { recursive: true, force: true });
+	await mkdir(into, { recursive: true });
+	const tar = windows ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+	await run(tar, ["-xf", archive, "-C", into]);
+}
+
+async function dirBytes(path: string): Promise<number> {
+	try {
+		const info = await stat(path);
+		if (!info.isDirectory()) return info.size;
+		let total = 0;
+		for (const name of await readdir(path)) total += await dirBytes(join(path, name));
+		return total;
+	} catch { return 0; }
+}
+
+// ── Routing (Valhalla) ───────────────────────────────────────────────────────
+
+/** Valhalla's settings for tiles in `dir`, answering on this computer only. */
+function routingSettings(base: Record<string, any>, dir: string): Record<string, any> {
+	const config = structuredClone(base);
+	config.mjolnir.tile_dir = join(dir, "tiles");
+	config.mjolnir.tile_extract = join(dir, "tiles.tar");
+	config.mjolnir.admin = join(dir, "admins.sqlite");
+	// pyvalhalla has no time zone builder; without one Valhalla treats times as local, which is right for New Zealand.
+	config.mjolnir.timezone = join(dir, "timezones.sqlite");
+	config.mjolnir.concurrency = 2;
+	config.httpd.service.listen = `tcp://127.0.0.1:${VALHALLA_PORT}`;
+	return config;
+}
+
+async function installRouting(signal: AbortSignal): Promise<void> {
+	const python = await ensurePython(report);
+	if (!existsSync(venvPython())) {
+		report("Creating a private Python environment…");
+		await run(python, ["-m", "venv", venvDir()], { signal });
+	}
+	report("Installing Valhalla…");
+	await run(venvPython(), ["-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", PYVALHALLA], { signal, onLine: line => report(`Installing Valhalla… ${line}`) });
+	// pyvalhalla's own launchers only work with their folder on PATH, so its programs are run from where they are installed.
+	const bin = (await run(venvPython(), ["-c", "import os, valhalla; print(os.path.join(os.path.dirname(valhalla.__file__), 'bin'))"])).split(/\r?\n/).pop() as string;
+	const program = (name: string) => join(bin, windows ? `${name}.exe` : name);
+
+	const osm = join(root(), "osm", "new-zealand.osm.pbf");
+	if (!existsSync(osm)) await download(OSM_URL, osm, "Downloading New Zealand's roads", signal);
+
+	const work = join(root(), "routing-new");
+	await rm(work, { recursive: true, force: true });
+	await mkdir(join(work, "tiles"), { recursive: true });
+	const base = JSON.parse(await run(venvScript("valhalla_build_config"), [], { signal, stdout: true })) as Record<string, any>;
+	const config = join(work, "valhalla.json");
+	await writeFile(config, JSON.stringify(routingSettings(base, work)), "utf8");
+	report("Building routing: regions…");
+	await run(program("valhalla_build_admins"), ["-c", config, osm], { signal, low: true });
+	report("Building routing: roads (about 5 minutes)…");
+	let stage = "";
+	await run(program("valhalla_build_tiles"), ["-c", config, osm], {
+		signal, low: true,
+		onLine: line => { const found = /Parsing|Building|Enhancing|Validating|Constructing|Creating|Filtering|Adding/i.exec(line); if (found) { stage = line.replace(/^.*\] ?/, "").slice(0, 60); report(`Building routing: ${stage}`); } },
+	});
+	report("Building routing: packing…");
+	await run(venvScript("valhalla_build_extract"), ["-c", config, "-v"], { signal, low: true });
+	await rm(join(work, "tiles"), { recursive: true, force: true });
+	if (!existsSync(join(work, "tiles.tar"))) throw new Error("The routing build finished without any tiles.");
+
+	report("Switching to the new routing…");
+	await stopRouting();
+	await rm(routingDir(), { recursive: true, force: true });
+	await rename(work, routingDir());
+	await writeFile(routingConfig(), JSON.stringify(routingSettings(base, routingDir())), "utf8");
+	await rm(osm, { force: true });
+	await updateMarker(current => ({ ...current, routing: { updated: Date.now(), bin } }));
+	void startRouting();
+}
+
+let routingChild: ChildProcess | undefined;
+let routingWanted = false;
+let routingRestarts = 0;
+
+async function answers(url: string): Promise<boolean> {
+	try { return (await fetch(url, { signal: AbortSignal.timeout(1500) })).ok; } catch { return false; }
+}
+
+/**
+ * The servers outlive the app when it is killed rather than quit (the updater and the kiosk do that), and the next copy of the
+ * app finds them still answering. Their process ids are kept so that copy can still stop them before replacing their data.
+ */
+const pidFile = (name: string) => join(root(), `${name}.pid`);
+async function remember(name: string, child: ChildProcess): Promise<void> {
+	if (child.pid) await writeFile(pidFile(name), String(child.pid), "utf8").catch((): void => undefined);
+}
+async function stopLeftover(name: string, program: string): Promise<void> {
+	let pid: number;
+	try { pid = Number(await readFile(pidFile(name), "utf8")); } catch { return; }
+	await rm(pidFile(name), { force: true });
+	if (!Number.isInteger(pid) || pid <= 0) return;
+	// Only a process that is still that server: the id may since have been given to something else.
+	if (!windows) {
+		try { if (!(await readFile(`/proc/${pid}/cmdline`, "utf8")).includes(program)) return; } catch { return; }
+	}
+	await stopPid(pid);
+}
+
+/** Asks a process to stop, then forces it after a few seconds: valhalla_service ignores the polite request (SIGTERM). */
+async function stopPid(pid: number): Promise<void> {
+	const gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+	for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+		try { process.kill(pid, signal); } catch { return; }
+		for (let i = 0; i < 12; i++) {
+			if (gone()) return;
+			await new Promise(resolve => setTimeout(resolve, 250));
+		}
+	}
+}
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
+	if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+	const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+	await Promise.race([exited, stopPid(child.pid).then(() => exited)]);
+}
+
+/** Starts the routing server if its data is there. One left running by an earlier copy of the app (killed, not quit) is used as it is. */
+async function startRouting(): Promise<void> {
+	routingWanted = true;
+	if (routingChild) return;
+	const info = (await readMarker()).routing;
+	if (!info || !existsSync(tilesFile()) || !existsSync(routingConfig())) return;
+	if (await answers(`http://127.0.0.1:${VALHALLA_PORT}/status`)) return;
+	const child = spawn(join(info.bin, windows ? "valhalla_service.exe" : "valhalla_service"), [routingConfig(), "1"], { windowsHide: true, stdio: "ignore" });
+	routingChild = child;
+	void remember("routing", child);
+	const started = Date.now();
+	child.on("error", (error) => console.error("Offline routing could not start:", error.message));
+	child.on("exit", () => {
+		if (routingChild === child) routingChild = undefined;
+		if (!routingWanted) return;
+		// A crash soon after starting is counted; one after a long run starts the count again.
+		routingRestarts = Date.now() - started > 60_000 ? 1 : routingRestarts + 1;
+		if (routingRestarts <= 5) setTimeout(() => { void startRouting(); }, 2000 * routingRestarts);
+	});
+}
+
+async function stopRouting(): Promise<void> {
+	routingWanted = false;
+	const child = routingChild;
+	routingChild = undefined;
+	await stopChild(child);
+	await stopLeftover("routing", "valhalla_service");
+}
+
+// ── Map (Protomaps) ──────────────────────────────────────────────────────────
+
+async function pmtilesTool(signal: AbortSignal): Promise<string> {
+	const tool = join(root(), "bin", windows ? "pmtiles.exe" : "pmtiles");
+	if (existsSync(tool)) return tool;
+	report("Downloading the map tool…");
+	const response = await fetch("https://api.github.com/repos/protomaps/go-pmtiles/releases/latest", { headers: { Accept: "application/vnd.github+json" }, signal });
+	if (!response.ok) throw new Error(`Could not reach GitHub for the map tool (${response.status}).`);
+	const release = await response.json() as { tag_name: string; assets: { name: string; browser_download_url: string }[] };
+	const name = pmtilesAsset(release.tag_name);
+	const asset = release.assets.find(item => item.name === name);
+	if (!asset) throw new Error(`There is no map tool for this computer (${process.platform} ${process.arch}).`);
+	// Not inside bin/: unpacking empties that folder first.
+	const archive = join(root(), asset.name);
+	await download(asset.browser_download_url, archive, "Downloading the map tool", signal);
+	await unpack(archive, join(root(), "bin"));
+	await rm(archive, { force: true });
+	if (!existsSync(tool)) throw new Error("The map tool download did not have the tool in it.");
+	return tool;
+}
+
+async function installMap(signal: AbortSignal): Promise<void> {
+	const tool = await pmtilesTool(signal);
+	report("Finding the newest map…");
+	const builds = await fetch(PROTOMAPS_BUILDS_URL, { signal }).then(response => response.ok ? response.json() : null).catch((): null => null);
+	const build = latestProtomapsBuild(builds);
+	if (!build) throw new Error("Could not find the newest map. Check the internet connection.");
+	const next = join(root(), "map", "new-zealand.new.pmtiles");
+	await mkdir(join(root(), "map"), { recursive: true });
+	await rm(next, { force: true });
+	report("Downloading the map (about 300 MB)…");
+	await run(tool, ["extract", `https://build.protomaps.com/${build}`, next, `--bbox=${NZ_BBOX.join(",")}`, `--maxzoom=${MAP_MAX_ZOOM}`], {
+		signal,
+		onLine: line => { const sizes = /transferred ([\d.]+ \w+)/i.exec(line); report(sizes ? `Downloading the map… ${sizes[1]}` : "Downloading the map…"); },
+	});
+	await rename(next, mapFile());
+	await updateMarker(current => ({ ...current, map: { updated: Date.now() } }));
+}
+
+// ── Search (Photon) ──────────────────────────────────────────────────────────
+
+/** A Java 21 or newer: the computer's own, or one downloaded into the offline maps folder. */
+async function ensureJava(signal: AbortSignal): Promise<string> {
+	const own = join(root(), "java", "bin", windows ? "java.exe" : "java");
+	for (const java of ["java", own]) {
+		try { if ((javaMajor(await run(java, ["-version"])) ?? 0) >= 21) return java; } catch { /* Not there: try the next. */ }
+	}
+	const os = windows ? "windows" : process.platform === "darwin" ? "mac" : "linux";
+	const cpu = process.arch === "arm64" ? "aarch64" : "x64";
+	const archive = join(root(), windows ? "java.zip" : "java.tar.gz");
+	await download(`https://api.adoptium.net/v3/binary/latest/21/ga/${os}/${cpu}/jre/hotspot/normal/eclipse`, archive, "Downloading Java", signal);
+	const unpacked = join(root(), "java-unpacking");
+	await unpack(archive, unpacked);
+	const [top] = await readdir(unpacked);
+	if (!top) throw new Error("The Java download was empty.");
+	await rm(join(root(), "java"), { recursive: true, force: true });
+	await rename(join(unpacked, top), join(root(), "java"));
+	await rm(unpacked, { recursive: true, force: true });
+	await rm(archive, { force: true });
+	return own;
+}
+
+async function installSearch(signal: AbortSignal): Promise<void> {
+	const java = await ensureJava(signal);
+	await mkdir(searchDir(), { recursive: true });
+	if (!existsSync(photonJar())) await download(PHOTON_JAR_URL, photonJar(), "Downloading Photon", signal);
+	const dump = join(searchDir(), "new-zealand.jsonl.zst");
+	if (!existsSync(dump)) await download(PHOTON_DUMP_URL, dump, "Downloading New Zealand's places", signal);
+	const work = join(root(), "search-new");
+	await rm(work, { recursive: true, force: true });
+	report("Building search (about 15 minutes)…");
+	// Photon reads the dump as plain text; it is unpacked on the way in rather than stored unpacked (about 2 GB).
+	let documents = 0;
+	const output = await run(java, ["-Xmx1g", "-jar", photonJar(), "import", "-import-file", "-", "-languages", "en,mi", "-data-dir", work], {
+		signal, low: true, stdin: createReadStream(dump).pipe(createZstdDecompress()),
+		onLine: line => { const count = /Imported (\d+)/i.exec(line); if (count) { documents = Number(count[1]); report(`Building search… ${documents.toLocaleString("en-NZ")} places`); } },
+	});
+	const finished = /Finished import of (\d+)/i.exec(output);
+	if (!finished || Number(finished[1]) === 0) throw new Error("Search was built without any places in it. Try again later.");
+	report("Switching to the new search…");
+	await stopPhoton();
+	await rm(photonData(), { recursive: true, force: true });
+	await rename(join(work, "photon_data"), photonData());
+	await rm(work, { recursive: true, force: true });
+	await rm(dump, { force: true });
+	await updateMarker(current => ({ ...current, search: { updated: Date.now(), java } }));
+}
+
+let photonChild: ChildProcess | undefined;
+let photonStarting: Promise<void> | undefined;
+let photonIdle: NodeJS.Timeout | undefined;
+
+/** Makes sure the search server is answering, starting it if needed (it takes about 15 seconds on the car). */
+async function ensurePhoton(): Promise<void> {
+	const url = `http://127.0.0.1:${PHOTON_PORT}/api?q=a&limit=1`;
+	clearTimeout(photonIdle);
+	photonIdle = setTimeout(() => { void stopPhoton(); }, PHOTON_IDLE_MS);
+	if (await answers(url)) return;
+	if (photonStarting) return photonStarting;
+	const java = (await readMarker()).search?.java;
+	if (!java || !existsSync(photonData())) throw new Error("Offline search is not downloaded. Set it up in Settings, System.");
+	photonStarting = (async () => {
+		if (!photonChild) {
+			const child = spawn(java, ["-Xmx384m", "-jar", photonJar(), "serve", "-data-dir", searchDir(), "-listen-ip", "127.0.0.1", "-listen-port", String(PHOTON_PORT)], { windowsHide: true, stdio: "ignore" });
+			photonChild = child;
+			void remember("search", child);
+			child.on("exit", () => { if (photonChild === child) photonChild = undefined; });
+			child.on("error", (error) => console.error("Offline search could not start:", error.message));
+		}
+		const until = Date.now() + PHOTON_START_MS;
+		while (Date.now() < until) {
+			if (await answers(url)) return;
+			if (!photonChild) throw new Error("Offline search stopped while starting.");
+			await new Promise(resolve => setTimeout(resolve, 500));
+		}
+		throw new Error("Offline search took too long to start.");
+	})().finally(() => { photonStarting = undefined; });
+	return photonStarting;
+}
+
+async function stopPhoton(): Promise<void> {
+	clearTimeout(photonIdle);
+	const child = photonChild;
+	photonChild = undefined;
+	await stopChild(child);
+	await stopLeftover("search", "photon.jar");
+}
+
+// ── Settings ─────────────────────────────────────────────────────────────────
+
+const installers: Record<OfflinePart, (signal: AbortSignal) => Promise<void>> = { routing: installRouting, map: installMap, search: installSearch };
+
+async function status(): Promise<OfflineMapsStatus> {
+	const saved = await readMarker();
+	const present: Record<OfflinePart, string> = { routing: tilesFile(), map: mapFile(), search: photonData() };
+	const parts = Object.fromEntries(await Promise.all(PARTS.map(async part => {
+		const ready = !!saved[part] && existsSync(present[part]);
+		return [part, { ready, updated: saved[part]?.updated, bytes: ready ? await dirBytes(part === "routing" ? routingDir() : present[part]) : undefined }];
+	}))) as OfflineMapsStatus["parts"];
+	let freeBytes: number | undefined;
+	try { const disk = await statfs(app.getPath("userData")); freeBytes = disk.bavail * disk.bsize; } catch { /* Unknown. */ }
+	return { supported: !!pmtilesAsset("v1"), parts, installing, part: currentPart, step, error: failure, freeBytes, routingRunning: !!routingChild || await answers(`http://127.0.0.1:${VALHALLA_PORT}/status`) };
+}
+
+async function install(parts: readonly OfflinePart[]): Promise<void> {
+	const disk = await statfs(app.getPath("userData")).catch((): null => null);
+	if (disk && disk.bavail * disk.bsize < NEEDED_BYTES) throw new Error(`Not enough free space: offline maps need about ${Math.round(NEEDED_BYTES / 1e9)} GB free while they set up.`);
+	const problems: string[] = [];
+	for (const part of parts) {
+		if (cancel?.signal.aborted) break;
+		currentPart = part;
+		try { await installers[part](cancel!.signal); }
+		catch (error) {
+			if (cancel?.signal.aborted) break;
+			problems.push(`${part === "routing" ? "Routing" : part === "map" ? "Map" : "Search"}: ${(error as Error).message}`);
+		}
+	}
+	// Each part is independent: one failing (search needs Java, say) still leaves the others working.
+	if (problems.length) throw new Error(problems.join(" "));
+}
+
+export function registerOfflineMapsIpc(): void {
+	ipcMain.handle("offline-maps:status", status);
+	// Returns at once; Settings follows progress through the status. With no parts named, sets up the ones not downloaded yet.
+	ipcMain.handle("offline-maps:install", async (_event, wanted: unknown) => {
+		if (installing) return;
+		const saved = await readMarker();
+		const parts = Array.isArray(wanted) ? PARTS.filter(part => wanted.includes(part)) : PARTS.filter(part => !saved[part]);
+		if (!parts.length) return;
+		installing = true; failure = ""; step = "Starting…"; cancel = new AbortController();
+		void install(parts)
+			.catch((error: Error) => { failure = error.message; })
+			.finally(() => { installing = false; currentPart = undefined; step = ""; cancel = undefined; });
+	});
+	ipcMain.handle("offline-maps:cancel", () => { cancel?.abort(); });
+	ipcMain.handle("offline-maps:remove", async () => {
+		if (installing) return false;
+		await stopRouting();
+		await stopPhoton();
+		// Python and the venv stay (the music downloader shares the Python); the data, which is what takes the room, goes.
+		for (const path of [routingDir(), join(root(), "map"), searchDir(), join(root(), "osm"), join(root(), "routing-new"), join(root(), "search-new")]) await rm(path, { recursive: true, force: true });
+		await rm(marker(), { force: true });
+		return true;
+	});
+	// Offline place search: the same answer the online Photon gives (see locationSearch.ts), from the search data on this computer.
+	ipcMain.handle("offline-maps:search", async (_event, query: unknown, position: unknown) => {
+		if (typeof query !== "string" || !Array.isArray(position) || position.length !== 2 || !position.every(n => typeof n === "number" && Number.isFinite(n))) throw new Error("Bad search.");
+		await ensurePhoton();
+		const response = await fetch(`http://127.0.0.1:${PHOTON_PORT}/api?${photonQuery(query, position as [number, number])}`, { signal: AbortSignal.timeout(8000) });
+		if (!response.ok) throw new Error("Offline search is unavailable.");
+		return response.json() as Promise<unknown>;
+	});
+	app.whenReady().then(() => startRouting()).catch((): void => undefined);
+	app.on("will-quit", () => {
+		routingWanted = false;
+		cancel?.abort();
+		// The routing server only reads its data and ignores SIGTERM; Photon stops properly when asked.
+		routingChild?.kill("SIGKILL");
+		photonChild?.kill();
+	});
+}

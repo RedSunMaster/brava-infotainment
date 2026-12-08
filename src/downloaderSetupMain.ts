@@ -129,14 +129,18 @@ async function verify(file: string, name: string, release: string): Promise<void
 	if (hash.digest("hex") !== expected.toLowerCase()) throw new Error("The Python download was damaged. Try again.");
 }
 
-/** Downloads and unpacks a private Python into the downloader folder, unless one is already there and works. */
-async function ensurePython(): Promise<string> {
+/**
+ * Downloads and unpacks a private Python into the downloader folder, unless one is already there and works. Offline maps uses
+ * the same one (offlineMapsMain.ts), so it is downloaded once. `report` hears what it is doing.
+ */
+export async function ensurePython(report: (text: string) => void = text => { step = text; }): Promise<string> {
 	if (existsSync(privatePython())) {
 		try { await run(privatePython(), ["-c", "import sys, venv; sys.exit(0 if (3, 10) <= sys.version_info < (3, 14) else 1)"]); return privatePython(); } catch { /* Damaged: download it again. */ }
 	}
 	const target = pythonTarget();
 	if (!target) throw new Error(`There is no Python download for this computer (${process.platform} ${process.arch}).`);
-	step = "Downloading Python…";
+	report("Downloading Python…");
+	await mkdir(root(), { recursive: true });
 	const { url, name, release } = await pythonDownload(target);
 	const archive = join(root(), "python.tar.gz");
 	const unpacked = join(root(), "python-unpacking");
@@ -149,12 +153,12 @@ async function ensurePython(): Promise<string> {
 		const body = Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
 		body.on("data", (chunk: Buffer) => {
 			received += chunk.length;
-			step = `Downloading Python… ${Math.round(received / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB`;
+			report(`Downloading Python… ${Math.round(received / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB`);
 		});
 		await pipeline(body, createWriteStream(archive));
-		step = "Checking the Python download…";
+		report("Checking the Python download…");
 		await verify(archive, name, release);
-		step = "Unpacking Python…";
+		report("Unpacking Python…");
 		await mkdir(unpacked, { recursive: true });
 		// Windows 10 and later ship bsdtar; call it by path so another tar on PATH (Git's) is not used instead.
 		const tar = windows ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";

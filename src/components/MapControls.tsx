@@ -38,6 +38,7 @@ import BuildRounded from "@mui/icons-material/BuildRounded";
 import VoiceVolumes from "./VoiceVolumes";
 import PhoneSettings from "./PhoneSettings";
 import DownloaderSettings from "./DownloaderSettings";
+import OfflineMapsSettings from "./OfflineMapsSettings";
 import PhoneAndroidRounded from "@mui/icons-material/PhoneAndroidRounded";
 import GpsDebugPanel from "./GpsDebugPanel";
 import BluetoothPanel from "./BluetoothPanel";
@@ -369,7 +370,7 @@ export default function MapControls({
 									<Options<boolean> label="Live traffic" columns={2} value={showTraffic} onChange={onShowTrafficChange} items={[[true, "Show"], [false, "Hide"]] as const} />
 								</Section>}
 								{onRoutePreferencesChange && <Section title="Avoid on routes" hint="Applies to new Mapbox routes.">
-									<Box role="group" aria-label="Route preferences" sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>{([["toll", "Tolls"], ["ferry", "Ferries"], ["unpaved", "Unpaved"]] as const).map(([value, label]) => <DriveButton key={value} className="settings-option" disabled={isDriving || provider !== "mapbox"} aria-pressed={routePreferences.includes(value)} variant={routePreferences.includes(value) ? "contained" : "outlined"} onClick={() => onRoutePreferencesChange(routePreferences.includes(value) ? routePreferences.filter(item => item !== value) : [...routePreferences, value])}>{label}</DriveButton>)}</Box>
+									<Box role="group" aria-label="Route preferences" sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>{([["toll", "Tolls"], ["ferry", "Ferries"], ["unpaved", "Unpaved"]] as const).map(([value, label]) => <DriveButton key={value} className="settings-option" disabled={isDriving} aria-pressed={routePreferences.includes(value)} variant={routePreferences.includes(value) ? "contained" : "outlined"} onClick={() => onRoutePreferencesChange(routePreferences.includes(value) ? routePreferences.filter(item => item !== value) : [...routePreferences, value])}>{label}</DriveButton>)}</Box>
 								</Section>}
 								{onHazardAlertsChange && <Section title="Cameras and hazards" hint="Warns about speed cameras, red light cameras, railway crossings and mapped hazards on your route. Data from OpenStreetMap; needs internet.">
 									<Options<boolean> label="Cameras and hazards" columns={2} value={hazardAlerts} onChange={onHazardAlertsChange} items={[[true, "Warn me"], [false, "Off"]] as const} />
@@ -401,9 +402,10 @@ export default function MapControls({
 							{tab === "wifi" && <WifiPanel isDriving={isDriving} />}
 							{tab === "phone" && <PhoneSettings />}
 							{tab === "system" && <>
+								<OfflineMapsSettings isDriving={isDriving} />
 								<DownloaderSettings isDriving={isDriving} />
-								<Section title="Routing" hint="Local routing requires Valhalla. Place search needs internet.">
-									<DriveButton className="settings-option" variant="outlined" onClick={onToggleProvider}>{provider === "mapbox" ? "Mapbox online" : "Valhalla local"}</DriveButton>
+								<Section title="Routing" hint="Mapbox uses live traffic and switches to offline maps when there is no signal. Offline only skips Mapbox (for testing).">
+									<DriveButton className="settings-option" variant="outlined" onClick={onToggleProvider}>{provider === "mapbox" ? "Mapbox online" : "Offline only"}</DriveButton>
 								</Section>
 								<Section title="Credits">
 									<Typography sx={{ fontSize: 20, color: "text.secondary" }}>Globe clouds and night lights: Live Cloud Maps by Matt Eason (CC0), contains modified EUMETSAT data. Earth imagery by NASA.</Typography>
