@@ -80,7 +80,7 @@ function ReplyPicker({ item, onCancel }: { item: StoredNotification; onCancel: (
 }
 
 interface CardProps {
-	/** Driving with navigation on: show who it is from, not what it says. Read aloud still works. */
+	/** The car is moving: show who it is from, never what it says (as Android Auto and CarPlay do). Read aloud still works. */
 	quiet?: boolean;
 	/** Speaks the text. */
 	onRead: (text: string) => void;
@@ -119,6 +119,7 @@ export function MessageCard({ quiet = false, onRead, onOpenList }: CardProps) {
 			<DriveButton color="inherit" aria-label={heard ? "Done" : "Later"} onClick={phone.closeCard} sx={{ minWidth: 0, flex: "0 0 auto", minHeight: 72, px: 2, fontSize: 24, color: "text.secondary" }}>{heard ? "Done" : <><CloseRounded sx={{ mr: 0.5 }} />Later</>}</DriveButton>
 		</Box>
 		{showText && !busy && <Body item={item} lines={3} />}
+		{quiet && !busy && <Typography sx={{ fontSize: 22, color: "text.secondary" }}>Text hidden while driving</Typography>}
 		{busy ? <ReplyPicker item={item} onCancel={() => { phone.clearReply(); setReplying(false); }} />
 			: <Box sx={{ display: "grid", gridTemplateColumns: item.canReply ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)", gap: 1 }}>
 				<DriveButton variant="contained" onClick={read} sx={{ minHeight: 96, fontSize: 28, gap: 1 }}><VolumeUpRounded />{heard ? "Read again" : "Read aloud"}</DriveButton>
@@ -145,6 +146,7 @@ function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean
 	const [open, setOpen] = useState(false);
 	const [replying, setReplying] = useState(false);
 	const toggle = () => { if (!open && !quiet) phone.heard(item.key); setOpen(!open); setReplying(false); };
+	const preview = item.messages[item.messages.length - 1]?.me ? `You: ${item.text}` : item.text;
 	return <Box sx={{ borderTop: "1px solid", borderColor: "divider", bgcolor: item.read ? undefined : (theme: Theme) => alpha(theme.palette.primary.main, 0.08) }}>
 		<DriveButton color="inherit" aria-expanded={open} aria-label={`${whoFrom(item)}, ${item.appName}${item.read ? "" : ", new"}. ${open ? "Show less" : "Show more"}`} onClick={toggle} sx={{ width: "100%", minHeight: 104, px: 2, py: 1.25, gap: 1.5, justifyContent: "flex-start", textAlign: "left", borderRadius: 0 }}>
 			<Avatar item={item} size={56} />
@@ -154,7 +156,8 @@ function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean
 					<Typography sx={{ flexShrink: 0, fontSize: 20, color: "text.secondary" }}>{timeAgo(item.time)}</Typography>
 				</Box>
 				<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{subtitle(item).replace(/ · [^·]+$/, "")}</Typography>
-				{!open && !quiet && item.text && <Typography noWrap sx={{ fontSize: 23, color: item.read ? "text.secondary" : "text.primary" }}>{item.messages[item.messages.length - 1]?.me ? `You: ${item.text}` : item.text}</Typography>}
+				{!open && (quiet ? item.text && <Typography noWrap sx={{ fontSize: 21, color: "text.secondary", fontStyle: "italic" }}>Text hidden while driving</Typography>
+					: item.text && <Typography noWrap sx={{ fontSize: 23, color: item.read ? "text.secondary" : "text.primary" }}>{preview}</Typography>)}
 			</Box>
 		</DriveButton>
 		{open && <Box sx={{ px: 2, pb: 2, display: "grid", gap: 1.5 }}>
@@ -178,7 +181,7 @@ function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean
 interface Props {
 	open: boolean;
 	onClose: () => void;
-	/** Driving with navigation on: the list shows who each is from, and reads them aloud, without the text. */
+	/** The car is moving: the list shows who each is from, and reads them aloud, without the text. */
 	quiet?: boolean;
 	/** Reads text aloud. Only ever called when the driver taps Read. */
 	onRead: (text: string) => void;

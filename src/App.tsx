@@ -1196,7 +1196,7 @@ export default function App() {
 							// The Messages button sits in the map buttons; while navigating those are tucked away, so the status bar has one.
 							onPhone={inService || !(navActive && !navToolsOpen) ? undefined : togglePhone}
 						/>
-						{!inService && <PhoneNotificationsPanel open={phoneOpen} onClose={closePhone} quiet={navActive && isDriving} onRead={guidance.readAloud} />}
+						{!inService && <PhoneNotificationsPanel open={phoneOpen} onClose={closePhone} quiet={isDriving} onRead={guidance.readAloud} />}
 						{!inService && <ProfileSwitcher open={profilesOpen} onClose={closeProfiles} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
 					</Box>}
 					{/* Floats over the map just below the top bar, so nothing else moves when a discovery is announced. */}
@@ -1398,7 +1398,7 @@ export default function App() {
 				/>
 
 			</Box>
-			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={!inService && !phoneOpen ? <MessageCard quiet={navActive && isDriving} onRead={guidance.readAloud} onOpenList={openPhone} /> : undefined} />
+			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={!inService && !phoneOpen ? <MessageCard quiet={isDriving} onRead={guidance.readAloud} onOpenList={openPhone} /> : undefined} />
 			{/* Clear view hides everything else, so the way back is always here: a quiet button in the corner. */}
 			{clearView && <DriveButton color="inherit" aria-label="Show the controls" onClick={() => setClearView(false)} sx={{ position: "absolute", left: 24, bottom: 24, zIndex: 30, minWidth: 0, width: 72, height: 72, borderRadius: "50%", opacity: 0.6, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.85), border: "1px solid", borderColor: "divider", boxShadow: 6, "&:hover, &:focus-visible": { opacity: 1, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.95) } }}><VisibilityRounded sx={{ fontSize: 36 }} /></DriveButton>}
 		</Box>

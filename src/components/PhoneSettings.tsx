@@ -33,10 +33,10 @@ export default function PhoneSettings() {
 		<Section title="Phone" hint={connection.connected
 			? `Connected${connection.device ? ` to ${connection.device}` : ""}.`
 			: connection.lastSeen ? `Not connected. Last heard ${timeAgo(connection.lastSeen)} ago.` : "Not connected. Pair the phone in Settings > Bluetooth on this computer, then pick it in the Brava Phone Link app."} />
-		<Section title="Pop-ups" hint="A card over the map when a notification arrives. It is hidden while you are driving with navigation on; the Phone button in the status bar still counts them.">
+		<Section title="Pop-ups" hint="A card above the music when a notification arrives, with Read aloud and Reply. While the car is moving it shows only who it is from, never the text; Read aloud still works.">
 			<Choice label="Pop-ups" value={settings.toasts} onChange={phone.setToasts} on="Show" off="Off" />
 		</Section>
-		<Section title="Text on pop-ups" hint="Hide the message so passengers cannot read it. Only the sender shows.">
+		<Section title="Text on pop-ups" hint="Also hide the message when parked, so passengers cannot read it. Only the sender shows.">
 			<Choice label="Text on pop-ups" value={settings.showText} onChange={phone.setShowText} on="Show text" off="Sender only" />
 		</Section>
 		<Section title="Notification sound" hint="A short sound when a notification arrives. It stays quiet while a spoken prompt is playing, and the music dips under it.">
