@@ -16,7 +16,7 @@ import { app, ipcMain, protocol } from "electron";
 import { spawn, type ChildProcess } from "child_process";
 import { createReadStream, createWriteStream, existsSync } from "fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, statfs, writeFile, type FileHandle } from "fs/promises";
-import { extname, join, resolve, sep } from "path";
+import { basename, extname, join, resolve, sep } from "path";
 import { PMTiles } from "pmtiles";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
@@ -72,10 +72,10 @@ const report = (text: string) => { step = text; };
  * Runs a program and resolves with what it printed; rejects with its last line when it fails or is cancelled. Long builds run at
  * a lower priority on Linux, so the app stays smooth while they work.
  */
-function run(command: string, args: string[], options: { signal?: AbortSignal; onLine?: (line: string) => void; stdin?: NodeJS.ReadableStream; low?: boolean; cwd?: string; /** Resolve with all of standard output instead. */ stdout?: boolean } = {}): Promise<string> {
+function run(command: string, args: string[], options: { signal?: AbortSignal; onLine?: (line: string) => void; stdin?: NodeJS.ReadableStream; low?: boolean; cwd?: string; env?: NodeJS.ProcessEnv; /** Resolve with all of standard output instead. */ stdout?: boolean } = {}): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const [file, fileArgs] = options.low && !windows ? ["nice", ["-n", "10", command, ...args]] : [command, args];
-		const child = spawn(file, fileArgs, { windowsHide: true, cwd: options.cwd, stdio: [options.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
+		const child = spawn(file, fileArgs, { windowsHide: true, cwd: options.cwd, env: options.env, stdio: [options.stdin ? "pipe" : "ignore", "pipe", "pipe"] });
 		let output = "";
 		let stdout = "";
 		if (options.stdout) child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
@@ -101,7 +101,9 @@ function run(command: string, args: string[], options: { signal?: AbortSignal; o
 			done();
 			if (options.signal?.aborted) reject(new Error("Cancelled."));
 			else if (code === 0) resolve(options.stdout ? stdout : output.trim());
-			else reject(new Error(lastLine() || `${command} stopped without saying why.`));
+			// Windows ends a program that cannot load its libraries before it prints anything (STATUS_DLL_NOT_FOUND).
+			else if (windows && code !== null && code >>> 0 === 0xc0000135) reject(new Error(`${basename(command)} could not find the libraries it needs.`));
+			else reject(new Error(lastLine() || `${basename(command)} stopped without saying why (code ${code}).`));
 		});
 	});
 }
@@ -157,6 +159,18 @@ async function dirBytes(path: string): Promise<number> {
 
 // ── Routing (Valhalla) ───────────────────────────────────────────────────────
 
+/**
+ * The environment for pyvalhalla's programs in `bin`. On Windows their libraries are in site-packages\pyvalhalla.libs, which
+ * pyvalhalla's own launchers put on PATH; run directly, the programs need the same or Windows stops them before they start.
+ */
+function valhallaEnv(bin: string): NodeJS.ProcessEnv | undefined {
+	if (!windows) return undefined;
+	const env = { ...process.env };
+	const key = Object.keys(env).find(name => name.toUpperCase() === "PATH") ?? "PATH";
+	env[key] = [join(bin, "..", "..", "pyvalhalla.libs"), env[key]].filter(Boolean).join(";");
+	return env;
+}
+
 /** Valhalla's settings for tiles in `dir`, answering on this computer only. */
 function routingSettings(base: Record<string, any>, dir: string): Record<string, any> {
 	const config = structuredClone(base);
@@ -192,11 +206,12 @@ async function installRouting(signal: AbortSignal): Promise<void> {
 	const config = join(work, "valhalla.json");
 	await writeFile(config, JSON.stringify(routingSettings(base, work)), "utf8");
 	report("Building routing: regions…");
-	await run(program("valhalla_build_admins"), ["-c", config, osm], { signal, low: true });
+	const env = valhallaEnv(bin);
+	await run(program("valhalla_build_admins"), ["-c", config, osm], { signal, low: true, env });
 	report("Building routing: roads (about 5 minutes)…");
 	let stage = "";
 	await run(program("valhalla_build_tiles"), ["-c", config, osm], {
-		signal, low: true,
+		signal, low: true, env,
 		onLine: line => { const found = /Parsing|Building|Enhancing|Validating|Constructing|Creating|Filtering|Adding/i.exec(line); if (found) { stage = line.replace(/^.*\] ?/, "").slice(0, 60); report(`Building routing: ${stage}`); } },
 	});
 	report("Building routing: packing…");
@@ -266,7 +281,7 @@ async function startRouting(): Promise<void> {
 	const info = (await readMarker()).routing;
 	if (!info || !existsSync(tilesFile()) || !existsSync(routingConfig())) return;
 	if (await answers(`http://127.0.0.1:${VALHALLA_PORT}/status`)) return;
-	const child = spawn(join(info.bin, windows ? "valhalla_service.exe" : "valhalla_service"), [routingConfig(), "1"], { windowsHide: true, stdio: "ignore" });
+	const child = spawn(join(info.bin, windows ? "valhalla_service.exe" : "valhalla_service"), [routingConfig(), "1"], { windowsHide: true, stdio: "ignore", env: valhallaEnv(info.bin) });
 	routingChild = child;
 	void remember("routing", child);
 	const started = Date.now();
