@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { masterVolume } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
 import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong } from "../lib/spotifySelection";
+import { isLeftover, pastPlayerIds, rememberPlayerId } from "../lib/spotifyLeftover";
 import { jumpMethod, skipsTo, splitQueue, stepToQueued } from "../lib/queueSplit";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
 export type { SpotifyEpisode, SpotifyShow } from "../lib/spotifyShows";
@@ -660,6 +661,9 @@ export function useSpotify(): UseSpotifyReturn {
 		}
 		const data = await spotifyFetch("/me/player?additional_types=episode");
 		activeDeviceRef.current = data?.device?.id ?? null;
+		// Nothing is loaded in the in-app player (checked above), so "playing on it" is left from before the car was switched off.
+		const leftover = isLeftover(data?.device?.id, ownDeviceRef.current, pastPlayerIds());
+		leftoverRef.current = leftover;
 		if (!data?.item) {
 			showTrack(null);
 			return;
@@ -674,7 +678,7 @@ export function useSpotify(): UseSpotifyReturn {
 			albumArt: (data.item.album ?? data.item.show ?? data.item)?.images?.[0]?.url ?? "",
 			durationMs: data.item.duration_ms,
 			progressMs: data.progress_ms ?? 0,
-			isPlaying: data.is_playing,
+			isPlaying: data.is_playing && !leftover,
 			shuffle: data.shuffle_state,
 			repeat: data.repeat_state as SpotifyTrack["repeat"],
 			contextUri: data.context?.uri ?? null,
@@ -704,6 +708,8 @@ export function useSpotify(): UseSpotifyReturn {
 	/** The Spotify device that is playing right now, as last seen. */
 	const activeDeviceRef = useRef<string | null>(null);
 	const playerRef = useRef<SpotifyPlayer | null>(null);
+	/** True when what Spotify last reported belongs to a player of ours that is not actually playing it. */
+	const leftoverRef = useRef(false);
 	const [ownReady, setOwnReady] = useState(false);
 	const tokenRef = useRef<string | null>(token);
 	tokenRef.current = token;
@@ -735,7 +741,7 @@ export function useSpotify(): UseSpotifyReturn {
 			player.addListener("player_state_changed", state => {
 				if (!cancelled && state) showTrack(trackFromSdkState(state));
 			});
-			player.addListener("ready", ({ device_id }) => { ownDeviceRef.current = device_id; setOwnReady(true); });
+			player.addListener("ready", ({ device_id }) => { ownDeviceRef.current = device_id; rememberPlayerId(device_id); setOwnReady(true); });
 			player.addListener("not_ready", () => { ownDeviceRef.current = null; setOwnReady(false); });
 			// Spotify skips to the next song on every playback error. If they keep coming (for example the audio licence is
 			// refused), stop instead of racing through the whole playlist.
@@ -793,13 +799,15 @@ export function useSpotify(): UseSpotifyReturn {
 	const findCarDevice = useCallback(async (): Promise<string | null> => {
 		const devices = await listDevices();
 		const own = ownDeviceRef.current;
+		// A player of ours from an earlier run can stay listed for a while, but nothing is behind it.
+		const gone = pastPlayerIds().filter(id => id !== own);
 		// The car's own player if it is there, then this app's player. Otherwise, so it also works on a development PC,
 		// whatever is already active, then any computer running Spotify (the desktop app counts), then any device.
-		const device = devices.find(item => item.id !== own && item.name.toLowerCase() === CAR_DEVICE_NAME)
+		const device = devices.find(item => item.id !== own && !gone.includes(item.id!) && item.name.toLowerCase() === CAR_DEVICE_NAME)
 			?? devices.find(item => item.id === own)
-			?? devices.find(item => item.is_active)
-			?? devices.find(item => item.type === "Computer")
-			?? devices[0];
+			?? devices.find(item => item.is_active && !gone.includes(item.id!))
+			?? devices.find(item => item.type === "Computer" && !gone.includes(item.id!))
+			?? devices.find(item => !gone.includes(item.id!));
 		return device?.id ?? own ?? null;
 	}, [listDevices]);
 	/** Send selections to the selected car player, even if another Spotify device is active. */
@@ -821,7 +829,7 @@ export function useSpotify(): UseSpotifyReturn {
 			resumedThisLaunch = true;
 			void (async () => {
 				const current = await spotifyFetch("/me/player");
-				if (current?.is_playing) return;
+				if (current?.is_playing && !isLeftover(current.device?.id, ownDeviceRef.current, pastPlayerIds())) return;
 				const id = await findCarDevice();
 				if (id) await spotifyFetch("/me/player", "PUT", { device_ids: [id], play: true }).catch((): void => undefined);
 			})();
@@ -835,11 +843,13 @@ export function useSpotify(): UseSpotifyReturn {
 	// ── Playback controls ────────────────────────────────────────────────────
 
 	const play = useCallback(async () => {
-		if (!track) {
+		if (!track || leftoverRef.current) {
 			// Nothing active: wake the car's player and carry on with what it last played.
+			if (inApp && !ownDeviceRef.current) throw new Error("The car player is starting. Try again shortly.");
 			const id = await findCarDevice();
 			if (id) {
 				await spotifyFetch("/me/player", "PUT", { device_ids: [id], play: true });
+				leftoverRef.current = false;
 				setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 800);
 				return;
 			}
@@ -847,7 +857,7 @@ export function useSpotify(): UseSpotifyReturn {
 		if (await localPlayer()) { await playerRef.current!.resume(); setTrack((t) => t && { ...t, isPlaying: true }); return; }
 		await spotifyFetch("/me/player/play", "PUT");
 		setTrack((t) => t && { ...t, isPlaying: true });
-	}, [spotifyFetch, track, findCarDevice, fetchPlayback]);
+	}, [spotifyFetch, track, findCarDevice, fetchPlayback, inApp]);
 
 	const pause = useCallback(async () => {
 		setTrack((t) => t && { ...t, isPlaying: false });
