@@ -136,6 +136,8 @@ export function registerMusicDownloadIpc() {
   await writeFile(qualityFile(), JSON.stringify({ quality }), "utf8");
  });
  ipcMain.handle("music-download:library", () => downloadsOnDisk());
+ // Every download folder there is, so the library can drop a download whose files are gone.
+ ipcMain.handle("music-download:folders", () => downloadIds());
  ipcMain.handle("music-download:storage", async () => {
   const sizes: Record<string, number> = {};
   for (const id of await downloadIds()) sizes[id] = await folderSize(join(root(), id)).catch(() => 0);

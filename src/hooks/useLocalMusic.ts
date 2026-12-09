@@ -8,7 +8,7 @@ export interface LocalTrack { path: string; name: string }
 export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string; source?: DownloadSource; downloading?: boolean }
 export interface TrackTags { title?: string; artist?: string; album?: string }
 export interface DownloadJob { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist; source?: DownloadSource }
-interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource, updateId?: string): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; library(): Promise<DiskDownload[]>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
+interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource, updateId?: string): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; library(): Promise<DiskDownload[]>; folders?(): Promise<string[]>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
 const downloads = () => (window as unknown as { electronMusicDownload?: DownloadBridge }).electronMusicDownload;
 interface Bridge { files(): Promise<LocalTrack[]>; playlist(): Promise<LocalPlaylist | null>; read(path: string): Promise<Uint8Array>; tags(paths: string[]): Promise<TrackTags[]>; art(path: string): Promise<{ mime: string; data: Uint8Array } | null> }
 const bridge = () => (window as unknown as { electronLocalMusic?: Bridge }).electronLocalMusic;
@@ -49,8 +49,8 @@ export function useLocalMusic(volume: number) {
  useEffect(() => { if (audio.current) audio.current.volume = Math.max(0, Math.min(1, volume / 100)); }, [volume]);
  /** Downloads removed from the library this session, kept out while their folders are being deleted. */
  const removedDownloads = useRef(new Set<string>());
- const applyDownloads = (disk: DiskDownload[], complete: boolean) => {
-  const { playlists: next, replaced, dropped } = syncDownloads(playlistsRef.current, disk.filter(d => !removedDownloads.current.has(d.id)), complete);
+ const applyDownloads = (disk: DiskDownload[], complete: boolean, folders?: string[]) => {
+  const { playlists: next, replaced, dropped } = syncDownloads(playlistsRef.current, disk.filter(d => !removedDownloads.current.has(d.id)), complete, folders && new Set(folders));
   if (next === playlistsRef.current) return;
   // Songs an update took out of a playlist are deleted: they come off the queue too.
   if (dropped.size) forget(dropped);
@@ -83,8 +83,8 @@ export function useLocalMusic(volume: number) {
     // now and then otherwise (on start this also brings back a download the library lost when the car was switched off).
     if (!scannedAt || running !== wasRunning || Date.now() - scannedAt > (running ? 5_000 : 60_000)) {
      scannedAt = Date.now(); wasRunning = running;
-     const disk = await downloads()?.library?.();
-     if (live && disk) applyDownloads(disk, true);
+     const [disk, folders] = await Promise.all([downloads()?.library?.(), downloads()?.folders?.().catch((): undefined => undefined)]);
+     if (live && disk) applyDownloads(disk, true, folders);
     }
     if (result?.playlist && importedJob.current !== result.id) {
      importedJob.current = result.id;

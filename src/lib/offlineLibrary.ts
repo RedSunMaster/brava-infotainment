@@ -42,11 +42,13 @@ export interface DiskDownload { id: string; name: string; source?: DownloadSourc
  * marked downloading; one that finished is added if the library lost it. A finished download replaces an older copy of
  * the same playlist, unless it is a partial one with fewer songs; while a new copy is downloading the older one stays.
  * With `complete`, `disk` is every download, so a downloading entry no longer on disk (cancelled) is dropped.
- * A finished download updated in place on disk keeps its entry and name, with its new songs.
+ * A finished download updated in place on disk keeps its entry and name, with its new songs. With `folders` (every
+ * download folder on disk), a finished download whose folder is gone is dropped: its songs cannot play. That happens
+ * when the car is switched off after a folder was deleted but before the library saved (two Liked Songs, 2026-12-09).
  * Returns the same array when nothing changed, the older copies that were replaced, whose files can go, and the songs an
  * update took out of a playlist (their files are deleted).
  */
-export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], complete: boolean): { playlists: LocalPlaylist[]; replaced: LocalPlaylist[]; dropped: Set<string> } {
+export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], complete: boolean, folders?: Set<string>): { playlists: LocalPlaylist[]; replaced: LocalPlaylist[]; dropped: Set<string> } {
 	let next = playlists;
 	const replaced: LocalPlaylist[] = [];
 	const dropped = new Set<string>();
@@ -81,6 +83,11 @@ export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], 
 	if (complete) {
 		const ids = new Set(disk.filter(d => d.tracks.length).map(d => d.id));
 		if (next.some(p => p.downloading && !ids.has(p.downloadId!))) next = next.filter(p => !p.downloading || ids.has(p.downloadId!));
+		const gone = folders ? next.filter(p => p.downloadId && !p.downloading && !folders.has(p.downloadId) && !ids.has(p.downloadId)) : [];
+		if (gone.length) {
+			for (const p of gone) for (const t of p.tracks) dropped.add(t.path);
+			next = next.filter(p => !gone.includes(p));
+		}
 	}
 	return { playlists: next, replaced, dropped };
 }

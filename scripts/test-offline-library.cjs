@@ -103,6 +103,13 @@ const reader = bytes => async (position, length) => bytes.subarray(position, pos
 	assert.deepEqual(sync.playlists.map(p => [p.name, p.downloadId, p.tracks.length]), [["My name", "a", 2]]);
 	assert.deepEqual([...sync.dropped], ["/m/0.m4a", "/m/1.m4a"]);
 	assert.equal(syncDownloads(sync.playlists, [{ id: "a", name: "Liked Songs", source: liked, state: "complete", tracks: sync.playlists[0].tracks }], true).playlists, sync.playlists);
+	// A finished download whose folder is gone (deleted, but the car was switched off before the library saved) is dropped.
+	const twice = [{ name: "Liked Songs", tracks: songs(2), downloadId: "a", source: liked }, { name: "Liked Songs", tracks: [{ path: "/old/1.m4a", name: "1" }], downloadId: "gone", source: liked }];
+	sync = syncDownloads(twice, [{ id: "a", name: "Liked Songs", source: liked, state: "complete", tracks: songs(2) }], true, new Set(["a"]));
+	assert.deepEqual(sync.playlists.map(p => p.downloadId), ["a"]);
+	assert.deepEqual([...sync.dropped], ["/old/1.m4a"]);
+	assert.equal(syncDownloads(twice, [], true).playlists, twice, "without the folder list nothing is dropped");
+	assert.equal(syncDownloads(twice, [], true, new Set(["a", "gone"])).playlists, twice, "a folder still there keeps its entry");
 	// A cancelled download drops out; music imported by hand is untouched.
 	const mine = { name: "Imported music", tracks: songs(2) };
 	sync = syncDownloads([mine, { name: "X", tracks: songs(3), downloadId: "c", downloading: true }], [], true);
