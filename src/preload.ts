@@ -95,7 +95,7 @@ import { ipcRenderer } from "electron";
 	search: (query: string, position: [number, number]) => ipcRenderer.invoke("offline-maps:search", query, position),
 };
 (window as any).electronMusicDownload = {
- start: (name: string, tracks: unknown[], source?: unknown) => ipcRenderer.invoke("music-download:start", name, tracks, source),
+ start: (name: string, tracks: unknown[], source?: unknown, updateId?: string) => ipcRenderer.invoke("music-download:start", name, tracks, source, updateId),
  storage: () => ipcRenderer.invoke("music-download:storage"),
  clear: () => ipcRenderer.invoke("music-download:clear"),
  status: () => ipcRenderer.invoke("music-download:status"),

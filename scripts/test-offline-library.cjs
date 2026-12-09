@@ -97,6 +97,12 @@ const reader = bytes => async (position, length) => bytes.subarray(position, pos
 	sync = syncDownloads(withOld, [{ id: "b", name: "Liked Songs", source: liked, state: "complete", tracks: songs(130) }], false);
 	assert.deepEqual(sync.playlists.map(p => p.downloadId), ["b"]);
 	assert.deepEqual(sync.replaced.map(p => p.downloadId), ["a"]);
+	// A download updated in place keeps its entry and name; the songs it took out are reported so they leave the queue.
+	const named = [{ name: "My name", tracks: songs(3), downloadId: "a", source: liked }];
+	sync = syncDownloads(named, [{ id: "a", name: "Liked Songs", source: liked, state: "complete", tracks: [songs(3)[2], { path: "/m/new.m4a", name: "new" }] }], true);
+	assert.deepEqual(sync.playlists.map(p => [p.name, p.downloadId, p.tracks.length]), [["My name", "a", 2]]);
+	assert.deepEqual([...sync.dropped], ["/m/0.m4a", "/m/1.m4a"]);
+	assert.equal(syncDownloads(sync.playlists, [{ id: "a", name: "Liked Songs", source: liked, state: "complete", tracks: sync.playlists[0].tracks }], true).playlists, sync.playlists);
 	// A cancelled download drops out; music imported by hand is untouched.
 	const mine = { name: "Imported music", tracks: songs(2) };
 	sync = syncDownloads([mine, { name: "X", tracks: songs(3), downloadId: "c", downloading: true }], [], true);

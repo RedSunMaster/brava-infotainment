@@ -1,7 +1,7 @@
 import { app, ipcMain, net } from "electron";
 import { spawn } from "child_process";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
-import { dirname, join } from "path";
+import { basename, dirname, extname, join, relative, resolve } from "path";
 import { randomUUID } from "crypto";
 import { parsePlaylist, type LocalPlaylist } from "./localMusicMain";
 import { downloaderCommand } from "./downloaderSetupMain";
@@ -10,7 +10,8 @@ import driverSource from "./musicDownloadDriver.py?raw";
 
 interface DownloadTrack { name: string; artists: string; durationMs: number; uri: string }
 interface Source { kind: "playlist" | "album" | "liked"; id: string; name: string }
-interface Job { source?: Source; id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist }
+/** `update`: an existing download being brought up to date in place (see updateInPlace). */
+interface Job { update?: boolean; source?: Source; id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist }
 let job: Job | null = null;
 let activeChild: { kill: () => unknown } | null = null;
 let resuming = false;
@@ -52,10 +53,15 @@ async function findUnimported(): Promise<Job | null> {
  * A download the app was closed during (the car was switched off) has its request saved as job.json and no result.json.
  * One that was cancelled or failed for good has a "stopped" file, so it is not started again.
  */
-async function findInterrupted(): Promise<{ id: string; name: string; source?: Source; tracks: DownloadTrack[] } | null> {
+async function findInterrupted(): Promise<{ id: string; name: string; source?: Source; tracks: DownloadTrack[]; update?: boolean } | null> {
  for (const id of await downloadIds()) {
   const dir = join(root(), id);
-  if (await exists(join(dir, "result.json")) || await exists(join(dir, "stopped"))) continue;
+  // An update the car was switched off during carries on too: its new song list is in update.json until it finishes.
+  if (await exists(join(dir, "result.json"))) {
+   try { const saved = JSON.parse(await readFile(join(dir, "job.json"), "utf8")); const update = JSON.parse(await readFile(join(dir, "update.json"), "utf8")); if (saved.id === id && Array.isArray(update.tracks) && update.tracks.length) return { id, name: saved.name, source: saved.source, tracks: update.tracks, update: true }; } catch { /* No update pending. */ }
+   continue;
+  }
+  if (await exists(join(dir, "stopped"))) continue;
   try { const saved = JSON.parse(await readFile(join(dir, "job.json"), "utf8")); if (saved.id === id && Array.isArray(saved.tracks) && saved.tracks.length) return saved; } catch { /* Not a resumable download. */ }
  }
  return null;
@@ -101,9 +107,9 @@ export function registerMusicDownloadIpc() {
    try {
     const saved = await findInterrupted();
     if (saved && !job) {
-     const active: Job = { source: parseSource(saved.source), id: saved.id, name: saved.name, state: "running", message: "Continuing the download…" };
+     const active: Job = { ...(saved.update ? { update: true } : {}), source: parseSource(saved.source), id: saved.id, name: saved.name, state: "running", message: saved.update ? "Continuing the update…" : "Continuing the download…" };
      job = active;
-     void downloadInParts(active, join(root(), saved.id), saved.tracks);
+     void (saved.update ? updateInPlace(active, saved.tracks) : downloadInParts(active, join(root(), saved.id), saved.tracks));
     }
    } finally { resuming = false; }
   }
@@ -121,7 +127,7 @@ export function registerMusicDownloadIpc() {
   if (job?.state !== "running") return;
   job.state = "failed"; job.message = "Download cancelled.";
   activeChild?.kill();
-  void markStopped(job.id);
+  void markStopped(job);
  });
  ipcMain.handle("music-download:quality", () => readQuality());
  ipcMain.handle("music-download:set-quality", async (_event, quality: unknown) => {
@@ -144,14 +150,26 @@ export function registerMusicDownloadIpc() {
   if (job?.id === id) job = null;
   try { await rm(join(root(), id), { recursive: true, force: true }); return true; } catch { return false; }
  });
- ipcMain.handle("music-download:start", async (_event, name: unknown, tracks: unknown, source: unknown) => {
+ ipcMain.handle("music-download:start", async (_event, name: unknown, tracks: unknown, source: unknown, updateId?: unknown) => {
   if (job?.state === "running") throw new Error("A playlist is already downloading.");
   if (typeof name !== "string" || !name.trim() || !Array.isArray(tracks) || !tracks.length || tracks.length > 10000 || !tracks.every(t => t && typeof t.name === "string" && typeof t.artists === "string" && typeof t.uri === "string" && Number.isFinite(t.durationMs))) throw new Error("Invalid playlist.");
+  const list = (tracks as DownloadTrack[]).map(({ name, artists, durationMs, uri }) => ({ name, artists, durationMs, uri }));
+  // Updating a finished download: only the songs that changed are downloaded or deleted, in the same folder.
+  if (typeof updateId === "string" && ID_PATTERN.test(updateId) && await exists(join(root(), updateId, "result.json"))) {
+   let saved: { name?: unknown; source?: unknown };
+   try { saved = JSON.parse(await readFile(join(root(), updateId, "job.json"), "utf8")); } catch { throw new Error("Could not read the download to update."); }
+   const active: Job = { update: true, source: parseSource(saved.source) ?? parseSource(source), id: updateId, name: typeof saved.name === "string" ? saved.name : name.trim(), state: "running", message: "Checking what changed…" };
+   job = active;
+   try { await writeDurable(join(root(), updateId, "update.json"), JSON.stringify({ tracks: list })); }
+   catch { active.state = "failed"; active.message = "Could not save the update."; throw new Error(active.message); }
+   void updateInPlace(active, list);
+   return active;
+  }
   const id = randomUUID();
   const active: Job = { source: parseSource(source), id, name: name.trim(), state: "running", message: "Starting CSVMusic…" };
   job = active;
   const dir = join(root(), id);
-  try { await mkdir(dir, { recursive: true }); await writeDurable(join(dir, "job.json"), JSON.stringify({ id, name: active.name, source: active.source, tracks: (tracks as DownloadTrack[]).map(({ name, artists, durationMs, uri }) => ({ name, artists, durationMs, uri })) })); }
+  try { await mkdir(dir, { recursive: true }); await writeDurable(join(dir, "job.json"), JSON.stringify({ id, name: active.name, source: active.source, tracks: list })); }
   catch { active.state = "failed"; active.message = "Could not create the download folder."; throw new Error(active.message); }
   void downloadInParts(active, dir, tracks as DownloadTrack[]);
   return active;
@@ -192,10 +210,28 @@ function runPart(active: Job, driver: string, csv: string, out: string, label: s
  * saves each song as it goes and skips the ones an interrupted run already saved.
  */
 async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]) {
+ const ran = await runParts(active, dir, tracks);
+ if (!ran) return;
+ const { songs, failedParts, output } = ran;
+ if (!songs.length) return fail(active, output.includes("No module named") ? "CSVMusic is not installed. Install it in Settings > System." : `Download failed. ${output.trim().split(/\r?\n/).slice(-1)[0] || "No songs were saved."}`);
+ const playlist = { name: active.name, tracks: songs, ...(active.source ? { source: active.source } : {}) };
+ const state = failedParts ? "partial" : "complete";
+ const message = failedParts ? `${songs.length} of ${tracks.length} songs downloaded; some were skipped or failed. Details: ${dir}` : `${songs.length} songs downloaded.`;
+ // Saved before the download shows as finished, so the library never sees it finished without its result on disk.
+ await writeDurable(join(dir, "result.json"), JSON.stringify({ ...active, playlist, state, message })).catch((): void => {});
+ Object.assign(active, { playlist, state, message });
+}
+
+const fail = async (active: Job, message: string) => { if (active.state === "running") { active.state = "failed"; active.message = message; } await markStopped(active); };
+
+/**
+ * Runs the driver over the parts of `tracks` in `dir`, skipping parts already done. Returns the songs saved, in order,
+ * or null when the download was cancelled, failed or the app is quitting (the job's state says which).
+ */
+async function runParts(active: Job, dir: string, tracks: DownloadTrack[]): Promise<{ songs: LocalPlaylist["tracks"]; failedParts: number; output: string } | null> {
  const parts = splitParts(tracks);
  const partDir = (index: number) => parts.length > 1 ? join(dir, `part-${String(index + 1).padStart(3, "0")}`) : dir;
  let output = "", emptyInARow = 0;
- const fail = async (message: string) => { if (active.state === "running") { active.state = "failed"; active.message = message; } await markStopped(active.id); };
  for (let index = 0; index < parts.length && active.state === "running"; index++) {
   const label = parts.length > 1 ? `Part ${index + 1} of ${parts.length}: ` : "";
   const out = partDir(index);
@@ -205,14 +241,14 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
   let driver: string;
   const have = join(out, "have.json");
   try { await mkdir(out, { recursive: true }); await writeFile(csv, playlistCsv(parts[index]), "utf8"); await writeFile(have, JSON.stringify(await songsOnCar(out)), "utf8"); driver = await writeDriver(); }
-  catch { return fail("Could not create the download folder."); }
-  if (active.state !== "running") return;
+  catch { await fail(active, "Could not create the download folder."); return null; }
+  if (active.state !== "running") return null;
   active.message = `${label}Starting the download…`;
   const result = await runPart(active, driver, csv, out, label, await readQuality(), have);
   output = result.output;
-  if (quitting) return;
-  if (!result.started) return fail("Could not start CSVMusic. Install it in Settings > System.");
-  if (active.state !== "running") { if (active.message !== "Download cancelled.") await markStopped(active.id); return; }
+  if (quitting) return null;
+  if (!result.started) { await fail(active, "Could not start CSVMusic. Install it in Settings > System."); return null; }
+  if (active.state !== "running") { if (active.message !== "Download cancelled.") await markStopped(active); return null; }
   const found = (await partSongs(out)).length;
   // The network dropped (out of range, car switched to another network): wait for it and do this part again. The songs it
   // saved are kept, so only the rest are downloaded.
@@ -227,7 +263,7 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
   // Several parts in a row with nothing saved means something is wrong for every song (YouTube blocking): stop.
   if (emptyInARow >= MAX_EMPTY_PARTS && index < parts.length - 1) break;
  }
- if (active.state !== "running") return;
+ if (active.state !== "running") return null;
  const songs: LocalPlaylist["tracks"] = [];
  let failedParts = 0;
  for (let index = 0; index < parts.length; index++) {
@@ -236,13 +272,81 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
   const code = await readFile(join(out, "part-done"), "utf8").catch((): string => "missing");
   if (code !== "0") failedParts++;
  }
- if (!songs.length) return fail(output.includes("No module named") ? "CSVMusic is not installed. Install it in Settings > System." : `Download failed. ${output.trim().split(/\r?\n/).slice(-1)[0] || "No songs were saved."}`);
+ return { songs, failedParts, output };
+}
+
+/** A song's name with only its letters and digits, as songKey in lib/localLibrary.ts and the driver's song_key. */
+export const songKey = (text: string): string => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const trackKey = (track: DownloadTrack) => songKey(`${track.artists} - ${track.name}`);
+const fileKey = (song: { path: string }) => songKey(basename(song.path, extname(song.path)));
+/** The song list of a finished download that was updated, kept in the download's folder. It replaces the parts' lists. */
+const ORDER_FILE = "songs.m3u8";
+
+/**
+ * Brings a finished download up to date with the playlist as it is now, in its own folder: songs already there are kept,
+ * only the new ones are downloaded (into an added-… folder, or linked from another download on the car), and the ones
+ * no longer in the playlist are deleted once the new list is saved. The playlist keeps its place and name in the library.
+ * Until it finishes, the download plays as it was. update.json holds the new list so a restart carries on.
+ */
+async function updateInPlace(active: Job, tracks: DownloadTrack[]) {
+ const dir = join(root(), active.id);
+ const before = await finishedSongs(dir);
+ const byKey = new Map<string, LocalPlaylist["tracks"][number]>();
+ for (const song of before) if (!byKey.has(fileKey(song))) byKey.set(fileKey(song), song);
+ const added = tracks.filter(track => !byKey.has(trackKey(track)));
+ let addedSongs: LocalPlaylist["tracks"] = [], failedParts = 0;
+ if (added.length) {
+  active.message = `Downloading ${added.length} new ${added.length === 1 ? "song" : "songs"}…`;
+  // One folder per set of new songs, named from them, so a restart carries on in the same folder.
+  const folder = join(dir, `added-${songKey(added.map(t => t.uri).join("")).slice(-12) || "songs"}${added.length}`);
+  const ran = await runParts(active, folder, added);
+  if (!ran) return;
+  ({ songs: addedSongs, failedParts } = ran);
+ }
+ if (active.state !== "running") return;
+ // The new order: Spotify's, each song taken from what was there or what was just downloaded. A new song whose file is
+ // named differently from the Spotify name still keeps its place at the end.
+ const fresh = new Map<string, LocalPlaylist["tracks"][number]>();
+ for (const song of addedSongs) if (!fresh.has(fileKey(song))) fresh.set(fileKey(song), song);
+ const songs: LocalPlaylist["tracks"] = [];
+ const used = new Set<string>();
+ for (const track of tracks) {
+  const song = byKey.get(trackKey(track)) ?? fresh.get(trackKey(track));
+  if (song && !used.has(song.path)) { used.add(song.path); songs.push(song); }
+ }
+ let appended = 0;
+ for (const song of addedSongs) if (!used.has(song.path) && !byKey.has(fileKey(song))) { used.add(song.path); songs.push(song); appended++; }
+ if (!songs.length) return fail(active, "Update failed: none of the playlist's songs could be saved.");
+ const unmatched = tracks.filter(track => !byKey.has(trackKey(track)) && !fresh.has(trackKey(track))).length;
+ const missing = Math.max(0, unmatched - appended);
+ // Only songs this download had, or this update saved, are deleted: never anything else in the folder.
+ const unused = [...before, ...addedSongs].filter(song => !used.has(song.path));
+ const removed = before.filter(song => !used.has(song.path)).length;
+ const kept = tracks.length - added.length;
+ try {
+  await writeDurable(join(dir, ORDER_FILE), ["#EXTM3U", ...songs.map(song => relative(dir, song.path).replace(/\\/g, "/"))].join("\n") + "\n");
+  await writeDurable(join(dir, "job.json"), JSON.stringify({ id: active.id, name: active.name, source: active.source, tracks }));
+ } catch { return fail(active, "Could not save the updated playlist."); }
  const playlist = { name: active.name, tracks: songs, ...(active.source ? { source: active.source } : {}) };
- const state = failedParts ? "partial" : "complete";
- const message = failedParts ? `${songs.length} of ${tracks.length} songs downloaded; some were skipped or failed. Details: ${dir}` : `${songs.length} songs downloaded.`;
- // Saved before the download shows as finished, so the library never sees it finished without its result on disk.
- await writeDurable(join(dir, "result.json"), JSON.stringify({ ...active, playlist, state, message })).catch((): void => {});
+ const state = failedParts || missing ? "partial" : "complete";
+ const changes = [addedSongs.length ? `${addedSongs.length} added` : "", removed ? `${removed} removed` : ""].filter(Boolean).join(", ");
+ const message = `Updated: ${changes || "no changes"}${missing ? `; ${missing} of ${tracks.length} songs could not be saved` : ""}. ${kept} songs were already on the car.`;
+ await writeDurable(join(dir, "result.json"), JSON.stringify({ ...active, update: undefined, playlist, state, message })).catch((): void => {});
+ await rm(join(dir, "update.json"), { force: true }).catch((): void => {});
+ const keep = new Set(songs.map(song => resolve(song.path)));
+ for (const song of unused) if (!keep.has(resolve(song.path))) await rm(song.path, { force: true }).catch((): void => {});
  Object.assign(active, { playlist, state, message });
+}
+
+/** The songs of a finished download, in order: from its song list when it was updated, otherwise from its parts. */
+async function finishedSongs(dir: string): Promise<LocalPlaylist["tracks"]> {
+ try {
+  const listed = parsePlaylist(await readFile(join(dir, ORDER_FILE), "utf8"), join(dir, ORDER_FILE)).tracks;
+  if (listed.length) return listed;
+ } catch { /* Never updated. */ }
+ const songs: LocalPlaylist["tracks"] = [];
+ for (const out of await partFolders(dir)) songs.push(...await partSongs(out));
+ return songs;
 }
 
 /**
@@ -278,7 +382,8 @@ export async function songsOnCar(except: string): Promise<string[]> {
  await walk(root());
  return found;
 }
-/** The part folders of a download in order, or the download's own folder when it had only one part. */
+/** The part folders of a download in order, or the download's own folder when it had only one part. Folders of songs
+ * added by an update are not parts: they are listed in the download's songs.m3u8. */
 async function partFolders(dir: string): Promise<string[]> {
  const parts = (await readdir(dir).catch((): string[] => [])).filter(name => /^part-\d+$/.test(name)).sort();
  return parts.length ? parts.map(name => join(dir, name)) : [dir];
@@ -298,17 +403,19 @@ export async function downloadsOnDisk(): Promise<DiskDownload[]> {
   if (saved.id !== id || typeof saved.name !== "string") continue;
   const finished = await exists(join(dir, "result.json"));
   if (!finished && await exists(join(dir, "stopped"))) continue;
-  const tracks: LocalPlaylist["tracks"] = [];
   let failedParts = 0;
-  for (const out of await partFolders(dir)) {
-   tracks.push(...await partSongs(out));
-   if (await readFile(join(out, "part-done"), "utf8").catch((): string => "missing") !== "0") failedParts++;
-  }
+  for (const out of await partFolders(dir)) if (await readFile(join(out, "part-done"), "utf8").catch((): string => "missing") !== "0") failedParts++;
+  const tracks = await finishedSongs(dir);
   if (!tracks.length) continue;
+  // An updated download's state is the update's, saved in its result.
+  if (finished && await exists(join(dir, ORDER_FILE))) { try { failedParts = JSON.parse(await readFile(join(dir, "result.json"), "utf8")).state === "partial" ? 1 : 0; } catch { /* Kept from the parts. */ } }
   const state = !finished ? "downloading" : failedParts ? "partial" : "complete";
   const source = parseSource(saved.source);
   found.push({ id, name: saved.name, ...(source ? { source } : {}), state, tracks });
  }
  return found;
 }
-const markStopped = (id: string) => writeDurable(join(root(), id, "stopped"), "").catch((): void => {});
+/** A cancelled or failed download is not started again. A cancelled update leaves the download as it was. */
+const markStopped = (active: Job) => active.update
+ ? rm(join(root(), active.id, "update.json"), { force: true }).catch((): void => {})
+ : writeDurable(join(root(), active.id, "stopped"), "").catch((): void => {});

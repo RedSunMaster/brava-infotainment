@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpotifyQueueItem } from "./useSpotify";
 import { advance, nextRepeat, shuffled, upcoming, type RepeatMode } from "../lib/localQueue";
-import { syncDownloads, type DiskDownload, type DownloadSource } from "../lib/offlineLibrary";
+import { sameSource, syncDownloads, type DiskDownload, type DownloadSource } from "../lib/offlineLibrary";
 
 export interface LocalTrack { path: string; name: string }
 /** `downloading`: a download still in progress, listed with the songs saved so far. */
 export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string; source?: DownloadSource; downloading?: boolean }
 export interface TrackTags { title?: string; artist?: string; album?: string }
 export interface DownloadJob { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist; source?: DownloadSource }
-interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; library(): Promise<DiskDownload[]>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
+interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource, updateId?: string): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; library(): Promise<DiskDownload[]>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
 const downloads = () => (window as unknown as { electronMusicDownload?: DownloadBridge }).electronMusicDownload;
 interface Bridge { files(): Promise<LocalTrack[]>; playlist(): Promise<LocalPlaylist | null>; read(path: string): Promise<Uint8Array>; tags(paths: string[]): Promise<TrackTags[]>; art(path: string): Promise<{ mime: string; data: Uint8Array } | null> }
 const bridge = () => (window as unknown as { electronLocalMusic?: Bridge }).electronLocalMusic;
@@ -50,8 +50,10 @@ export function useLocalMusic(volume: number) {
  /** Downloads removed from the library this session, kept out while their folders are being deleted. */
  const removedDownloads = useRef(new Set<string>());
  const applyDownloads = (disk: DiskDownload[], complete: boolean) => {
-  const { playlists: next, replaced } = syncDownloads(playlistsRef.current, disk.filter(d => !removedDownloads.current.has(d.id)), complete);
+  const { playlists: next, replaced, dropped } = syncDownloads(playlistsRef.current, disk.filter(d => !removedDownloads.current.has(d.id)), complete);
   if (next === playlistsRef.current) return;
+  // Songs an update took out of a playlist are deleted: they come off the queue too.
+  if (dropped.size) forget(dropped);
   for (const old of replaced) {
    removedDownloads.current.add(old.downloadId!);
    forget(new Set(old.tracks.map(t => t.path)));
@@ -97,7 +99,12 @@ export function useLocalMusic(volume: number) {
  }, []);
  const cancelDownload = async () => { try { await downloads()?.cancel(); } catch { setError("Could not cancel the download."); } };
  const dismissDownload = async () => { const job = download; if (!job) return; dismissedJob.current = job.id; setDownload(null); try { await downloads()?.dismiss(job.id); } catch { /* The message stays hidden for this session. */ } };
- const downloadPlaylist = async (name: string, tracks: SpotifyQueueItem[], source?: DownloadSource) => { const api = downloads(); if (!api) throw new Error("Music downloads are unavailable."); const result = await api.start(name, tracks, source); setDownload(result); };
+ /** Downloads a playlist; one already on the car is updated in place (only the songs that changed are downloaded or deleted). */
+ const downloadPlaylist = async (name: string, tracks: SpotifyQueueItem[], source?: DownloadSource) => {
+  const api = downloads(); if (!api) throw new Error("Music downloads are unavailable.");
+  const existing = source && playlistsRef.current.find(p => p.downloadId && !p.downloading && sameSource(p.source, source));
+  const result = await api.start(name, tracks, source, existing ? existing.downloadId : undefined); setDownload(result);
+ };
  const start = useCallback(async (track: LocalTrack) => {
   const player = audio.current; const api = bridge(); if (!player || !api) return;
   const id = ++request.current; currentRef.current = track; player.pause(); player.removeAttribute("src"); setPlaying(false); setCurrent(track); setError(null); setProgress(0); setDuration(0);
@@ -164,7 +171,7 @@ export function useLocalMusic(volume: number) {
   if (id) { removedDownloads.current.add(id); forget(new Set(removed.tracks.map(t => t.path))); }
   setPlaylists(p => p.filter((_, i) => i !== index));
   // A download still running is cancelled first: its folder cannot be deleted while songs are being saved into it.
-  if (id) void Promise.resolve(removed.downloading && download?.id === id && download.state === "running" ? downloads()?.cancel() : undefined).then(() => downloads()?.remove(id)).catch((): void => {});
+  if (id) void Promise.resolve(download?.id === id && download.state === "running" ? downloads()?.cancel() : undefined).then(() => downloads()?.remove(id)).catch((): void => {});
  }, setError };
 }
 export type LocalMusic = ReturnType<typeof useLocalMusic>;

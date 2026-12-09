@@ -42,23 +42,33 @@ export interface DiskDownload { id: string; name: string; source?: DownloadSourc
  * marked downloading; one that finished is added if the library lost it. A finished download replaces an older copy of
  * the same playlist, unless it is a partial one with fewer songs; while a new copy is downloading the older one stays.
  * With `complete`, `disk` is every download, so a downloading entry no longer on disk (cancelled) is dropped.
- * Returns the same array when nothing changed, and the older copies that were replaced, whose files can go.
+ * A finished download updated in place on disk keeps its entry and name, with its new songs.
+ * Returns the same array when nothing changed, the older copies that were replaced, whose files can go, and the songs an
+ * update took out of a playlist (their files are deleted).
  */
-export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], complete: boolean): { playlists: LocalPlaylist[]; replaced: LocalPlaylist[] } {
+export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], complete: boolean): { playlists: LocalPlaylist[]; replaced: LocalPlaylist[]; dropped: Set<string> } {
 	let next = playlists;
 	const replaced: LocalPlaylist[] = [];
+	const dropped = new Set<string>();
+	const sameTracks = (a: LocalTrack[], b: LocalTrack[]) => a.length === b.length && a.every((t, i) => t.path === b[i].path);
 	const upsert = (entry: LocalPlaylist) => {
 		const at = next.findIndex(p => p.downloadId === entry.downloadId);
 		if (at < 0) { next = [...next, entry]; return; }
 		const current = next[at];
-		if (!!current.downloading === !!entry.downloading && current.tracks.length === entry.tracks.length && current.tracks.every((t, i) => t.path === entry.tracks[i].path)) return;
+		if (!!current.downloading === !!entry.downloading && sameTracks(current.tracks, entry.tracks)) return;
 		next = next.map((p, i) => i === at ? entry : p);
 	};
 	for (const item of disk) {
 		if (!item.tracks.length) continue;
 		const current = next.find(p => p.downloadId === item.id);
-		// A finished download already in the library keeps its entry (and any name it was given).
-		if (current && !current.downloading && item.state !== "downloading") continue;
+		// A finished download already in the library keeps its entry (and any name it was given), with its songs as on disk.
+		if (current && !current.downloading && item.state !== "downloading") {
+			if (sameTracks(current.tracks, item.tracks)) continue;
+			const kept = new Set(item.tracks.map(t => t.path));
+			for (const t of current.tracks) if (!kept.has(t.path)) dropped.add(t.path);
+			next = next.map(p => p === current ? { ...current, tracks: item.tracks } : p);
+			continue;
+		}
 		const entry: LocalPlaylist = { name: item.name, tracks: item.tracks, downloadId: item.id, ...(item.source ? { source: item.source } : {}), ...(item.state === "downloading" ? { downloading: true } : {}) };
 		const old = next.find(p => p.downloadId && p.downloadId !== item.id && !p.downloading && sameSource(p.source, item.source));
 		if (item.state === "downloading") { if (!old) upsert(entry); continue; }
@@ -72,5 +82,5 @@ export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], 
 		const ids = new Set(disk.filter(d => d.tracks.length).map(d => d.id));
 		if (next.some(p => p.downloading && !ids.has(p.downloadId!))) next = next.filter(p => !p.downloading || ids.has(p.downloadId!));
 	}
-	return { playlists: next, replaced };
+	return { playlists: next, replaced, dropped };
 }

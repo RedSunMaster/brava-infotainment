@@ -520,7 +520,7 @@ const MusicLibrary = ({
 	}, [tab, openPlaylist, local.queue, local.playlists, loadTags]);
 	const onCar = useMemo(() => songsOnCar(local.playlists), [local.playlists]);
 	const savedMark = (found?: LocalPlaylist) => found ? found.downloading ? "Downloading" : "Downloaded" : undefined;
-	const localKind = (p: LocalPlaylist) => p.downloading ? "Downloading" : p.downloadId ? "Downloaded" : "On this car";
+	const localKind = (p: LocalPlaylist) => p.downloading ? "Downloading" : p.downloadId && downloadRunning && local.download?.id === p.downloadId ? "Updating" : p.downloadId ? "Downloaded" : "On this car";
 	const total = Object.values(local.storage).reduce((sum, bytes) => sum + bytes, 0);
 	const localSubtitle = (p: LocalPlaylist) => [`${p.tracks.length} ${p.tracks.length === 1 ? "song" : "songs"}`, p.downloadId && local.storage[p.downloadId] ? size(local.storage[p.downloadId]) : ""].filter(Boolean).join(" · ");
 	const localCard = (p: LocalPlaylist) => <CollectionCard key={playlistKey(p)} name={p.name} imageUrl={p.tracks[0] ? coverOf(p.tracks[0].path) : ""} subtitle={localSubtitle(p)} saved={localKind(p)} onOpen={() => setCollection({ kind: "local", key: playlistKey(p) })} />;
