@@ -74,7 +74,8 @@ export function useLocalMusic(volume: number) {
    try {
     const result = await downloads()?.status();
     if (!live) return;
-    if (result && result.id !== dismissedJob.current) setDownload(result);
+    // Only a change is passed on: a new object every two seconds would redraw the whole library.
+    if (result && result.id !== dismissedJob.current) setDownload(known => known && JSON.stringify(known) === JSON.stringify(result) ? known : result);
     const running = result?.state === "running";
     // The library is rebuilt from the files on disk: every few seconds while a download saves songs, when one ends, and
     // now and then otherwise (on start this also brings back a download the library lost when the car was switched off).
@@ -123,7 +124,7 @@ export function useLocalMusic(volume: number) {
  };
  const seek = (seconds: number) => { const player = audio.current; if (!player || !Number.isFinite(player.duration)) return; player.currentTime = Math.max(0, Math.min(seconds, player.duration)); setProgress(player.currentTime); };
  useEffect(() => { const player = audio.current; if (!player) return; const ended = (): void => { if (repeatRef.current === "one") { player.currentTime = 0; void player.play().catch((): void => setPlaying(false)); return; } void next(); };
-  const length = () => setDuration(Number.isFinite(player.duration) ? player.duration : 0); const time = () => setProgress(player.currentTime); const failed = () => { setPlaying(false); setError("This audio file could not be played."); }; player.addEventListener("durationchange", length); player.addEventListener("ended", ended); player.addEventListener("timeupdate", time); player.addEventListener("error", failed); return () => { player.removeEventListener("durationchange", length); player.removeEventListener("ended", ended); player.removeEventListener("timeupdate", time); player.removeEventListener("error", failed); }; }, [next]);
+  const length = () => setDuration(Number.isFinite(player.duration) ? player.duration : 0); const time = () => setProgress(Math.floor(player.currentTime)) /* Whole seconds: the clock shows no more, and each change redraws the library. */; const failed = () => { setPlaying(false); setError("This audio file could not be played."); }; player.addEventListener("durationchange", length); player.addEventListener("ended", ended); player.addEventListener("timeupdate", time); player.addEventListener("error", failed); return () => { player.removeEventListener("durationchange", length); player.removeEventListener("ended", ended); player.removeEventListener("timeupdate", time); player.removeEventListener("error", failed); }; }, [next]);
  const playList = async (tracks: LocalTrack[], index = 0) => {
   listRef.current = tracks; history.current = [];
   updateQueue(upcoming(tracks, index, shuffle)); if (tracks[index]) await start(tracks[index]);

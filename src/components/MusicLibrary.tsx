@@ -144,6 +144,25 @@ const ArtBox = ({ src, alt, size = 88 }: { src: string; alt: string; size?: numb
 	return <Box ref={holder} sx={{ width: size, height: size, flexShrink: 0 }}><ArtImage src={url} alt={alt} size={size} /></Box>;
 };
 
+/**
+ * A long list of rows, put on screen a page at a time as it is scrolled to the end. A downloaded playlist (or the queue
+ * playing it) can have over a thousand songs, and building every row at once stalls the car computer for seconds.
+ */
+const PAGE = 60;
+const GrowingList = ({ children }: { children: React.ReactNode[] }) => {
+	const [shown, setShown] = useState(PAGE);
+	const end = useRef<HTMLDivElement>(null);
+	const more = children.length > shown;
+	useEffect(() => {
+		const node = end.current;
+		if (!more || !node) return;
+		const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) setShown(count => count + PAGE); }, { rootMargin: "1500px" });
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, [more, shown]);
+	return <>{more ? children.slice(0, shown) : children}{more && <div ref={end} style={{ height: 1 }} />}</>;
+};
+
 /** A button at the end of a song row. It shows a tick for a moment once it has worked. */
 interface RowAction { label: string; icon: React.ReactNode; run: () => Promise<void> }
 const RowActionButton = ({ action, name }: { action: RowAction; name: string }) => {
@@ -510,7 +529,7 @@ const MusicLibrary = ({
 		{ label: "Play next", icon: <QueuePlayNextRounded />, run: async () => local.playNext(track) },
 	];
 	const localRow = (tracks: LocalTrack[], index: number, key: string) => <TrackRow key={key} item={localItem(tracks[index], local.tags)} onPlay={() => { rememberSearch(); void playItem(() => music.playLocal(tracks, index), localItem(tracks[index], local.tags)); }} pending={pendingUri === tracks[index].path} actions={localActions(tracks[index])} playing={tracks[index].path === localPlayingPath} />;
-	const queuedRows = local.queue.map((t, i) => <TrackRow key={`${t.path}-${i}`} item={localItem(t, local.tags)} onPlay={() => void playItem(() => music.playQueued(i), localItem(t, local.tags))} pending={pendingUri === t.path} actions={[
+	const queuedRows = () => local.queue.map((t, i) => <TrackRow key={`${t.path}-${i}`} item={localItem(t, local.tags)} onPlay={() => void playItem(() => music.playQueued(i), localItem(t, local.tags))} pending={pendingUri === t.path} actions={[
 		...(i > 0 ? [{ label: "Play next", icon: <VerticalAlignTopRounded />, run: async () => local.moveToNext(i) }] : []),
 		{ label: "Remove from queue", icon: <CloseRounded />, run: async () => local.removeQueue(i) },
 	]} />);
@@ -616,7 +635,7 @@ const MusicLibrary = ({
 						<DriveButton disabled={isDriving} aria-label={`Remove ${openPlaylist.name} from library`} onClick={() => local.removePlaylist(local.playlists.indexOf(openPlaylist))}>Remove</DriveButton>
 						<DriveButton variant="contained" onClick={() => void playItem(() => music.playLocal(openPlaylist.tracks, local.shuffle ? Math.floor(Math.random() * openPlaylist.tracks.length) : 0))} startIcon={<PlayArrowRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 3, fontSize: 24, fontWeight: 700 }}>Play</DriveButton>
 					</Box>
-					{openPlaylist.tracks.map((t, i) => localRow(openPlaylist.tracks, i, `${t.path}-${i}`))}
+					<GrowingList key={playlistKey(openPlaylist)}>{openPlaylist.tracks.map((t, i) => localRow(openPlaylist.tracks, i, `${t.path}-${i}`))}</GrowingList>
 				</Box> : collection && collection.kind !== "local" && (tab === "playlists" || tab === "albums") ? (() => {
 					const songs = collectionTracks;
 					const source: DownloadSource = collection.kind === "liked" ? { kind: "liked", id: "liked", name: "Liked Songs" } : { kind: collection.kind, id: collection.id, name: collection.name };
@@ -661,13 +680,13 @@ const MusicLibrary = ({
 						<Typography sx={heading}>Now playing</Typography>
 						<TrackRow item={localItem(local.current, local.tags)} onPlay={() => undefined} playing />
 						<Typography sx={{ ...heading, mt: 1.5 }}>Next up</Typography>
-						{local.queue.length ? queuedRows : <EmptyState text="Nothing queued next" />}
+						{local.queue.length ? <GrowingList>{queuedRows()}</GrowingList> : <EmptyState text="Nothing queued next" />}
 					</Box> : <Box>
 						<Typography sx={heading}>Now playing</Typography>
 						{(queueNow ?? null) || spotify.track ? <TrackRow item={queueNow ?? { id: spotify.track!.id, name: spotify.track!.name, artists: spotify.track!.artists, albumArt: spotify.track!.albumArt, durationMs: spotify.track!.durationMs, uri: "" }} onPlay={() => undefined} playing /> : <EmptyState text="Nothing is playing" />}
 						{local.queue.length > 0 && <>
 							<Typography sx={{ ...heading, mt: 1.5 }}>Queued from this car</Typography>
-							{queuedRows}
+							<GrowingList>{queuedRows()}</GrowingList>
 						</>}
 						{available && <>
 							{queueAdded.length > 0 && <>

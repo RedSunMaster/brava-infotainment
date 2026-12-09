@@ -11,8 +11,19 @@ type Tags = Record<string, TrackTags>;
 
 export const trackTitle = (track: LocalTrack, tags: Tags): string => tags[track.path]?.title || track.name;
 
-/** A song on the car, shaped like a Spotify song so both use the same rows. */
-export const localItem = (track: LocalTrack, tags: Tags): SpotifyQueueItem => ({ id: track.path, uri: "", name: trackTitle(track, tags), artists: tags[track.path]?.artist ?? "", albumArt: coverOf(track.path), durationMs: 0 });
+const items = new WeakMap<LocalTrack, { tags: TrackTags | undefined; item: SpotifyQueueItem }>();
+/**
+ * A song on the car, shaped like a Spotify song so both use the same rows. The same object comes back until the song's
+ * tags change, so a memoised row is not rebuilt each render (a downloaded playlist can have well over a thousand songs).
+ */
+export const localItem = (track: LocalTrack, tags: Tags): SpotifyQueueItem => {
+	const known = tags[track.path];
+	const cached = items.get(track);
+	if (cached && cached.tags === known) return cached.item;
+	const item = { id: track.path, uri: "", name: trackTitle(track, tags), artists: known?.artist ?? "", albumArt: coverOf(track.path), durationMs: 0 };
+	items.set(track, { tags: known, item });
+	return item;
+};
 
 export const playlistKey = (playlist: LocalPlaylist): string => playlist.downloadId ?? `${playlist.name}\n${playlist.tracks[0]?.path ?? ""}`;
 
