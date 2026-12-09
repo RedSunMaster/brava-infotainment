@@ -8,9 +8,11 @@
 #  - runs yt-dlp in this process with the client that works, and falls back to CSVMusic's full download otherwise;
 #  - only searches YouTube videos when YouTube Music has no confident match (CSVMusic always searches both, and a
 #    confident song result always wins over a video, so the match is the same);
-#  - skips songs a previous, interrupted run already saved, so a part carries on where it left off.
+#  - skips songs a previous, interrupted run already saved, so a part carries on where it left off;
+#  - takes a song already on the car (in another download, or an older copy of this one) from there instead of
+#    downloading it again: a hard link, so it takes no more space, or a copy where links are not possible.
 # Exit codes follow CSVMusic: 0 all saved, 2 some not saved, 1 nothing could be done.
-import argparse, os, pathlib, shutil, sys, tempfile, threading, time
+import argparse, json, os, pathlib, shutil, sys, tempfile, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 # Ordered from what is wanted to what will do. 140 is AAC at about 130 kbps; 139 is HE-AAC at about 48 kbps.
@@ -20,6 +22,25 @@ FORMATS = {
 }
 
 
+def song_key(text):
+	"""The same song's file name, whatever characters were left out of it. Brava's songKey (localLibrary.ts) matches it."""
+	return "".join(ch for ch in unicodedata.normalize("NFKD", text).lower() if ch.isalnum())
+
+
+def load_have(path):
+	"""Songs already on the car, by song_key of their file name, from the list Brava writes before each part."""
+	have = {}
+	if not path:
+		return have
+	try:
+		with open(path, encoding="utf-8") as listed:
+			for file in json.load(listed):
+				have.setdefault(song_key(pathlib.Path(file).stem), pathlib.Path(file))
+	except (OSError, ValueError) as exc:
+		print(f"[WARN] Cannot read the songs already saved: {exc}", flush=True)
+	return have
+
+
 def main(argv):
 	parser = argparse.ArgumentParser(prog="brava-download")
 	parser.add_argument("--csv", required=True)
@@ -27,6 +48,7 @@ def main(argv):
 	parser.add_argument("--quality", choices=sorted(FORMATS), default="normal")
 	parser.add_argument("--downloads", type=int, default=3, help="songs downloaded at the same time")
 	parser.add_argument("--searches", type=int, default=2, help="songs looked up at the same time")
+	parser.add_argument("--have", default="", help="JSON list of song files already on the car, reused instead of downloaded")
 	parser.add_argument("--limit-rate", type=int, default=0, help="bytes per second for all downloads together (to test a slow link)")
 	args = parser.parse_args(argv)
 
@@ -55,10 +77,41 @@ def main(argv):
 	total = len(tracks)
 	target = lambda t: dest / (_safe(f"{t['artists']} - {t['title']}") + ".m4a")
 
+	have = load_have(args.have)
+
+	def reuse(track):
+		"""Takes the song from another download on the car, if it is there. True when it was."""
+		found = have.get(song_key(target(track).stem))
+		if not found or not found.is_file():
+			return False
+		try:
+			try:
+				os.link(found, target(track))
+			except OSError:
+				shutil.copyfile(found, target(track))
+			return True
+		except OSError as exc:
+			log(f"brava driver could not reuse {found}: {exc}")
+			return False
+
 	lock = threading.Lock()
 	saved = {}  # index -> track
 	failed = 0
 	counts = {"matched": 0}
+
+	def publish():
+		"""Rewrites the part's playlist with the songs saved so far, so Brava can list them while the rest download.
+		Called with the lock held. The file is flushed before it replaces the old one, so a power cut leaves a whole list."""
+		done = [saved[i] for i in sorted(saved)]
+		if not done:
+			return
+		try:
+			temporary = write_m3u(out_root, playlist, done, "m4a", suffix=".brava.tmp")
+			with open(temporary, "rb+") as written:
+				os.fsync(written.fileno())
+			os.replace(temporary, dest / f"{sanitize_name(playlist)}.m3u8")
+		except OSError as exc:
+			log(f"brava driver could not write the playlist: {exc}")
 
 	def report(text):
 		with lock:
@@ -124,6 +177,7 @@ def main(argv):
 				os.replace(audio, target(track))
 			with lock:
 				saved[index] = track
+				publish()
 			report(f"Saved {name}")
 		except Exception as exc:
 			with lock:
@@ -152,10 +206,13 @@ def main(argv):
 		downloads.submit(download, index, track, best["videoId"])
 
 	print(f"Tracks selected: {total}", flush=True)
+	reused = 0
 	with ThreadPoolExecutor(max_workers=max(1, args.searches)) as searches:
 		for index, track in enumerate(tracks):
 			# Saved by an earlier run that was interrupted.
-			if target(track).is_file():
+			already = target(track).is_file()
+			if already or reuse(track):
+				reused += 0 if already else 1
 				saved[index] = track
 				counts["matched"] += 1
 				continue
@@ -163,10 +220,11 @@ def main(argv):
 	downloads.shutdown(wait=True)
 
 	done = [saved[i] for i in sorted(saved)]
-	if done:
-		temporary = write_m3u(out_root, playlist, done, "m4a", suffix=".brava.tmp")
-		os.replace(temporary, dest / f"{sanitize_name(playlist)}.m3u8")
+	with lock:
+		publish()
 	missing = total - len(done)
+	if reused:
+		print(f"{reused} already on the car, not downloaded again.", flush=True)
 	print(f"Done: {len(done)} of {total} saved" + (f", {missing} not saved." if missing else "."), flush=True)
 	log(f"brava driver done: selected={total} saved={len(done)} not_saved={missing}")
 	return 0 if not missing else 2 if done else 1

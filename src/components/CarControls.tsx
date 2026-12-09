@@ -380,7 +380,7 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
  <Box component="footer" data-dock aria-label="Dashboard controls" sx={{ position: "absolute", bottom: 0, left: side === "left" ? SIDE_DOCK_WIDTH : 0, right: side === "right" ? SIDE_DOCK_WIDTH : 0, zIndex: 20, display: "flex", flexDirection: "column", gap: 0, p: 0, pointerEvents: "none", "& > *": { pointerEvents: "auto" } }}>
   {hazards && <HazardOverlay />}
   {overlay && <Box data-speed-overlay sx={{ alignSelf: "flex-end", px: 2, pb: 1.5, "&&": { pointerEvents: "none" } }}>{overlay}</Box>}
-  {!noMusic && <OfflineOffer local={local} localMode={isLocal} contextUri={spotify.track?.contextUri} trackName={spotify.track?.name} onAccept={music.playLocal} />}
+  {!noMusic && <OfflineOffer local={local} localMode={isLocal} contextUri={spotify.track?.contextUri} trackName={spotify.track?.name} artists={spotify.track?.artists} onAccept={music.playLocal} />}
   {error && <Box sx={{ mx: 2, mb: 1.5 }}><QuietNotice onClose={() => setError(null)}>{error}</QuietNotice></Box>}
   {messageCard}
   {tab && !noMusic && <Box role="region" id="dashboard-panel" data-map-obstruction aria-label="media controls" sx={{ maxHeight: libraryOpen ? "none" : "min(50vh, 760px)", overflowY: "auto", position: "relative", mx: 2, mb: 1.5, bgcolor: (theme) => alpha(theme.palette.background.paper, libraryOpen ? 0.98 : 0.92), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8, p: 1.5 }}>

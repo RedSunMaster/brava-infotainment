@@ -46,6 +46,7 @@ loaded.exports.registerMusicDownloadIpc();
  assert.equal(job.state, "partial");
  assert.equal(job.playlist.name, "Road Trip");
  assert.equal(job.playlist.tracks.length, 1);
+ for (let i = 0; i < 100 && !fs.existsSync(path.join(dir, "result.json")); i++) await new Promise(resolve => setTimeout(resolve, 5));
  assert.ok(fs.existsSync(path.join(dir, "result.json")), "result is saved for recovery");
  // Simulate a restart before the library saved the playlist: the finished job is found again.
  await handlers["music-download:dismiss"]({}, "not-an-id");

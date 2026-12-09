@@ -100,6 +100,7 @@ import { ipcRenderer } from "electron";
  clear: () => ipcRenderer.invoke("music-download:clear"),
  status: () => ipcRenderer.invoke("music-download:status"),
  ack: (id: string) => ipcRenderer.invoke("music-download:ack", id),
+ library: () => ipcRenderer.invoke("music-download:library"),
  dismiss: (id: string) => ipcRenderer.invoke("music-download:dismiss", id),
  cancel: () => ipcRenderer.invoke("music-download:cancel"),
  remove: (id: string) => ipcRenderer.invoke("music-download:delete", id),

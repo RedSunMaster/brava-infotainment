@@ -14,7 +14,8 @@ function load(file) {
 }
 const { readTags } = load("src/lib/audioTags.ts");
 const { advance, upcoming, nextRepeat } = load("src/lib/localQueue.ts");
-const { matchesContext, fetchAllTracks } = load("src/lib/offlineLibrary.ts");
+const { matchesContext, fetchAllTracks, syncDownloads } = load("src/lib/offlineLibrary.ts");
+const { songKey, songsOnCar, isOnCar } = load("src/lib/localLibrary.ts");
 
 const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
 const le = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
@@ -77,5 +78,33 @@ const reader = bytes => async (position, length) => bytes.subarray(position, pos
 	assert.deepEqual(searchLocal(lists, { "/music/one.mp3": { artist: "The Band" } }, "band one").map(hit => hit.index), [0]);
 	assert.equal(searchLocal(lists, {}, "two").length, 1);
 	assert.equal(searchLocal(lists, {}, "  ").length, 0);
+	// The library follows downloads on disk: songs show while downloading, a lost entry comes back, a new copy replaces the old.
+	const songs = n => Array.from({ length: n }, (_, i) => ({ path: `/m/${i}.m4a`, name: String(i) }));
+	const liked = { kind: "liked", id: "liked", name: "Liked Songs" };
+	let sync = syncDownloads([], [{ id: "a", name: "Liked Songs", source: liked, state: "downloading", tracks: songs(50) }], true);
+	assert.equal(sync.playlists[0].downloading, true);
+	assert.equal(sync.playlists[0].tracks.length, 50);
+	const grown = syncDownloads(sync.playlists, [{ id: "a", name: "Liked Songs", source: liked, state: "downloading", tracks: songs(100) }], true);
+	assert.equal(grown.playlists[0].tracks.length, 100);
+	assert.equal(syncDownloads(grown.playlists, [{ id: "a", name: "Liked Songs", source: liked, state: "downloading", tracks: songs(100) }], true).playlists, grown.playlists, "nothing changes when nothing new was saved");
+	sync = syncDownloads(grown.playlists, [{ id: "a", name: "Liked Songs", source: liked, state: "complete", tracks: songs(120) }], true);
+	assert.equal(sync.playlists[0].downloading, undefined);
+	assert.equal(sync.playlists[0].tracks.length, 120);
+	// While a new copy downloads the old one stays; when it finishes it replaces the old one.
+	const withOld = [{ name: "Liked Songs", tracks: songs(120), downloadId: "a", source: liked }];
+	sync = syncDownloads(withOld, [{ id: "a", name: "Liked Songs", source: liked, state: "complete", tracks: songs(120) }, { id: "b", name: "Liked Songs", source: liked, state: "downloading", tracks: songs(10) }], true);
+	assert.equal(sync.playlists, withOld);
+	sync = syncDownloads(withOld, [{ id: "b", name: "Liked Songs", source: liked, state: "complete", tracks: songs(130) }], false);
+	assert.deepEqual(sync.playlists.map(p => p.downloadId), ["b"]);
+	assert.deepEqual(sync.replaced.map(p => p.downloadId), ["a"]);
+	// A cancelled download drops out; music imported by hand is untouched.
+	const mine = { name: "Imported music", tracks: songs(2) };
+	sync = syncDownloads([mine, { name: "X", tracks: songs(3), downloadId: "c", downloading: true }], [], true);
+	assert.deepEqual(sync.playlists, [mine]);
+	// Spotify songs are matched to downloaded files whatever characters the file name left out (as the downloader's song_key).
+	assert.equal(songKey("Beyoncé - Halo (Remix)"), "beyoncehaloremix");
+	const carSongs = songsOnCar([{ name: "Liked Songs", tracks: [{ path: "/m/a.m4a", name: "The Killers - Mr Brightside" }], downloadId: "a" }, { name: "Next", tracks: [{ path: "/m/b.m4a", name: "Queen - Bohemian Rhapsody" }], downloadId: "b", downloading: true }]);
+	assert.ok(isOnCar(carSongs, { artists: "The Killers", name: "Mr. Brightside" }));
+	assert.ok(!isOnCar(carSongs, { artists: "Queen", name: "Bohemian Rhapsody" }), "a song only in a download still running is not marked yet");
 	console.log("Tags, queue and offline library passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

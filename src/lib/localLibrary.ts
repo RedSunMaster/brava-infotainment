@@ -38,3 +38,13 @@ export function searchLocal(playlists: LocalPlaylist[], tags: Tags, query: strin
 	}
 	return found;
 }
+
+/**
+ * A song's name with only its letters and digits, lowercased, so "Artist - Title" from Spotify matches the downloaded
+ * file's name whatever characters the file name had to leave out. The downloader's song_key does the same.
+ */
+export const songKey = (text: string): string => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+/** Every song on the car, by songKey of its file name. */
+export const songsOnCar = (playlists: LocalPlaylist[]): Set<string> => new Set(playlists.flatMap(p => p.downloading ? [] : p.tracks.map(t => songKey(t.name))));
+/** Whether this Spotify song is downloaded on the car. */
+export const isOnCar = (onCar: Set<string>, item: { artists: string; name: string }): boolean => !!item.artists && onCar.has(songKey(`${item.artists} - ${item.name}`));

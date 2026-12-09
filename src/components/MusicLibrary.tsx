@@ -19,13 +19,15 @@ import PlayArrowRounded from "@mui/icons-material/PlayArrowRounded";
 import FavoriteRounded from "@mui/icons-material/FavoriteRounded";
 import SearchRounded from "@mui/icons-material/SearchRounded";
 import DownloadDoneRounded from "@mui/icons-material/DownloadDoneRounded";
+import DownloadForOfflineRounded from "@mui/icons-material/DownloadForOfflineRounded";
+import DownloadingRounded from "@mui/icons-material/DownloadingRounded";
 import {
 	Box,
 	CircularProgress,
 	InputBase,
 	Typography,
 } from "@mui/material";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
 	SpotifyEpisode,
 	SpotifyQueueItem,
@@ -41,7 +43,7 @@ import type { LocalMusic, LocalPlaylist, LocalTrack } from "../hooks/useLocalMus
 import type { Music } from "../hooks/useMusic";
 import { useOnline } from "../hooks/useOnline";
 import { useCover } from "../hooks/useCover";
-import { coverOf, findDownload, localItem, playlistKey, searchLocal } from "../lib/localLibrary";
+import { coverOf, findDownload, isOnCar, localItem, playlistKey, searchLocal, songsOnCar } from "../lib/localLibrary";
 
 const SPOTIFY_GREEN = "#1DB954";
 
@@ -160,33 +162,37 @@ interface TrackRowProps {
 	onPlay: () => void;
 	actions?: RowAction[];
 	playing?: boolean;
+	/** The song is downloaded on the car. */
+	onCar?: boolean;
 	/** This is the song just tapped, which is starting. */
 	pending?: boolean;
 }
 
 // Playback progress updates every second. Keep the latest actions without rebuilding every song row.
-const TrackRow = ({ item, onPlay, actions = [], playing = false, pending = false }: TrackRowProps) => {
+const TrackRow = ({ item, onPlay, actions = [], playing = false, pending = false, onCar = false }: TrackRowProps) => {
 	const latest = useRef({ onPlay, actions });
 	latest.current = { onPlay, actions };
-	return <MemoTrackRow item={item} playing={playing} pending={pending} labels={actions.map(action => action.label).join("\0")} latest={latest} />;
+	return <MemoTrackRow item={item} playing={playing} pending={pending} onCar={onCar} labels={actions.map(action => action.label).join("\0")} latest={latest} />;
 };
-const MemoTrackRow = React.memo(({ item, playing, pending, latest }: { item: SpotifyQueueItem; playing: boolean; pending: boolean; labels: string; latest: React.MutableRefObject<{ onPlay: () => void; actions: RowAction[] }> }) => (
+const MemoTrackRow = React.memo(({ item, playing, pending, onCar, latest }: { item: SpotifyQueueItem; playing: boolean; pending: boolean; onCar: boolean; labels: string; latest: React.MutableRefObject<{ onPlay: () => void; actions: RowAction[] }> }) => (
 	<Box sx={{ display: "flex", alignItems: "center", gap: 0.5, contentVisibility: "auto", containIntrinsicSize: "auto 104px" }}>
-		<Box sx={{ flex: 1, minWidth: 0 }}><TrackButton item={item} onPlay={() => latest.current.onPlay()} playing={playing} pending={pending} /></Box>
+		<Box sx={{ flex: 1, minWidth: 0 }}><TrackButton item={item} onPlay={() => latest.current.onPlay()} playing={playing} pending={pending} onCar={onCar} /></Box>
 		{latest.current.actions.map((action, index) => <RowActionButton key={action.label} action={{ ...action, run: () => latest.current.actions[index].run() }} name={item.name} />)}
 	</Box>
-), (previous, next) => previous.item === next.item && previous.playing === next.playing && previous.pending === next.pending && previous.labels === next.labels);
+), (previous, next) => previous.item === next.item && previous.playing === next.playing && previous.pending === next.pending && previous.onCar === next.onCar && previous.labels === next.labels);
 
 const TrackButton = ({
 	item,
 	onPlay,
 	playing = false,
 	pending = false,
+	onCar = false,
 }: {
 	item: SpotifyQueueItem;
 	onPlay: () => void;
 	playing?: boolean;
 	pending?: boolean;
+	onCar?: boolean;
 }) => (
 	<Box component="button" type="button" data-row data-pending={pending} aria-busy={pending} sx={{ ...rowSx, width: "100%", border: 0, bgcolor: pending ? "action.selected" : "transparent", textAlign: "left", font: "inherit", transition: "opacity 0.15s" }} onClick={onPlay}>
 		<ArtBox src={item.albumArt} alt={item.name} />
@@ -212,7 +218,7 @@ const TrackButton = ({
 					whiteSpace: "nowrap",
 				}}
 			>
-				{item.artists}
+				{onCar && <DownloadForOfflineRounded aria-label="On this car" sx={{ color: SPOTIFY_GREEN, fontSize: 26, mr: 0.75, verticalAlign: "text-bottom" }} />}{item.artists}
 			</Typography>
 		</Box>
 		<Typography
@@ -226,7 +232,11 @@ const TrackButton = ({
 /** A playlist, album or Liked Songs as a large cover tile; tapping it opens its songs. */
 const CollectionCard = ({ name, imageUrl, subtitle, onOpen, icon, saved }: { name: string; imageUrl: string; subtitle: string; onOpen: () => void; icon?: React.ReactNode; /** Said under the name when there is a copy on the car. */ saved?: string }) => (
  <Box component="button" type="button" onClick={onOpen} sx={{ display: "flex", flexDirection: "column", gap: 0.5, width: "100%", minWidth: 0, px: 0.5, py: 0, border: 0, borderRadius: 3, bgcolor: "transparent", color: "text.primary", font: "inherit", textAlign: "left", cursor: "pointer", contentVisibility: "auto", containIntrinsicSize: "auto 340px", "&:focus-visible": { outline: "3px solid", outlineColor: "primary.main" } }}>
-  <Box sx={{ width: "100%", aspectRatio: "1", borderRadius: 3, overflow: "hidden", "& > div, & img, & > div > div": { width: "100% !important", height: "100% !important" } }}>{icon ?? <ArtBox src={imageUrl} alt="" size={300} />}</Box>
+  <Box sx={{ position: "relative", width: "100%", aspectRatio: "1", borderRadius: 3, overflow: "hidden", "& > div, & img, & > div > div": { width: "100% !important", height: "100% !important" } }}>
+   {icon ?? <ArtBox src={imageUrl} alt="" size={300} />}
+   {/* Downloaded (or downloading) to the car: a badge on the cover, readable at a glance. A span, so the cover's sizing rule leaves it alone. */}
+   {(saved === "Downloaded" || saved === "Downloading") && <Box component="span" aria-hidden sx={{ position: "absolute", right: 10, bottom: 10, width: 52, height: 52, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: "50%", bgcolor: "rgba(0,0,0,0.7)", color: SPOTIFY_GREEN }}>{saved === "Downloaded" ? <DownloadForOfflineRounded sx={{ fontSize: 46 }} /> : <DownloadingRounded sx={{ fontSize: 40 }} />}</Box>}
+  </Box>
   <Typography noWrap sx={{ fontSize: 26, fontWeight: 700 }}>{name}</Typography>
   <Typography noWrap sx={{ color: saved ? "primary.main" : "text.secondary", fontSize: 20, fontWeight: saved ? 700 : 400 }}>{saved ? `${saved} · ` : ""}{subtitle}</Typography>
  </Box>
@@ -489,10 +499,12 @@ const MusicLibrary = ({
 		else if (tab === "queue") void loadTags(local.queue);
 		else if (tab === "search") void loadTags(local.playlists.flatMap(p => p.tracks));
 	}, [tab, openPlaylist, local.queue, local.playlists, loadTags]);
-	const savedMark = (found?: LocalPlaylist) => found ? "Downloaded" : undefined;
+	const onCar = useMemo(() => songsOnCar(local.playlists), [local.playlists]);
+	const savedMark = (found?: LocalPlaylist) => found ? found.downloading ? "Downloading" : "Downloaded" : undefined;
+	const localKind = (p: LocalPlaylist) => p.downloading ? "Downloading" : p.downloadId ? "Downloaded" : "On this car";
 	const total = Object.values(local.storage).reduce((sum, bytes) => sum + bytes, 0);
 	const localSubtitle = (p: LocalPlaylist) => [`${p.tracks.length} ${p.tracks.length === 1 ? "song" : "songs"}`, p.downloadId && local.storage[p.downloadId] ? size(local.storage[p.downloadId]) : ""].filter(Boolean).join(" · ");
-	const localCard = (p: LocalPlaylist) => <CollectionCard key={playlistKey(p)} name={p.name} imageUrl={p.tracks[0] ? coverOf(p.tracks[0].path) : ""} subtitle={localSubtitle(p)} saved={p.downloadId ? "Downloaded" : "On this car"} onOpen={() => setCollection({ kind: "local", key: playlistKey(p) })} />;
+	const localCard = (p: LocalPlaylist) => <CollectionCard key={playlistKey(p)} name={p.name} imageUrl={p.tracks[0] ? coverOf(p.tracks[0].path) : ""} subtitle={localSubtitle(p)} saved={localKind(p)} onOpen={() => setCollection({ kind: "local", key: playlistKey(p) })} />;
 	const localActions = (track: LocalTrack): RowAction[] => [
 		{ label: "Add to queue", icon: <PlaylistAddRounded />, run: async () => local.enqueue(track) },
 		{ label: "Play next", icon: <QueuePlayNextRounded />, run: async () => local.playNext(track) },
@@ -598,7 +610,7 @@ const MusicLibrary = ({
 						<DriveButton color="inherit" aria-label="Back to the list" onClick={() => setCollection(null)} sx={{ flexShrink: 0, minWidth: 0, width: 64, minHeight: 64 }}><ArrowBackRounded /></DriveButton>
 						<Box sx={{ flex: 1, minWidth: 0 }}>
 							<Typography noWrap sx={{ fontSize: 26, fontWeight: 800 }}>{openPlaylist.name}</Typography>
-							<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{openPlaylist.downloadId ? "Downloaded" : "On this car"} · {localSubtitle(openPlaylist)}</Typography>
+							<Typography noWrap sx={{ fontSize: 20, color: "text.secondary" }}>{localKind(openPlaylist)} · {localSubtitle(openPlaylist)}</Typography>
 						</Box>
 						{openPlaylist.source && available && <DriveButton disabled={preparingDownload || downloadRunning} onClick={() => void download(openPlaylist.source!)}>{preparingDownload ? "Preparing…" : "Update"}</DriveButton>}
 						<DriveButton disabled={isDriving} aria-label={`Remove ${openPlaylist.name} from library`} onClick={() => local.removePlaylist(local.playlists.indexOf(openPlaylist))}>Remove</DriveButton>
@@ -625,7 +637,7 @@ const MusicLibrary = ({
 						</Box>
 						{loading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /></Box>
 							: songs.length === 0 && nextOffset === null ? <EmptyState text={collection.kind === "liked" ? "No liked songs yet." : "No songs to show here."} />
-							: <>{songs.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onPlay={() => void playItem(() => playFrom(i), item)} actions={queueActions(item)} playing={item.id === playingId} pending={pendingUri === item.uri} />)}
+							: <>{songs.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onCar={isOnCar(onCar, item)} onPlay={() => void playItem(() => playFrom(i), item)} actions={queueActions(item)} playing={item.id === playingId} pending={pendingUri === item.uri} />)}
 							{nextOffset !== null && <LoadMore onVisible={() => void loadMoreSongs()} loading={collectionLoading} />}</>}
 					</Box>;
 				})() : tab === "more" ? <Box sx={{ display: "grid", gap: 1.5, alignContent: "start" }}>
@@ -660,10 +672,10 @@ const MusicLibrary = ({
 						{available && <>
 							{queueAdded.length > 0 && <>
 								<Typography sx={{ ...heading, mt: 1.5 }}>Added by you</Typography>
-								{queueAdded.map((item, i) => <TrackRow key={`added-${item.id}-${i}`} item={item} onPlay={() => void playItem(() => skipToQueued(item.uri, i), item)} pending={pendingUri === item.uri} />)}
+								{queueAdded.map((item, i) => <TrackRow key={`added-${item.id}-${i}`} item={item} onCar={isOnCar(onCar, item)} onPlay={() => void playItem(() => skipToQueued(item.uri, i), item)} pending={pendingUri === item.uri} />)}
 							</>}
 							<Typography sx={{ ...heading, mt: 1.5 }}>Next up</Typography>
-							{queue.length === 0 ? <EmptyState text="Nothing queued next" /> : queue.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onPlay={() => void playItem(() => skipToQueued(item.uri, queueAdded.length + i), item)} pending={pendingUri === item.uri} />)}
+							{queue.length === 0 ? <EmptyState text="Nothing queued next" /> : queue.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onCar={isOnCar(onCar, item)} onPlay={() => void playItem(() => skipToQueued(item.uri, queueAdded.length + i), item)} pending={pendingUri === item.uri} />)}
 						</>}
 					</Box>
 				) : tab === "search" ? (() => {
@@ -680,7 +692,7 @@ const MusicLibrary = ({
 						</>}
 						{remote.length > 0 && <>
 							{found.length > 0 && <Typography sx={{ ...heading, mt: 1.5 }}>Spotify</Typography>}
-							{remote.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onPlay={() => { rememberSearch(); void playItem(() => playTrack(item.uri), item); }} actions={queueActions(item)} playing={item.id === playingId} pending={pendingUri === item.uri} />)}
+							{remote.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onCar={isOnCar(onCar, item)} onPlay={() => { rememberSearch(); void playItem(() => playTrack(item.uri), item); }} actions={queueActions(item)} playing={item.id === playingId} pending={pendingUri === item.uri} />)}
 						</>}
 						{!found.length && !remote.length && (available && isLibraryLoading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /></Box> : <EmptyState text="No results found" />)}
 					</>;

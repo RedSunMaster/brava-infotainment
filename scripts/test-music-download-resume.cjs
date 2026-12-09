@@ -58,6 +58,13 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  const dir = path.join(testDir, "offline-music", first.id);
  assert.ok(fs.existsSync(path.join(dir, "part-001", "part-done")));
  assert.ok(!fs.existsSync(path.join(dir, "part-002", "part-done")), "an interrupted part is not counted as done");
+ // The library lists the songs saved so far, from the parts' playlists or, with none written yet, the songs in the folder.
+ let disk = await app.handlers["music-download:library"]();
+ assert.equal(disk.length, 1);
+ assert.equal(disk[0].id, first.id);
+ assert.equal(disk[0].state, "downloading");
+ assert.deepEqual(disk[0].source, { kind: "playlist", id: "p1", name: "Road Trip" });
+ assert.deepEqual(disk[0].tracks.map(t => t.name), ["p1.mp3", "Artist - Song 50.m4a"]);
 
  // Next start, with no network yet: nothing resumes until there is one.
  spawned = [];
@@ -79,6 +86,14 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  assert.equal(resumed.state, "complete");
  assert.deepEqual(resumed.playlist.tracks.map(t => t.name), ["p1.mp3", "p2.mp3", "p3.mp3"]);
  assert.equal(resumed.playlist.name, "Road Trip");
+ disk = await app.handlers["music-download:library"]();
+ assert.equal(disk[0].state, "complete");
+ assert.deepEqual(disk[0].tracks.map(t => t.name), ["p1.mp3", "p2.mp3", "p3.mp3"]);
+ // The car switched off while result.json was being written (2026-12-08): the download is still listed from its parts.
+ fs.writeFileSync(path.join(dir, "result.json"), "");
+ disk = await app.handlers["music-download:library"]();
+ assert.equal(disk[0].state, "complete");
+ assert.equal(disk[0].tracks.length, 3);
  await app.handlers["music-download:ack"]({}, first.id);
  await app.handlers["music-download:dismiss"]({}, first.id);
  assert.equal(await app.handlers["music-download:status"](), null, "a finished download is not started again");
@@ -98,6 +113,7 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  online = true;
  await new Promise(resolve => setTimeout(resolve, 20));
  assert.equal(second.state, "failed");
+ assert.deepEqual((await app.handlers["music-download:library"]()).map(d => d.id), [first.id], "a cancelled download is not listed");
  spawned = [];
  app = start();
  assert.equal(await app.handlers["music-download:status"](), null);

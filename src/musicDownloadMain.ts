@@ -1,6 +1,6 @@
 import { app, ipcMain, net } from "electron";
 import { spawn } from "child_process";
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises";
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { randomUUID } from "crypto";
 import { parsePlaylist, type LocalPlaylist } from "./localMusicMain";
@@ -60,6 +60,18 @@ async function findInterrupted(): Promise<{ id: string; name: string; source?: S
  }
  return null;
 }
+/**
+ * Writes a file so it survives the car being switched off straight after: the data is flushed to disk before the file
+ * takes its name. A plain write can leave an empty file behind when the power goes (seen on the car, 2026-12-08).
+ */
+async function writeDurable(path: string, data: string) {
+ const temporary = `${path}.tmp`;
+ const file = await open(temporary, "w");
+ try { await file.writeFile(data, "utf8"); await file.sync(); } finally { await file.close(); }
+ await rename(temporary, path);
+ // The folder's new entry is flushed too where the system allows it (not on Windows).
+ try { const folder = await open(dirname(path), "r"); try { await folder.sync(); } finally { await folder.close(); } } catch { /* Best effort. */ }
+}
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const isOnline = () => { try { return net?.isOnline?.() ?? true; } catch { return true; } };
 const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); });
@@ -99,10 +111,10 @@ export function registerMusicDownloadIpc() {
  });
  // A download in progress is picked up again on the next start rather than left running unseen.
  app.on?.("before-quit", () => { quitting = true; activeChild?.kill(); });
- ipcMain.handle("music-download:ack", async (_event, id: unknown) => { if (typeof id === "string" && ID_PATTERN.test(id)) await writeFile(join(root(), id, "imported"), "", "utf8").catch((): void => {}); });
+ ipcMain.handle("music-download:ack", async (_event, id: unknown) => { if (typeof id === "string" && ID_PATTERN.test(id)) await writeDurable(join(root(), id, "imported"), "").catch((): void => {}); });
  ipcMain.handle("music-download:dismiss", async (_event, id: unknown) => {
   if (typeof id !== "string" || !ID_PATTERN.test(id) || job?.id !== id || job.state === "running") return;
-  if (job.playlist) await writeFile(join(root(), id, "imported"), "", "utf8").catch((): void => {});
+  if (job.playlist) await writeDurable(join(root(), id, "imported"), "").catch((): void => {});
   job = null;
  });
  ipcMain.handle("music-download:cancel", () => {
@@ -117,6 +129,7 @@ export function registerMusicDownloadIpc() {
   await mkdir(dirname(qualityFile()), { recursive: true });
   await writeFile(qualityFile(), JSON.stringify({ quality }), "utf8");
  });
+ ipcMain.handle("music-download:library", () => downloadsOnDisk());
  ipcMain.handle("music-download:storage", async () => {
   const sizes: Record<string, number> = {};
   for (const id of await downloadIds()) sizes[id] = await folderSize(join(root(), id)).catch(() => 0);
@@ -138,7 +151,7 @@ export function registerMusicDownloadIpc() {
   const active: Job = { source: parseSource(source), id, name: name.trim(), state: "running", message: "Starting CSVMusic…" };
   job = active;
   const dir = join(root(), id);
-  try { await mkdir(dir, { recursive: true }); await writeFile(join(dir, "job.json"), JSON.stringify({ id, name: active.name, source: active.source, tracks: (tracks as DownloadTrack[]).map(({ name, artists, durationMs, uri }) => ({ name, artists, durationMs, uri })) }), "utf8"); }
+  try { await mkdir(dir, { recursive: true }); await writeDurable(join(dir, "job.json"), JSON.stringify({ id, name: active.name, source: active.source, tracks: (tracks as DownloadTrack[]).map(({ name, artists, durationMs, uri }) => ({ name, artists, durationMs, uri })) })); }
   catch { active.state = "failed"; active.message = "Could not create the download folder."; throw new Error(active.message); }
   void downloadInParts(active, dir, tracks as DownloadTrack[]);
   return active;
@@ -154,10 +167,10 @@ export function splitParts<T>(items: T[], size = PART_SIZE): T[][] {
 
 interface PartResult { code: number | null; started: boolean; output: string }
 /** Runs the driver on one part. Its progress is shown with the part number when there is more than one. */
-function runPart(active: Job, driver: string, csv: string, out: string, label: string, quality: DownloadQuality): Promise<PartResult> {
+function runPart(active: Job, driver: string, csv: string, out: string, label: string, quality: DownloadQuality, have: string): Promise<PartResult> {
  return new Promise(resolve => {
   const { python, env } = downloaderCommand();
-  const child = spawn(python, ["-u", driver, "--csv", csv, "--out", out, "--quality", quality], { windowsHide: true, env });
+  const child = spawn(python, ["-u", driver, "--csv", csv, "--out", out, "--quality", quality, "--have", have], { windowsHide: true, env });
   let output = "";
   let started = true;
   activeChild = child;
@@ -190,11 +203,12 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
   if (await exists(join(out, "part-done"))) continue;
   const csv = join(out, "playlist.csv");
   let driver: string;
-  try { await mkdir(out, { recursive: true }); await writeFile(csv, playlistCsv(parts[index]), "utf8"); driver = await writeDriver(); }
+  const have = join(out, "have.json");
+  try { await mkdir(out, { recursive: true }); await writeFile(csv, playlistCsv(parts[index]), "utf8"); await writeFile(have, JSON.stringify(await songsOnCar(out)), "utf8"); driver = await writeDriver(); }
   catch { return fail("Could not create the download folder."); }
   if (active.state !== "running") return;
   active.message = `${label}Starting the download…`;
-  const result = await runPart(active, driver, csv, out, label, await readQuality());
+  const result = await runPart(active, driver, csv, out, label, await readQuality(), have);
   output = result.output;
   if (quitting) return;
   if (!result.started) return fail("Could not start CSVMusic. Install it in Settings > System.");
@@ -208,7 +222,7 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
    index--;
    continue;
   }
-  await writeFile(join(out, "part-done"), String(result.code ?? ""), "utf8").catch((): void => {});
+  await writeDurable(join(out, "part-done"), String(result.code ?? "")).catch((): void => {});
   emptyInARow = found ? 0 : emptyInARow + 1;
   // Several parts in a row with nothing saved means something is wrong for every song (YouTube blocking): stop.
   if (emptyInARow >= MAX_EMPTY_PARTS && index < parts.length - 1) break;
@@ -223,18 +237,78 @@ async function downloadInParts(active: Job, dir: string, tracks: DownloadTrack[]
   if (code !== "0") failedParts++;
  }
  if (!songs.length) return fail(output.includes("No module named") ? "CSVMusic is not installed. Install it in Settings > System." : `Download failed. ${output.trim().split(/\r?\n/).slice(-1)[0] || "No songs were saved."}`);
- active.playlist = { name: active.name, tracks: songs, ...(active.source ? { source: active.source } : {}) };
- active.state = failedParts ? "partial" : "complete";
- active.message = failedParts ? `${songs.length} of ${tracks.length} songs downloaded; some were skipped or failed. Details: ${dir}` : `${songs.length} songs downloaded.`;
- await writeFile(join(dir, "result.json"), JSON.stringify(active), "utf8").catch((): void => {});
+ const playlist = { name: active.name, tracks: songs, ...(active.source ? { source: active.source } : {}) };
+ const state = failedParts ? "partial" : "complete";
+ const message = failedParts ? `${songs.length} of ${tracks.length} songs downloaded; some were skipped or failed. Details: ${dir}` : `${songs.length} songs downloaded.`;
+ // Saved before the download shows as finished, so the library never sees it finished without its result on disk.
+ await writeDurable(join(dir, "result.json"), JSON.stringify({ ...active, playlist, state, message })).catch((): void => {});
+ Object.assign(active, { playlist, state, message });
 }
 
-/** The songs one part saved, from the playlist CSVMusic writes when it finishes. */
+/**
+ * The songs one part saved, from the playlist the driver rewrites after each song. If that file is missing or empty (the
+ * power went while an older build was writing it), the songs in the folder are listed by name instead.
+ */
 async function partSongs(out: string): Promise<LocalPlaylist["tracks"]> {
  try {
   const folder = join(out, "Playlist");
-  const file = (await readdir(folder)).find(f => f.toLowerCase().endsWith(".m3u8"));
-  return file ? parsePlaylist(await readFile(join(folder, file), "utf8"), join(folder, file)).tracks : [];
+  const names = await readdir(folder);
+  const file = names.find(f => f.toLowerCase().endsWith(".m3u8"));
+  const listed = file ? parsePlaylist(await readFile(join(folder, file), "utf8"), join(folder, file)).tracks : [];
+  if (listed.length) return listed;
+  const songs = names.filter(f => /\.(m4a|mp3)$/i.test(f) && !f.startsWith(".")).sort((a, b) => a.localeCompare(b));
+  return songs.length ? parsePlaylist(songs.join("\n"), join(folder, "Playlist.m3u8")).tracks : [];
  } catch { return []; }
 }
-const markStopped = (id: string) => writeFile(join(root(), id, "stopped"), "", "utf8").catch((): void => {});
+/**
+ * Every song file in the car's downloads except the part being downloaded into. The driver takes a song from here instead
+ * of downloading it again: the same song in another playlist, or every song of an older copy when a playlist is updated.
+ */
+export async function songsOnCar(except: string): Promise<string[]> {
+ const found: string[] = [];
+ const walk = async (dir: string) => {
+  if (dir === except) return;
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch((): import("fs").Dirent[] => [])) {
+   if (entry.name.startsWith(".")) continue;
+   const path = join(dir, entry.name);
+   if (entry.isDirectory()) await walk(path);
+   else if (/\.(m4a|mp3)$/i.test(entry.name)) found.push(path);
+  }
+ };
+ await walk(root());
+ return found;
+}
+/** The part folders of a download in order, or the download's own folder when it had only one part. */
+async function partFolders(dir: string): Promise<string[]> {
+ const parts = (await readdir(dir).catch((): string[] => [])).filter(name => /^part-\d+$/.test(name)).sort();
+ return parts.length ? parts.map(name => join(dir, name)) : [dir];
+}
+export interface DiskDownload { id: string; name: string; source?: Source; state: "downloading" | "complete" | "partial"; tracks: LocalPlaylist["tracks"] }
+/**
+ * Every download as it is on disk, the one in progress included with the songs saved so far. The library is rebuilt from
+ * this, so songs show while they download and a download is not lost when the library's own copy was (the car switched
+ * off before it was saved). Cancelled downloads, and ones with no songs yet, are left out.
+ */
+export async function downloadsOnDisk(): Promise<DiskDownload[]> {
+ const found: DiskDownload[] = [];
+ for (const id of await downloadIds()) {
+  const dir = join(root(), id);
+  let saved: { id?: unknown; name?: unknown; source?: unknown; tracks?: unknown };
+  try { saved = JSON.parse(await readFile(join(dir, "job.json"), "utf8")); } catch { continue; }
+  if (saved.id !== id || typeof saved.name !== "string") continue;
+  const finished = await exists(join(dir, "result.json"));
+  if (!finished && await exists(join(dir, "stopped"))) continue;
+  const tracks: LocalPlaylist["tracks"] = [];
+  let failedParts = 0;
+  for (const out of await partFolders(dir)) {
+   tracks.push(...await partSongs(out));
+   if (await readFile(join(out, "part-done"), "utf8").catch((): string => "missing") !== "0") failedParts++;
+  }
+  if (!tracks.length) continue;
+  const state = !finished ? "downloading" : failedParts ? "partial" : "complete";
+  const source = parseSource(saved.source);
+  found.push({ id, name: saved.name, ...(source ? { source } : {}), state, tracks });
+ }
+ return found;
+}
+const markStopped = (id: string) => writeDurable(join(root(), id, "stopped"), "").catch((): void => {});

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpotifyQueueItem } from "./useSpotify";
 import { advance, nextRepeat, shuffled, upcoming, type RepeatMode } from "../lib/localQueue";
-import { sameSource, type DownloadSource } from "../lib/offlineLibrary";
+import { syncDownloads, type DiskDownload, type DownloadSource } from "../lib/offlineLibrary";
 
 export interface LocalTrack { path: string; name: string }
-export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string; source?: DownloadSource }
+/** `downloading`: a download still in progress, listed with the songs saved so far. */
+export interface LocalPlaylist { name: string; tracks: LocalTrack[]; downloadId?: string; source?: DownloadSource; downloading?: boolean }
 export interface TrackTags { title?: string; artist?: string; album?: string }
 export interface DownloadJob { id: string; name: string; state: "running" | "complete" | "partial" | "failed"; message: string; playlist?: LocalPlaylist; source?: DownloadSource }
-interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
+interface DownloadBridge { start(name: string, tracks: SpotifyQueueItem[], source?: DownloadSource): Promise<DownloadJob>; storage(): Promise<Record<string, number>>; clear(): Promise<void>; status(): Promise<DownloadJob | null>; ack(id: string): Promise<void>; library(): Promise<DiskDownload[]>; dismiss(id: string): Promise<void>; cancel(): Promise<void>; remove(id: string): Promise<boolean> }
 const downloads = () => (window as unknown as { electronMusicDownload?: DownloadBridge }).electronMusicDownload;
 interface Bridge { files(): Promise<LocalTrack[]>; playlist(): Promise<LocalPlaylist | null>; read(path: string): Promise<Uint8Array>; tags(paths: string[]): Promise<TrackTags[]>; art(path: string): Promise<{ mime: string; data: Uint8Array } | null> }
 const bridge = () => (window as unknown as { electronLocalMusic?: Bridge }).electronLocalMusic;
@@ -46,17 +47,18 @@ export function useLocalMusic(volume: number) {
  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(playlists)); } catch { setError("Could not save the library. Check storage space."); } }, [playlists]);
  useEffect(() => { const player = new Audio(); audio.current = player; return () => { request.current++; player.pause(); if (url.current) URL.revokeObjectURL(url.current); audio.current = null; }; }, []);
  useEffect(() => { if (audio.current) audio.current.volume = Math.max(0, Math.min(1, volume / 100)); }, [volume]);
- const importDownload = (id: string, state: DownloadJob["state"], incoming: LocalPlaylist) => {
-  const existing = playlistsRef.current;
-  if (existing.some(item => item.downloadId === id)) return;
-  const old = existing.find(item => item.downloadId && sameSource(item.source, incoming.source));
-  const added = { ...incoming, downloadId: id };
-  // A partial re-sync never replaces a fuller copy.
-  if (old?.downloadId && (state === "complete" || incoming.tracks.length >= old.tracks.length)) {
+ /** Downloads removed from the library this session, kept out while their folders are being deleted. */
+ const removedDownloads = useRef(new Set<string>());
+ const applyDownloads = (disk: DiskDownload[], complete: boolean) => {
+  const { playlists: next, replaced } = syncDownloads(playlistsRef.current, disk.filter(d => !removedDownloads.current.has(d.id)), complete);
+  if (next === playlistsRef.current) return;
+  for (const old of replaced) {
+   removedDownloads.current.add(old.downloadId!);
    forget(new Set(old.tracks.map(t => t.path)));
-   setPlaylists(p => p.map(item => item.downloadId === old.downloadId ? added : item));
-   void downloads()?.remove(old.downloadId).catch((): void => {});
-  } else setPlaylists(p => [...p, added]);
+   void downloads()?.remove(old.downloadId!).catch((): void => {});
+  }
+  playlistsRef.current = next;
+  setPlaylists(next);
  };
  // Drops deleted files from playback; stops if one of them is playing.
  const forget = (stale: Set<string>) => {
@@ -65,7 +67,33 @@ export function useLocalMusic(volume: number) {
   listRef.current = listRef.current.filter(t => !stale.has(t.path));
   history.current = history.current.filter(t => !stale.has(t.path));
  };
- useEffect(() => { let live = true; const refresh = async () => { try { const result = await downloads()?.status(); if (!live || !result) return; if (result.id !== dismissedJob.current) setDownload(result); if (result.playlist && importedJob.current !== result.id) { importedJob.current = result.id; importDownload(result.id, result.state, result.playlist); void downloads()?.ack(result.id).catch((): void => {}); } } catch { /* Retry when the next status check runs. */ } }; void refresh(); const timer = window.setInterval((): void => { void refresh(); }, 2000); return () => { live = false; window.clearInterval(timer); }; }, []);
+ useEffect(() => {
+  let live = true;
+  let scannedAt = 0, wasRunning = false;
+  const refresh = async () => {
+   try {
+    const result = await downloads()?.status();
+    if (!live) return;
+    if (result && result.id !== dismissedJob.current) setDownload(result);
+    const running = result?.state === "running";
+    // The library is rebuilt from the files on disk: every few seconds while a download saves songs, when one ends, and
+    // now and then otherwise (on start this also brings back a download the library lost when the car was switched off).
+    if (!scannedAt || running !== wasRunning || Date.now() - scannedAt > (running ? 5_000 : 60_000)) {
+     scannedAt = Date.now(); wasRunning = running;
+     const disk = await downloads()?.library?.();
+     if (live && disk) applyDownloads(disk, true);
+    }
+    if (result?.playlist && importedJob.current !== result.id) {
+     importedJob.current = result.id;
+     applyDownloads([{ id: result.id, name: result.playlist.name, source: result.playlist.source, state: result.state === "complete" ? "complete" : "partial", tracks: result.playlist.tracks }], false);
+     void downloads()?.ack(result.id).catch((): void => {});
+    }
+   } catch { /* Retry when the next status check runs. */ }
+  };
+  void refresh();
+  const timer = window.setInterval((): void => { void refresh(); }, 2000);
+  return () => { live = false; window.clearInterval(timer); };
+ }, []);
  const cancelDownload = async () => { try { await downloads()?.cancel(); } catch { setError("Could not cancel the download."); } };
  const dismissDownload = async () => { const job = download; if (!job) return; dismissedJob.current = job.id; setDownload(null); try { await downloads()?.dismiss(job.id); } catch { /* The message stays hidden for this session. */ } };
  const downloadPlaylist = async (name: string, tracks: SpotifyQueueItem[], source?: DownloadSource) => { const api = downloads(); if (!api) throw new Error("Music downloads are unavailable."); const result = await api.start(name, tracks, source); setDownload(result); };
@@ -119,7 +147,7 @@ export function useLocalMusic(volume: number) {
   return () => { live = false; if (made) URL.revokeObjectURL(made); };
  }, [current, loadTags]);
  const refreshStorage = useCallback(async () => { try { const sizes = await downloads()?.storage(); if (sizes) setStorage(sizes); } catch { /* Size is informational. */ } }, []);
- useEffect(() => { void refreshStorage(); }, [playlists, download?.state, refreshStorage]);
+ useEffect(() => { void refreshStorage(); }, [playlists.length, download?.state, refreshStorage]);
  const clearDownloads = async () => {
   forget(new Set(playlistsRef.current.filter(p => p.downloadId).flatMap(p => p.tracks.map(t => t.path))));
   setPlaylists(p => p.filter(item => !item.downloadId));
@@ -130,6 +158,12 @@ export function useLocalMusic(volume: number) {
  const importPlaylist = async () => { try { const playlist = await bridge()?.playlist(); if (playlist) { if (!playlist.tracks.length) setError("The playlist contains no supported local audio files."); else setPlaylists(p => [...p, playlist]); } } catch { setError("Could not import the playlist."); } };
  const pause = async () => { request.current++; audio.current?.pause(); setPlaying(false); };
  const play = async () => { if (!current) return; if (!audio.current?.src) { await start(current); return; } try { await audio.current.play(); setPlaying(true); } catch { await start(current); } };
- return { previous, seek, duration, repeat, cycleRepeat: () => setRepeat(nextRepeat), tags, loadTags, artUrl, storage, clearDownloads, playlists, download, downloadPlaylist, cancelDownload, dismissDownload, queue, current, playing, shuffle, error, progress, importFiles, importPlaylist, playList, pause, play, next, toggleShuffle: () => { if (!shuffle) updateQueue(shuffled(queueRef.current)); setShuffle(!shuffle); }, enqueue: (track: LocalTrack) => updateQueue([...queueRef.current, track]), playNext: (track: LocalTrack) => updateQueue([track, ...queueRef.current]), moveToNext: (index: number) => { const track = queueRef.current[index]; if (track) updateQueue([track, ...queueRef.current.filter((_, i) => i !== index)]); }, jumpTo: async (index: number) => { const track = queueRef.current[index]; if (!track) return; if (currentRef.current) history.current = [...history.current.slice(-199), currentRef.current]; updateQueue(queueRef.current.filter((_, i) => i !== index)); await start(track); }, removeQueue: (index: number) => updateQueue(queueRef.current.filter((_, i) => i !== index)), removePlaylist: (index: number) => { const id = playlists[index]?.downloadId; if (id) forget(new Set(playlists[index].tracks.map(t => t.path))); setPlaylists(p => p.filter((_, i) => i !== index)); if (id) void downloads()?.remove(id).catch((): void => {}); }, setError };
+ return { previous, seek, duration, repeat, cycleRepeat: () => setRepeat(nextRepeat), tags, loadTags, artUrl, storage, clearDownloads, playlists, download, downloadPlaylist, cancelDownload, dismissDownload, queue, current, playing, shuffle, error, progress, importFiles, importPlaylist, playList, pause, play, next, toggleShuffle: () => { if (!shuffle) updateQueue(shuffled(queueRef.current)); setShuffle(!shuffle); }, enqueue: (track: LocalTrack) => updateQueue([...queueRef.current, track]), playNext: (track: LocalTrack) => updateQueue([track, ...queueRef.current]), moveToNext: (index: number) => { const track = queueRef.current[index]; if (track) updateQueue([track, ...queueRef.current.filter((_, i) => i !== index)]); }, jumpTo: async (index: number) => { const track = queueRef.current[index]; if (!track) return; if (currentRef.current) history.current = [...history.current.slice(-199), currentRef.current]; updateQueue(queueRef.current.filter((_, i) => i !== index)); await start(track); }, removeQueue: (index: number) => updateQueue(queueRef.current.filter((_, i) => i !== index)), removePlaylist: (index: number) => {
+  const removed = playlists[index]; const id = removed?.downloadId;
+  if (id) { removedDownloads.current.add(id); forget(new Set(removed.tracks.map(t => t.path))); }
+  setPlaylists(p => p.filter((_, i) => i !== index));
+  // A download still running is cancelled first: its folder cannot be deleted while songs are being saved into it.
+  if (id) void Promise.resolve(removed.downloading && download?.id === id && download.state === "running" ? downloads()?.cancel() : undefined).then(() => downloads()?.remove(id)).catch((): void => {});
+ }, setError };
 }
 export type LocalMusic = ReturnType<typeof useLocalMusic>;

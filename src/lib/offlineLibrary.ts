@@ -1,4 +1,5 @@
 import type { SpotifyQueueItem } from "../hooks/useSpotify";
+import type { LocalPlaylist, LocalTrack } from "../hooks/useLocalMusic";
 
 export interface DownloadSource { kind: "playlist" | "album" | "liked"; id: string; name: string }
 type FetchPage = (kind: DownloadSource["kind"], id: string, albumArt: string, offset: number) => Promise<{ items: SpotifyQueueItem[]; nextOffset: number | null }>;
@@ -31,4 +32,45 @@ export function matchesContext(source: DownloadSource | undefined, contextUri: s
 	if (!source || !contextUri) return false;
 	if (source.kind === "liked") return contextUri.endsWith(":collection") || contextUri.endsWith(":collection:tracks");
 	return contextUri.endsWith(`:${source.kind}:${source.id}`);
+}
+
+/** A download as it is on the car's disk (see downloadsOnDisk in musicDownloadMain). */
+export interface DiskDownload { id: string; name: string; source?: DownloadSource; state: "downloading" | "complete" | "partial"; tracks: LocalTrack[] }
+
+/**
+ * Brings the library in line with downloads on disk. A download in progress shows with the songs saved so far and is
+ * marked downloading; one that finished is added if the library lost it. A finished download replaces an older copy of
+ * the same playlist, unless it is a partial one with fewer songs; while a new copy is downloading the older one stays.
+ * With `complete`, `disk` is every download, so a downloading entry no longer on disk (cancelled) is dropped.
+ * Returns the same array when nothing changed, and the older copies that were replaced, whose files can go.
+ */
+export function syncDownloads(playlists: LocalPlaylist[], disk: DiskDownload[], complete: boolean): { playlists: LocalPlaylist[]; replaced: LocalPlaylist[] } {
+	let next = playlists;
+	const replaced: LocalPlaylist[] = [];
+	const upsert = (entry: LocalPlaylist) => {
+		const at = next.findIndex(p => p.downloadId === entry.downloadId);
+		if (at < 0) { next = [...next, entry]; return; }
+		const current = next[at];
+		if (!!current.downloading === !!entry.downloading && current.tracks.length === entry.tracks.length && current.tracks.every((t, i) => t.path === entry.tracks[i].path)) return;
+		next = next.map((p, i) => i === at ? entry : p);
+	};
+	for (const item of disk) {
+		if (!item.tracks.length) continue;
+		const current = next.find(p => p.downloadId === item.id);
+		// A finished download already in the library keeps its entry (and any name it was given).
+		if (current && !current.downloading && item.state !== "downloading") continue;
+		const entry: LocalPlaylist = { name: item.name, tracks: item.tracks, downloadId: item.id, ...(item.source ? { source: item.source } : {}), ...(item.state === "downloading" ? { downloading: true } : {}) };
+		const old = next.find(p => p.downloadId && p.downloadId !== item.id && !p.downloading && sameSource(p.source, item.source));
+		if (item.state === "downloading") { if (!old) upsert(entry); continue; }
+		if (old && (item.state === "complete" || item.tracks.length >= old.tracks.length)) {
+			replaced.push(old);
+			next = next.filter(p => p !== old);
+		}
+		upsert(entry);
+	}
+	if (complete) {
+		const ids = new Set(disk.filter(d => d.tracks.length).map(d => d.id));
+		if (next.some(p => p.downloading && !ids.has(p.downloadId!))) next = next.filter(p => !p.downloading || ids.has(p.downloadId!));
+	}
+	return { playlists: next, replaced };
 }
