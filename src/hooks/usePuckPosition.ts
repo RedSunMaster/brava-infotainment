@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import mapboxgl from "mapbox-gl";
+import { ipcRenderer } from "electron";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import spaceShuttle from "../../public/models/space_shuttle.glb";
@@ -12,6 +13,8 @@ import { puckOffset, puckScreenPoint } from "../lib/cameraPadding";
 import { locateOnRoute, nextOffTrack, pointAtDistance, routeCache, segmentAtDistance, type Located } from "../lib/routeLocate";
 import { nearestLongitude } from "../lib/showcase";
 import { IDLE_FRAME_MS, repaintSoon } from "../lib/repaint";
+import { RoadFollower } from "../lib/roadFollow";
+import type { RoadsTile } from "../pacmanMain";
 
 // How quickly the rendered bearing chases the target bearing.
 const BEARING_LERP_SPEED = 2.5;
@@ -79,6 +82,12 @@ export function usePositionPuck(
 	// instead of sliding along a line the car is not on.
 	const offTrackRef = useRef(false);
 	const distanceCursorRef = useRef<number>(-1);
+	// With no route line to hold the car to (not navigating, or off the route), it is held to the road it is driving on.
+	const roads = useRef<RoadFollower>(null);
+	roads.current ??= new RoadFollower(async (tx, ty) => {
+		const tile = await (ipcRenderer.invoke("pacman:roads", tx, ty, process.env.MAPBOX_TOKEN) as Promise<RoadsTile | null>);
+		return tile?.ways ?? null;
+	});
 
 	const gpsPosRef = useRef<[number, number]>(initialPos);
 	const gpsBearingRef = useRef<number>(0);
@@ -127,8 +136,12 @@ export function usePositionPuck(
 		gpsFixTimeRef.current = performance.now();
 		targetBearingRef.current = bearing;
 		renderBearingRef.current = bearing;
-		renderPosRef.current = [...pos] as [number, number];
-		lastCameraPosRef.current = [...pos] as [number, number];
+		// A redraw where the car already is (the map style changing) leaves it on its road.
+		if (!roads.current!.following || haversineMeters(renderPosRef.current, pos) > 40) {
+			roads.current!.clear();
+			renderPosRef.current = [...pos] as [number, number];
+		}
+		lastCameraPosRef.current = [...renderPosRef.current] as [number, number];
 		lastCameraBearingRef.current = bearing;
 		lastFrameTimeRef.current = performance.now();
 
@@ -404,8 +417,15 @@ export function usePositionPuck(
 					if (speedMsRef.current > 0.5) {
 						targetBearingRef.current = here.bearing;
 					}
+				} else if (roads.current!.following) {
+					const here = roads.current!.step(dt, speedMsRef.current, now)!;
+					renderPosRef.current = here.pos;
+					settling = here.settling;
+					if (speedMsRef.current > 0.5) {
+						targetBearingRef.current = here.bearing;
+					}
 				} else {
-					// No route: dead-reckon. Glide along the heading at the current speed every frame, and only gently pull toward where the GPS says the car is by now,
+					// No route and no road under the car: dead-reckon. Glide along the heading at the current speed every frame, and only gently pull toward where the GPS says the car is by now,
 					// so the 1 Hz fixes do not show up as stop-start movement.
 					const speed = speedMsRef.current > 0.5 ? speedMsRef.current : 0;
 					const headingRad = (gpsBearingRef.current * Math.PI) / 180;
@@ -610,6 +630,12 @@ export function usePositionPuck(
 	}, [mapLoaded]);
 
 	function updatePuck(pos: [number, number], bearing: number, speedMs: number) {
+		updateRouteCursor(pos, bearing, speedMs);
+		if (distanceCursorRef.current >= 0 && !offTrackRef.current) roads.current!.clear();
+		else roads.current!.fix(pos, bearing, speedMs, renderPosRef.current, performance.now());
+	}
+
+	function updateRouteCursor(pos: [number, number], bearing: number, speedMs: number) {
 		gpsPosRef.current = pos;
 		gpsBearingRef.current = bearing;
 		speedMsRef.current = speedMs;
