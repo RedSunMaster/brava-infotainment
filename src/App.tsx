@@ -23,6 +23,11 @@ import TripInfoCard from "./components/TripInfoCard";
 import ConfirmNavDialog from "./components/ConfirmNavDialog";
 import RouteAlerts from "./components/RouteAlerts";
 import QuickStops from "./components/QuickStops";
+import StopsEditor from "./components/StopsEditor";
+import { NextStopCard, ReachedStopCard } from "./components/NextStopCard";
+import { useStopPins } from "./hooks/useStopPins";
+import { reachedStop, shortName, stopArrivalStep, stopAtStep, type TripStop } from "./lib/tripStops";
+import { remainingTrip } from "./lib/tripMetrics";
 import FasterRouteOffer from "./components/FasterRouteOffer";
 import { describeSaving, findFasterRoute, remainingSeconds, routeSeconds, type FasterRoute } from "./lib/fasterRoute";
 import { useTrafficLayer } from "./hooks/useTrafficLayer";
@@ -277,7 +282,15 @@ export default function App() {
 	const lastFixRef = useRef<LastFix | null>(null);
 	const navDestRef = useRef<[number, number] | null>(null);
 	const navBuildingRef = useRef<[number, number] | null>(null);
-	const navStopsRef = useRef<[number, number][]>([]);
+	// The stops still to come, in order. The ref is for the position and routing callbacks; the state draws them.
+	const navStopsRef = useRef<TripStop[]>([]);
+	const [navStops, setNavStops] = useState<TripStop[]>([]);
+	const setStops = useCallback((stops: TripStop[]) => { navStopsRef.current = stops; setNavStops(stops); }, []);
+	// The stop just reached, shown until dismissed or the car has driven on from where it got there.
+	const [reached, setReached] = useState<{ stop: TripStop; at: [number, number] } | null>(null);
+	// Every place still to go to while the order is being changed, destination last; null when the list is shut.
+	const [stopDraft, setStopDraft] = useState<TripStop[] | null>(null);
+	const applyingStopsRef = useRef(false);
 	const destinationClickInFlightRef = useRef(false);
 	const [provider, setProvider] = useState<RoutingProvider>("mapbox");
 	const [openPanel, setOpenPanel] = useState<"search" | "settings" | "media" | "climate" | null>(null);
@@ -347,7 +360,7 @@ export default function App() {
 		action: PendingNavAction;
 		route: NormalizedRoute;
 		routes: NormalizedRoute[];
-		stops: [number, number][];
+		stops: TripStop[];
 		/** Sent from the phone, or resumed after a restart: starts by itself unless cancelled. */
 		autoStart?: boolean;
 		/** The trip that was under way when the car was switched off. */
@@ -441,7 +454,13 @@ export default function App() {
 		void applyNight(map, showNight, new Date(), lightsUrl);
 		setLightPreset(map, presetFor(period, map.getZoom(), period, showNight));
 	}, [showNight, mapLoaded]); // eslint-disable-line
-	useDestinationHighlight(mapRef, mapLoaded, selectingBuilding ?? pendingDest?.buildingCoords ?? (navActive || arrivedAt ? navBuildingRef.current : null));
+	// While a stop is being previewed or the order changed, the blue pin stays on the destination and not on the stop.
+	const draftEnd = stopDraft?.[stopDraft.length - 1];
+	useDestinationHighlight(mapRef, mapLoaded, selectingBuilding
+		?? (pendingDest ? pendingDest.action === "stop" ? navBuildingRef.current : pendingDest.buildingCoords : null)
+		?? (draftEnd ? draftEnd.building ?? draftEnd.coords : navActive || arrivedAt ? navBuildingRef.current : null));
+	const draftStops = useMemo(() => stopDraft?.slice(0, -1), [stopDraft]);
+	useStopPins(mapRef, mapLoaded, pendingDest?.stops ?? draftStops ?? navStops, reached?.stop ?? null);
 	const {
 		coordsRef,
 		maneuversRef,
@@ -515,18 +534,27 @@ export default function App() {
 	}, gameMode === "pacman");
 
 	// A stop the car has reached is done: a reroute afterwards must not send it back to it.
+	const finishNextStop = useCallback((pos: [number, number]) => {
+		const [done, ...rest] = navStopsRef.current;
+		if (!done) return;
+		setStops(rest);
+		setReached({ stop: done, at: pos });
+		setStopDraft(draft => draft && draft.filter(place => place !== done));
+		const trip = readTrip();
+		if (trip) saveTrip({ ...trip, stops: rest });
+	}, [setStops]);
 	const dropReachedStop = useCallback((pos: [number, number]) => {
-		const [next, ...rest] = navStopsRef.current;
-		if (next && distanceKm(pos, next) < 0.06) {
-			navStopsRef.current = rest;
-			const trip = readTrip();
-			if (trip) saveTrip({ ...trip, stops: rest });
-		}
-	}, []);
+		setReached(previous => previous && distanceKm(pos, previous.at) > 0.2 ? null : previous);
+		const next = navStopsRef.current[0];
+		if (!next) return;
+		const arrival = stopArrivalStep(maneuversRef.current, navStopsRef.current.length, 0);
+		const kerb = arrival == null ? undefined : coordsRef.current[maneuversRef.current[arrival].begin_shape_index];
+		if (reachedStop(pos, next, lastSpeedRef.current, kerb)) finishNextStop(pos);
+	}, [finishNextStop]);
 
 	// ── Reroute ────────────────────────────────────────────────────────────────
 	const handleOffRoute = useCallback(async () => {
-		if (!navDestRef.current || isRerouting) return;
+		if (!navDestRef.current || isRerouting || applyingStopsRef.current) return;
 		const request = ++routeRequest.current;
 		setIsRerouting(true);
 		try {
@@ -534,7 +562,7 @@ export default function App() {
 				lastPosRef.current,
 				navDestRef.current,
 				provider,
-				navStopsRef.current,
+				navStopsRef.current.map(stop => stop.coords),
 				navBuildingRef.current ?? undefined,
 				// Heading only when moving: a receiver's heading at a standstill is the last one it had, which may be stale.
 				{ avoid: routePreferences, speedMs: lastSpeedRef.current, headingDeg: lastSpeedRef.current > 2 ? lastBearingRef.current : undefined },
@@ -592,10 +620,11 @@ export default function App() {
 			if (coordsRef.current.length) setRoutePosition(closestRouteIndex(pos, coordsRef.current));
 			setNearRouteEnd(!!routeEnd && distanceKm(pos, routeEnd) < 0.03);
 			updatePuck(pos, bearing, speed);
-			if (navActive) dropReachedStop(pos);
+			// Not behind navActive: there are no stops otherwise, and the simulator holds this from before navigation began.
+			dropReachedStop(pos);
 			await onPositionUpdate(pos, bearing, speed, prov, trusted);
 		},
-		[updatePuck, onPositionUpdate, updatePosition, closestRouteIndex, navActive, dropReachedStop],
+		[updatePuck, onPositionUpdate, updatePosition, closestRouteIndex, dropReachedStop],
 	);
 
 	// ── GPS ────────────────────────────────────────────────────────────────────
@@ -656,7 +685,7 @@ export default function App() {
 		let cancelled = false;
 		const timer = window.setInterval(async () => {
 			try {
-				const routes = await getRoutes(activeRoute.coords[0], navDestRef.current!, provider, navStopsRef.current, navBuildingRef.current ?? undefined, { avoid: routePreferences });
+				const routes = await getRoutes(activeRoute.coords[0], navDestRef.current!, provider, navStopsRef.current.map(stop => stop.coords), navBuildingRef.current ?? undefined, { avoid: routePreferences });
 				const match = routes.find(route => route.coords.length === activeRoute.coords.length && route.coords.every((coord, index) => coord[0] === activeRoute.coords[index][0] && coord[1] === activeRoute.coords[index][1]));
 				if (cancelled) return;
 				// A different road for the same trip is not a failure: the service answered, it just chose another way.
@@ -681,6 +710,15 @@ export default function App() {
 		final: currentStep + 1 + offset === maneuvers.length - 1,
 	})), [maneuvers, currentStep]);
 	const guidance = useSpokenNavigation(guidanceSteps, distanceToNextM, navActive, vehicleSpeedMs);
+	// Guidance driving past a stop's arrival counts as reaching it, however far from the road the place itself is.
+	useEffect(() => {
+		if (!navActive || !navStopsRef.current.length) return;
+		const arrival = stopArrivalStep(maneuvers, navStopsRef.current.length, 0);
+		if (arrival != null && currentStep >= arrival) finishNextStop(lastPosRef.current);
+	}, [currentStep, maneuvers, navActive, finishNextStop]);
+	useEffect(() => {
+		if (reached) guidance.reachedStop(`You have reached your stop, ${shortName(reached.stop.name)}.`);
+	}, [reached?.stop]); // eslint-disable-line
 	// Spoken notices about the road ahead, each said once: a rerouting, then closures and incidents as they come within range.
 	const announcedAlerts = useRef(new Set<string>());
 	useEffect(() => { if (isRerouting) guidance.announce("Rerouting."); }, [isRerouting]); // eslint-disable-line
@@ -781,21 +819,21 @@ export default function App() {
 	}
 
 	const handleSearchSelect = useCallback(
-		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false, via: [number, number][] = [], resumed = false) => {
+		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false, via: TripStop[] = [], resumed = false) => {
 			// A passenger can search and choose a destination while the car is moving.
 			const request = ++routeRequest.current;
 			setSelectingBuilding(buildingCoords);
 			setRouteBusy(true);
 			setRouteError(null);
 			try {
-				const stops = navActive ? [...navStopsRef.current, coords] : via;
+				const stops = navActive ? [...navStopsRef.current, { coords, name: placeName, building: buildingCoords }] : via;
 				const destination =
 					navActive && navDestRef.current ? navDestRef.current : coords;
 				const routes = await getRoutes(
 					lastPosRef.current,
 					destination,
 					provider,
-					stops,
+					stops.map(stop => stop.coords),
 					navActive ? navBuildingRef.current ?? undefined : buildingCoords,
 					{ avoid: routePreferences },
 				);
@@ -1004,8 +1042,12 @@ export default function App() {
 		setTrafficStale(false);
 		trafficMisses.current = 0;
 		setNearRouteEnd(false);
-		navStopsRef.current = pendingDest.stops;
-		if (navDestRef.current) saveTrip({ coords: navDestRef.current, buildingCoords: navBuildingRef.current ?? navDestRef.current, name: navDestNameRef.current ?? "your destination", stops: pendingDest.stops });
+		// A stop reached while the preview was on screen is not put back.
+		const stops = pendingDest.action === "stop" ? pendingDest.stops.filter(stop => stop !== reached?.stop) : pendingDest.stops;
+		setStops(stops);
+		setStopDraft(null);
+		if (pendingDest.action === "destination") setReached(null);
+		if (navDestRef.current) saveTrip({ coords: navDestRef.current, buildingCoords: navBuildingRef.current ?? navDestRef.current, name: navDestNameRef.current ?? "your destination", stops });
 		setPendingDest(null);
 		setNavActive(true);
 		setNavToolsOpen(false);
@@ -1032,6 +1074,53 @@ export default function App() {
 		}
 	}
 
+	// ── Changing the order of the stops ────────────────────────────────────────
+	function openStops() {
+		if (!navDestRef.current) return;
+		setOpenPanel(null);
+		setReached(null);
+		setStopDraft([...navStopsRef.current, { coords: navDestRef.current, name: navDestNameRef.current ?? "your destination", building: navBuildingRef.current ?? undefined }]);
+	}
+	function closeStops() {
+		setStopDraft(null);
+		resumeFollowing();
+	}
+	async function applyStops() {
+		if (!stopDraft?.length) return;
+		const stops = stopDraft.slice(0, -1);
+		const end = stopDraft[stopDraft.length - 1];
+		const request = ++routeRequest.current;
+		applyingStopsRef.current = true;
+		setRouteBusy(true);
+		setRouteError(null);
+		try {
+			const route = await getRoute(lastPosRef.current, end.coords, provider, stops.map(stop => stop.coords), end.building,
+				{ avoid: routePreferences, speedMs: lastSpeedRef.current, headingDeg: lastSpeedRef.current > 2 ? lastBearingRef.current : undefined });
+			if (request !== routeRequest.current || !navDestRef.current) return;
+			if (route.coords.length < 2 || !route.maneuvers.length) throw new Error("No drivable route was found.");
+			navDestRef.current = end.coords;
+			navBuildingRef.current = end.building ?? end.coords;
+			navDestNameRef.current = end.name;
+			setStops(stops);
+			saveTrip({ coords: end.coords, buildingCoords: end.building ?? end.coords, name: end.name, stops });
+			applyRoute(route);
+			setActiveRoute(route);
+			setRoutePosition(0);
+			setNearRouteEnd(false);
+			setFasterOffer(null);
+			simIndexRef.current = 0;
+			resetNavigation();
+			resetCursor();
+			updatePuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
+			closeStops();
+		} catch {
+			if (request === routeRequest.current) setRouteError("Could not change the stops. Keeping your current route.");
+		} finally {
+			applyingStopsRef.current = false;
+			if (request === routeRequest.current) setRouteBusy(false);
+		}
+	}
+
 	const handleEndNavigation = useCallback(() => {
 		forgetTrip();
 		setSelectingBuilding(null);
@@ -1055,7 +1144,9 @@ export default function App() {
 		setNearRouteEnd(false);
 		setTrafficStale(false);
 		trafficMisses.current = 0;
-		navStopsRef.current = [];
+		setStops([]);
+		setStopDraft(null);
+		setReached(null);
 		clearRoute();
 		resumeFollowing();
 		smoothLocate();
@@ -1148,9 +1239,23 @@ export default function App() {
 	// The smooth-driving score counts time over the posted limit, where the route says what it is.
 	driveLimitRef.current = () => signState.limit?.kind === "limit" ? signState.limit.speed / (signState.limit.unit === "mph" ? 2.23694 : 3.6) : null;
 
+	const nextStopStep = navStops.length ? stopArrivalStep(maneuvers, navStops.length, 0) : undefined;
+	const toNextStop = nextStopStep == null ? null : remainingTrip(maneuvers.slice(0, nextStopStep), currentStep, distanceToNextM, timeToNextS);
+	// The stop the manoeuvre ahead arrives at: one still to come, or the one just reached while the route has not moved past it.
+	const aheadStopIndex = stopAtStep(maneuvers, navStops.length, currentStep + 1);
+	const aheadStopName = aheadStopIndex != null ? navStops[aheadStopIndex].name : reached?.stop.name;
+	const stopsOpen = stopDraft !== null;
+	// The whole trip on screen, so each numbered pin can be matched to its row. Fitted once the list is there, so it is not hidden under it.
+	useEffect(() => {
+		if (!stopsOpen) return;
+		const frame = requestAnimationFrame(() => showOverview(coordsRef.current));
+		return () => cancelAnimationFrame(frame);
+	}, [stopsOpen]);
+	const stopsChanged = !!stopDraft && (stopDraft.length !== navStops.length + 1 || navStops.some((stop, index) => stopDraft[index] !== stop));
+
 	// One banner at a time, most urgent first. A closure on the route always shows; otherwise nothing
 	// competes with a turn that is close, and a faster-route offer waits until the road is clear.
-	const bannerRoom = navActive && !pendingDest && openPanel !== "search";
+	const bannerRoom = navActive && !pendingDest && !stopsOpen && openPanel !== "search";
 	const turnClose = distanceToNextM != null && distanceToNextM <= 300;
 	const urgentAlert = routeAlerts.some(alert => alert.severity === "error");
 	const showFasterOffer = bannerRoom && !!fasterOffer && !turnClose && !urgentAlert;
@@ -1224,6 +1329,7 @@ export default function App() {
 							isDriving={isDriving}
 							onRepeat={guidance.speak}
 							listContainer={turnsSlot}
+							stop={aheadStopName ? { name: aheadStopName, mark: aheadStopIndex == null ? "reached" : aheadStopIndex + 1 } : undefined}
 						/>
 					)}
 					<Box ref={setTurnsSlot} sx={{ display: "contents" }} />
@@ -1353,8 +1459,12 @@ export default function App() {
 							disabled={false}
 							autoConfirmSeconds={pendingDest.autoStart ? 10 : undefined}
 						/>
+					) : navActive && stopDraft ? (
+						<StopsEditor places={stopDraft} changed={stopsChanged} busy={routeBusy} onChange={setStopDraft} onCancel={closeStops} onApply={() => void applyStops()} />
 					) : navActive ? (
 						<Box sx={{ display: "grid", gap: 1 }}>
+						{reached ? <ReachedStopCard name={reached.stop.name} next={navStops[0]?.name ?? navDestNameRef.current ?? "your destination"} onDone={() => setReached(null)} />
+							: toNextStop && <NextStopCard name={navStops[0].name} km={toNextStop.km} seconds={toNextStop.seconds} total={navStops.length} onOpen={openStops} />}
 						<TripInfoCard
 							maneuvers={maneuvers}
 							currentStep={currentStep}

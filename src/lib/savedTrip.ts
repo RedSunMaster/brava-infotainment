@@ -1,9 +1,11 @@
+import type { TripStop } from "./tripStops";
+
 /** The trip being navigated, kept so that it carries on after the car has been switched off. */
 export interface SavedTrip {
 	coords: [number, number];
 	buildingCoords: [number, number];
 	name: string;
-	stops: [number, number][];
+	stops: TripStop[];
 	savedAt: number;
 }
 
@@ -13,12 +15,21 @@ export const TRIP_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
 const isPoint = (value: unknown): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(n => typeof n === "number" && Number.isFinite(n));
 
+// A trip saved before stops had names holds bare positions.
+function readStop(value: unknown): TripStop | null {
+	if (isPoint(value)) return { coords: value, name: "Stop" };
+	const stop = value as Partial<TripStop> | null;
+	if (!stop || !isPoint(stop.coords) || typeof stop.name !== "string") return null;
+	return { coords: stop.coords, name: stop.name, ...(isPoint(stop.building) ? { building: stop.building } : {}) };
+}
+
 export function parseTrip(raw: string | null, now: number): SavedTrip | null {
 	try {
 		const trip = JSON.parse(raw ?? "null");
 		if (!trip || !isPoint(trip.coords) || !isPoint(trip.buildingCoords) || typeof trip.name !== "string") return null;
-		if (!Array.isArray(trip.stops) || !trip.stops.every(isPoint) || !(now - trip.savedAt < TRIP_MAX_AGE_MS)) return null;
-		return trip;
+		if (!Array.isArray(trip.stops) || !(now - trip.savedAt < TRIP_MAX_AGE_MS)) return null;
+		const stops = trip.stops.map(readStop);
+		return stops.every(Boolean) ? { ...trip, stops } : null;
 	} catch {
 		return null;
 	}

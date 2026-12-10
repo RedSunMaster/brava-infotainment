@@ -60,6 +60,8 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 	const speedRef = useRef(speedMs);
 	speedRef.current = speedMs;
 	const request = useRef(0);
+	// Turns that are not yet urgent wait until then, so they do not cut off "You have reached your stop".
+	const holdTurnsUntil = useRef(0);
 	// Set while a closing message ("You have arrived") plays after guidance has already stopped.
 	const finishing = useRef(false);
 	const distanceRef = useRef(distance);
@@ -142,6 +144,14 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 		void say([toSpeech(text)]);
 	}, [muted, say]);
 
+	// Said at once, as the stop is reached. The turn ahead is announced again afterwards, in case this replaced it.
+	const reachedStop = useCallback((text: string) => {
+		if (muted) return;
+		holdTurnsUntil.current = Date.now() + 4000;
+		lastSpoken.current = null;
+		void say([toSpeech(text)]);
+	}, [muted, say]);
+
 	// Plays a sample so the volume and voice can be judged from Settings, even when not navigating.
 	const test = useCallback(() => { void say(["In 200 metres,", "Turn left onto Millstream Drive."]); }, [say]);
 
@@ -183,6 +193,7 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 		const key = `${current.id}:${current.instruction}`;
 		const first = lastSpoken.current?.key !== key;
 		const band = bandFor(distance, speedRef.current, first);
+		if (band !== "now" && Date.now() < holdTurnsUntil.current) return;
 		if (shouldAnnounce(band, first ? null : lastSpoken.current!.band)) {
 			lastSpoken.current = { key, band };
 			speakFor(band === "now" ? "near" : "advance");
@@ -198,5 +209,5 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 
 	useEffect(() => () => { request.current++; stopSpeaking(); }, []);
 
-	return { muted, supported, engine, setEngine, test, testAlert, readAloud, testMessage, speak, announce, finish, sample, toggleMute: () => setMuted((value) => !value) };
+	return { muted, supported, engine, setEngine, test, testAlert, readAloud, testMessage, speak, announce, finish, reachedStop, sample, toggleMute: () => setMuted((value) => !value) };
 }

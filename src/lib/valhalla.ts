@@ -95,7 +95,7 @@ function readTrip(trip: any): NormalizedRoute {
 	const maneuvers: NormalizedManeuver[] = [];
 
 	for (const leg of trip.legs) {
-		const legStartIndex = coords.length;
+		const legStartIndex = Math.max(0, coords.length - 1);
 		const legCoords: [number, number][] = polyline
 			.decode(leg.shape, 6)
 			.map(([lat, lon]: [number, number]) => [lon, lat]);

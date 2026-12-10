@@ -8,6 +8,8 @@ import type { NormalizedManeuver } from "../lib/routing";
 import { glanceLabel } from "../lib/maneuverText";
 import { usefulLanes } from "../lib/laneGuidance";
 import LaneGuidance from "./LaneGuidance";
+import StopBadge from "./StopBadge";
+import { isArrivalType, shortName } from "../lib/tripStops";
 import ReplayRounded from "@mui/icons-material/ReplayRounded";
 
 interface Props {
@@ -21,6 +23,8 @@ interface Props {
 	onExpandedChange?: (expanded: boolean) => void;
 	/** Where the upcoming turns list goes: an element in the overlay stack, so it takes its own place below everything else instead of floating over it. */
 	listContainer?: HTMLElement | null;
+	/** The stop the manoeuvre ahead arrives at, if it arrives at one. */
+	stop?: { name: string; mark: number | "reached" };
 }
 
 function distanceLabel(meters: number | null | undefined, fallbackKm?: number) {
@@ -39,6 +43,7 @@ export default function NavigationCard({
 	onExpandedChange,
 	onRepeat,
 	listContainer,
+	stop,
 }: Props) {
 	const [expanded, setExpanded] = useState(false);
 	const theme = useTheme();
@@ -69,9 +74,9 @@ export default function NavigationCard({
 	// The routing service words an intermediate stop as "You have arrived at
 	// your destination"; say what it really is so the trip does not look over.
 	const isIntermediateStop =
-		current.type === "arrive" && currentStep + 1 < maneuvers.length - 1;
+		isArrivalType(current.type) && currentStep + 1 < maneuvers.length - 1;
 	const label = isIntermediateStop
-		? "Your stop"
+		? stop ? shortName(stop.name) : "Your stop"
 		: current.type === "arrive"
 			? "Destination ahead" // The service says "You have arrived" for the last step; it is still ahead until the car gets there.
 			: glanceLabel(current.instruction);
@@ -175,7 +180,7 @@ export default function NavigationCard({
 					transition: "border-radius 0.2s",
 				})}
 			>
-				<Box
+				{isIntermediateStop && stop ? <StopBadge mark={stop.mark} size={100} /> : <Box
 					sx={(theme) => ({
 						width: 100,
 						height: 100,
@@ -191,7 +196,7 @@ export default function NavigationCard({
 					<CurrentIcon
 						sx={{ fontSize: 60, color: theme.palette.primary.contrastText }}
 					/>
-				</Box>
+				</Box>}
 
 				<Box sx={{ flex: 1, minWidth: 0 }}>
 					<Typography

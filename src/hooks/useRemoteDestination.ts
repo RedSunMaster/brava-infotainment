@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { validCoordinates } from "../lib/locationSearch";
+import type { TripStop } from "../lib/tripStops";
 
-export interface RemoteDestination { id: string; name: string; coords: [number, number]; stops: [number, number][] }
+export interface RemoteDestination { id: string; name: string; coords: [number, number]; stops: TripStop[] }
 export interface RemoteState { available: boolean; code: string | null; error?: string }
 export const remoteBridge = () => (window as any).electronRemote as {
 	getState: () => Promise<RemoteState>;
@@ -35,11 +36,11 @@ export function useRemoteDestination(ready: boolean, offer: (destination: Remote
 			if (busy) return;
 			busy = true;
 			try {
-				const found = (await bridge.fetch()) as { id?: unknown; name?: unknown; lat?: unknown; lng?: unknown; stops?: { lat?: unknown; lng?: unknown }[] } | null;
+				const found = (await bridge.fetch()) as { id?: unknown; name?: unknown; lat?: unknown; lng?: unknown; stops?: { name?: unknown; lat?: unknown; lng?: unknown }[] } | null;
 				if (!found || typeof found.id !== "string" || typeof found.name !== "string" || !readyRef.current || handled.current.has(found.id)) return;
 				const coords: [number, number] = [Number(found.lng), Number(found.lat)];
 				if (!validCoordinates(coords)) return;
-				const stops = (found.stops ?? []).map((stop): [number, number] => [Number(stop.lng), Number(stop.lat)]).filter(validCoordinates);
+				const stops = (found.stops ?? []).map((stop): TripStop => ({ coords: [Number(stop.lng), Number(stop.lat)], name: typeof stop.name === "string" && stop.name ? stop.name : "Stop" })).filter(stop => validCoordinates(stop.coords));
 				if (await offerRef.current({ id: found.id, name: found.name, coords, stops })) {
 					handled.current.add(found.id);
 					await bridge.done(found.id);
