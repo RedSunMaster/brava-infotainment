@@ -32,9 +32,8 @@ const mixerBridge = (): SystemMixer | null => {
 	return {
 		get: () => audio.get(),
 		setLevel: async (level: number) => {
-			const pos = soundPosition.get();
-			if (audio.setChannels && (pos.x !== 0 || pos.y !== 0)) {
-				return audio.setChannels(channelMix(level, pos).levels);
+			if (audio.setChannels) {
+				return audio.setChannels(channelMix(level, soundPosition.get()).levels);
 			}
 			return audio.setLevel(level);
 		},

@@ -78,11 +78,12 @@ export function constrainPosition(wiring: SpeakerWiring, x: number, y: number): 
 }
 
 /**
- * Attenuation curve along one axis (-1..+1).
- * Moving toward the positive side keeps the positive side at 1.0 and fades the negative side down to 0.
+ * Constant-power panning law along one axis (-1..+1): pos² + neg² = 1 everywhere.
+ * Keeps total acoustic loudness (and summed L+R subwoofer level) even across Balanced (~71%/71%)
+ * and full Front/Rear (100%/0%) instead of spiking in the middle.
  */
-const positiveGain = (axis: number): number => (axis >= 0 ? 1 : Math.max(0, 1 + axis));
-const negativeGain = (axis: number): number => (axis <= 0 ? 1 : Math.max(0, 1 - axis));
+const positiveGain = (axis: number): number => Math.sin(((axis + 1) / 2) * (Math.PI / 2));
+const negativeGain = (axis: number): number => Math.cos(((axis + 1) / 2) * (Math.PI / 2));
 
 /** Computes per-channel gains and output percentages for a given master output level (0..100). */
 export function channelMix(masterOutputPct: number, state: SoundPositionState): ChannelMix {

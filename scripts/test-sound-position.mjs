@@ -35,40 +35,47 @@ const memory = (data = {}) => ({
 	},
 });
 
-test("front-back wiring constrains x to 0 and fades front (L) vs rear (R)", () => {
+test("front-back wiring constrains x to 0 and uses constant-power fader", () => {
 	assert.deepEqual(constrainPosition("front-back", 0.8, 0.6), { x: 0, y: 0.6 });
+	// Balanced: ~71% / ~71% (pos^2 + neg^2 = 1)
+	const balanced = channelMix(80, { wiring: "front-back", x: 0, y: 0 });
+	assert.deepEqual(balanced.levels, [57, 57]);
+	assert.deepEqual(balanced.labels, [
+		{ name: "Front (L)", percent: 71 },
+		{ name: "Rear (R)", percent: 71 },
+	]);
+	// Front 60%: ~95% / ~31%
 	const front = channelMix(80, { wiring: "front-back", x: 0.5, y: 0.6 });
-	assert.deepEqual(front.levels, [80, 32]);
+	assert.deepEqual(front.levels, [76, 25]);
 	assert.deepEqual(front.labels, [
-		{ name: "Front (L)", percent: 100 },
-		{ name: "Rear (R)", percent: 40 },
+		{ name: "Front (L)", percent: 95 },
+		{ name: "Rear (R)", percent: 31 },
 	]);
 	const rear = channelMix(80, { wiring: "front-back", x: 0, y: -1 });
 	assert.deepEqual(rear.levels, [0, 80]);
 });
 
-test("stereo wiring constrains y to 0 and balances left vs right", () => {
+test("stereo wiring constrains y to 0 and balances left vs right with constant power", () => {
 	assert.deepEqual(constrainPosition("stereo", -0.5, 0.9), { x: -0.5, y: 0 });
 	const left = channelMix(80, { wiring: "stereo", x: -0.5, y: 0 });
-	assert.deepEqual(left.levels, [80, 40]);
+	assert.deepEqual(left.levels, [74, 31]);
 	assert.deepEqual(left.labels, [
-		{ name: "Left", percent: 100 },
-		{ name: "Right", percent: 50 },
+		{ name: "Left", percent: 92 },
+		{ name: "Right", percent: 38 },
 	]);
 });
 
-test("quad wiring computes independent FL, FR, RL, RR levels", () => {
-	// Driver (front-right in NZ): x = +0.5, y = +0.5
+test("quad wiring computes independent FL, FR, RL, RR levels with constant power", () => {
+	// Driver (front-right in NZ): x = +0.5, y = +0.5 -> front=0.924, rear=0.383, left=0.383, right=0.924
 	const driver = channelMix(80, { wiring: "quad", x: 0.5, y: 0.5 });
-	// front=1, rear=0.5, left=0.5, right=1 -> FL=0.5, FR=1, RL=0.25, RR=0.5
-	assert.deepEqual(driver.levels, [40, 80, 20, 40]);
+	assert.deepEqual(driver.levels, [28, 68, 12, 28]);
 	assert.deepEqual(
 		driver.labels.map((l) => [l.name, l.percent]),
 		[
-			["FL", 50],
-			["FR", 100],
-			["RL", 25],
-			["RR", 50],
+			["FL", 35],
+			["FR", 85],
+			["RL", 15],
+			["RR", 35],
 		],
 	);
 });
