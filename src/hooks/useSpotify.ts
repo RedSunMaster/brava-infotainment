@@ -201,6 +201,7 @@ export interface UseSpotifyReturn {
 	pause: () => Promise<void>;
 	next: () => Promise<void>;
 	previous: () => Promise<void>;
+	seek: (positionMs: number) => Promise<void>;
 	toggleShuffle: () => Promise<void>;
 	shuffleOn: () => Promise<void>;
 	cycleRepeat: () => Promise<void>;
@@ -887,6 +888,17 @@ export function useSpotify(): UseSpotifyReturn {
 		}, state ? 250 : 600);
 	}, [spotifyFetch, fetchPlayback, track?.progressMs]);
 
+	const seek = useCallback(async (positionMs: number) => {
+		const max = track?.durationMs ?? positionMs;
+		const clamped = Math.max(0, Math.min(max > 0 ? max : positionMs, Math.round(positionMs)));
+		setTrack((t) => t && { ...t, progressMs: clamped });
+		if (await localPlayer()) {
+			await playerRef.current!.seek(clamped);
+			return;
+		}
+		await spotifyFetch(`/me/player/seek?position_ms=${clamped}`, "PUT");
+	}, [spotifyFetch, track?.durationMs, localPlayer]);
+
 	const toggleShuffle = useCallback(async () => {
 		const next = !track?.shuffle;
 		await spotifyFetch(`/me/player/shuffle?state=${next}`, "PUT");
@@ -1115,6 +1127,7 @@ export function useSpotify(): UseSpotifyReturn {
 		pause,
 		next,
 		previous,
+		seek,
 		toggleShuffle,
 		shuffleOn,
 		cycleRepeat,

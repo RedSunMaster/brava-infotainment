@@ -1,4 +1,3 @@
-import { ipcRenderer } from "electron";
 import React, { useEffect, useState } from "react";
 import { isBool, usePersistentState } from "../lib/usePersistentState";
 import { INAPP_PLAYER_EVENT, INAPP_PLAYER_KEY, RESUME_KEY } from "../hooks/useSpotify";
@@ -41,6 +40,7 @@ import ToneEqualizer from "./ToneEqualizer";
 import PhoneSettings from "./PhoneSettings";
 import DownloaderSettings from "./DownloaderSettings";
 import OfflineMapsSettings from "./OfflineMapsSettings";
+import SystemHealthPanel from "./SystemHealthPanel";
 import PhoneAndroidRounded from "@mui/icons-material/PhoneAndroidRounded";
 import GpsDebugPanel from "./GpsDebugPanel";
 import BluetoothPanel from "./BluetoothPanel";
@@ -418,9 +418,7 @@ export default function MapControls({
 								<Section title="Credits">
 									<Typography sx={{ fontSize: 20, color: "text.secondary" }}>Globe clouds and night lights: Live Cloud Maps by Matt Eason (CC0), contains modified EUMETSAT data. Earth imagery by NASA.</Typography>
 								</Section>
-								<Section title="Application">
-									<DriveButton className="settings-option" color="error" variant="outlined" onClick={() => ipcRenderer.send("app-quit")}>Exit app</DriveButton>
-								</Section>
+								<SystemHealthPanel isDriving={isDriving} />
 							</>}
 						</Box>
 					</Box>

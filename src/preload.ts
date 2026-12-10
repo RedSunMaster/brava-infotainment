@@ -96,6 +96,11 @@ import { ipcRenderer } from "electron";
 	cancel: () => ipcRenderer.invoke("offline-maps:cancel"),
 	remove: () => ipcRenderer.invoke("offline-maps:remove"),
 	search: (query: string, position: [number, number]) => ipcRenderer.invoke("offline-maps:search", query, position),
+	reverse: (coords: [number, number]) => ipcRenderer.invoke("offline-maps:reverse", coords),
+};
+(window as any).electronSystem = {
+	health: () => ipcRenderer.invoke("system:health"),
+	power: (action: "reboot" | "shutdown") => ipcRenderer.invoke("system:power", action),
 };
 (window as any).electronMusicDownload = {
  start: (name: string, tracks: unknown[], source?: unknown, updateId?: string) => ipcRenderer.invoke("music-download:start", name, tracks, source, updateId),

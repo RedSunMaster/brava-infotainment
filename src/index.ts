@@ -22,6 +22,7 @@ import { registerMusicDownloadIpc } from "./musicDownloadMain";
 import { registerDownloaderSetupIpc } from "./downloaderSetupMain";
 import { registerRemoteDestinationIpc } from "./remoteDestinationMain";
 import { registerOfflineMapsIpc } from "./offlineMapsMain";
+import { registerSystemIpc } from "./systemMain";
 import { setDefaultAutoSelectFamilyAttemptTimeout } from "net";
 
 // Node tries each of a server's addresses for only 250 ms before moving on to the next. From the car, servers in Europe take
@@ -172,6 +173,7 @@ registerMusicDownloadIpc();
 registerDownloaderSetupIpc();
 registerRemoteDestinationIpc();
 registerOfflineMapsIpc();
+registerSystemIpc();
 
 // ── App lifecycle (quit via renderer) ────────────────────────────────────────
 ipcMain.on("app-quit", () => app.quit());

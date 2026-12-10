@@ -98,3 +98,23 @@ export function valhallaCosting(avoid: readonly string[] = []): { auto: Record<s
 export function photonQuery(query: string, position: [number, number], limit = 5): string {
 	return new URLSearchParams({ q: query.trim(), lon: String(position[0]), lat: String(position[1]), lang: "en", limit: String(limit) }).toString();
 }
+
+/** The query string for a Photon reverse lookup at a map coordinate. */
+export function photonReverseQuery(coords: [number, number]): string {
+	return new URLSearchParams({ lon: String(coords[0]), lat: String(coords[1]), lang: "en", limit: "1" }).toString();
+}
+
+/** Formats a Photon `/reverse` GeoJSON response into a readable place name and address, or null if empty. */
+export function formatPhotonReverse(data: unknown): { placeName: string; address?: string } | null {
+	const feature = (data as { features?: { properties?: Record<string, unknown> }[] } | null)?.features?.[0];
+	const props = feature?.properties;
+	if (!props || typeof props !== "object") return null;
+	const str = (key: string) => (typeof props[key] === "string" ? props[key].trim() : "");
+	const name = str("name");
+	const street = [str("housenumber"), str("street")].filter(Boolean).join(" ");
+	const area = str("district") || str("locality") || str("city") || str("county");
+	const placeName = name || street || area;
+	if (!placeName) return null;
+	const addressParts = [name && street ? street : "", area && area !== placeName ? area : ""].filter(Boolean);
+	return { placeName, address: addressParts.length ? addressParts.join(", ") : undefined };
+}

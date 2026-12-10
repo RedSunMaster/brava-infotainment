@@ -91,6 +91,7 @@ import DiscoveryNotices from "./components/DiscoveryNotices";
 import ExplorePanel from "./components/ExplorePanel";
 
 import { usePersistentState, isBool } from "./lib/usePersistentState";
+import { formatPhotonReverse } from "./lib/offlineMaps";
 import { distanceKm, placeDetails, fetchPlaceDetails, sameBusinessName, type PlaceDetails } from "./lib/locationSearch";
 import { forgetTrip, readTrip, saveTrip } from "./lib/savedTrip";
 import FlagRounded from "@mui/icons-material/FlagRounded";
@@ -177,13 +178,36 @@ function destinationFromFeatures(
 	};
 }
 
+async function offlineReverseGeocode(
+	coords: [number, number],
+	fallbackName?: string,
+): Promise<ClickDestination> {
+	try {
+		const bridge = (window as unknown as { electronOfflineMaps?: { reverse?: (c: [number, number]) => Promise<unknown> } }).electronOfflineMaps;
+		if (bridge?.reverse) {
+			const data = await bridge.reverse(coords);
+			const found = formatPhotonReverse(data);
+			if (found) {
+				return {
+					coords,
+					placeName: found.placeName,
+					details: found.address ? { address: found.address } : undefined,
+				};
+			}
+		}
+	} catch {
+		/* Offline index unavailable; fall back to dropped pin. */
+	}
+	return { coords, placeName: fallbackName ?? "Dropped pin" };
+}
+
 async function reverseGeocodeDestination(
 	coords: [number, number],
 	name?: string,
 ): Promise<ClickDestination> {
 	const token = process.env.MAPBOX_TOKEN;
 	if (!token) {
-		return { coords, placeName: "Dropped pin" };
+		return offlineReverseGeocode(coords, name);
 	}
 
 	try {
@@ -204,7 +228,7 @@ async function reverseGeocodeDestination(
 			details,
 		};
 	} catch {
-		return { coords, placeName: name ?? "Dropped pin" };
+		return offlineReverseGeocode(coords, name);
 	}
 }
 

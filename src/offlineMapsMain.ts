@@ -24,7 +24,7 @@ import { createZstdDecompress } from "zlib";
 import { ensurePython } from "./downloaderSetupMain";
 import {
 	MAP_MAX_ZOOM, NEEDED_BYTES, NZ_BBOX, OFFLINE_MAP_SCHEME, OSM_URL, PARTS, PHOTON_DUMP_URL, PHOTON_JAR_URL, PHOTON_PORT, PROTOMAPS_BUILDS_URL, VALHALLA_PORT,
-	javaMajor, latestProtomapsBuild, photonQuery, pmtilesAsset, tileAddress, type OfflineMapsStatus, type OfflinePart,
+	javaMajor, latestProtomapsBuild, photonQuery, photonReverseQuery, pmtilesAsset, tileAddress, type OfflineMapsStatus, type OfflinePart,
 } from "./lib/offlineMaps";
 
 const windows = process.platform === "win32";
@@ -562,6 +562,18 @@ export function registerOfflineMapsIpc(): void {
 		const response = await fetch(`http://127.0.0.1:${PHOTON_PORT}/api?${photonQuery(query, position as [number, number])}`, { signal: AbortSignal.timeout(8000) });
 		if (!response.ok) throw new Error("Offline search is unavailable.");
 		return response.json() as Promise<unknown>;
+	});
+	// Offline reverse geocoding: resolves a tapped map point using the local Photon index when there is no signal.
+	ipcMain.handle("offline-maps:reverse", async (_event, coords: unknown) => {
+		if (!Array.isArray(coords) || coords.length !== 2 || !coords.every(n => typeof n === "number" && Number.isFinite(n))) return null;
+		try {
+			await ensurePhoton();
+			const response = await fetch(`http://127.0.0.1:${PHOTON_PORT}/reverse?${photonReverseQuery(coords as [number, number])}`, { signal: AbortSignal.timeout(5000) });
+			if (!response.ok) return null;
+			return response.json() as Promise<unknown>;
+		} catch {
+			return null;
+		}
 	});
 	app.whenReady().then(() => startRouting()).catch((): void => undefined);
 	app.on("will-quit", () => {

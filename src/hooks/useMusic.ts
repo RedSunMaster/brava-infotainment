@@ -56,6 +56,16 @@ export function useMusic(spotify: UseSpotifyReturn, local: LocalMusic) {
 		pause: () => (isLocal ? local.pause() : spotify.pause()),
 		next: () => (isLocal ? startLocal(local.next) : spotify.next()),
 		previous: () => (isLocal ? startLocal(local.previous) : spotify.previous()),
+		seek: async (positionMs: number) => {
+			if (isLocal) local.seek(Math.max(0, positionMs) / 1000);
+			else await spotify.seek(positionMs);
+		},
+		skipBy: async (deltaMs: number) => {
+			if (!now) return;
+			const target = Math.max(0, Math.min(now.durationMs || now.progressMs + deltaMs, now.progressMs + deltaMs));
+			if (isLocal) local.seek(target / 1000);
+			else await spotify.seek(target);
+		},
 		toggleShuffle: async () => { if (isLocal) local.toggleShuffle(); else await spotify.toggleShuffle(); },
 		cycleRepeat: async () => { if (isLocal) local.cycleRepeat(); else await spotify.cycleRepeat(); },
 		playLocal: (tracks: LocalTrack[], index = 0) => startLocal(() => local.playList(tracks, index)),

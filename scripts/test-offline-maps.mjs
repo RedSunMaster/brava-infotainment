@@ -142,3 +142,16 @@ test("offline routing finding no road says so, instead of the connection error",
 	const { routing } = routingWith({ mapbox: async () => { throw new Error("Route calculation timed out. Try again."); }, valhalla: () => [400, { error_code: 442, error: "No path could be found for input" }] });
 	await assert.rejects(routing.getRoute([172.6, -43.5], [172.7, -43.4], "mapbox"), /No drivable route/);
 });
+
+test("offline reverse geocoding formats Photon POI and street results", () => {
+	assert.equal(offline.photonReverseQuery([172.6362, -43.5321]), "lon=172.6362&lat=-43.5321&lang=en&limit=1");
+	assert.deepEqual(
+		offline.formatPhotonReverse({ features: [{ properties: { name: "Hagley Park", street: "Riccarton Ave", city: "Christchurch" } }] }),
+		{ placeName: "Hagley Park", address: "Riccarton Ave, Christchurch" },
+	);
+	assert.deepEqual(
+		offline.formatPhotonReverse({ features: [{ properties: { housenumber: "42", street: "Papanui Rd", district: "Merivale" } }] }),
+		{ placeName: "42 Papanui Rd", address: "Merivale" },
+	);
+	assert.equal(offline.formatPhotonReverse({ features: [] }), null);
+});

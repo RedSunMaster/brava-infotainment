@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useLibraryHeight } from "../hooks/useLibraryHeight";
-import { Box, LinearProgress, Slider, Typography } from "@mui/material";
+import { Box, Slider, Typography } from "@mui/material";
 import MusicNoteRounded from "@mui/icons-material/MusicNoteRounded";
 import SkipPreviousRounded from "@mui/icons-material/SkipPreviousRounded";
 import SkipNextRounded from "@mui/icons-material/SkipNextRounded";
+import ReplayRounded from "@mui/icons-material/ReplayRounded";
+import Forward30Rounded from "@mui/icons-material/Forward30Rounded";
 import PlayArrowRounded from "@mui/icons-material/PlayArrowRounded";
 import PauseRounded from "@mui/icons-material/PauseRounded";
 import ShuffleRounded from "@mui/icons-material/ShuffleRounded";
@@ -33,6 +35,7 @@ const TRANSPORT = { minHeight: 72, minWidth: 0, borderRadius: 3, "& .MuiSvgIcon-
 export default function MusicPlayer({ music, local, isDriving, navigating = false, onLibraryChange, onClose }: Props) {
  const [libraryOpen, setLibraryOpen] = useState(false);
  const [error, setError] = useState<string | null>(null);
+ const [seekingMs, setSeekingMs] = useState<number | null>(null);
  const { hideKeyboard, isVisible: keyboard } = useKeyboard();
  const root = useRef<HTMLDivElement>(null);
  const library = useLibraryHeight(root, libraryOpen, navigating, keyboard);
@@ -69,17 +72,30 @@ export default function MusicPlayer({ music, local, isDriving, navigating = fals
    </Box>}
    {!usable ? <DriveButton variant="contained" disabled={isDriving || spotify.isLoading} onClick={() => void run(spotify.connect)}>{spotify.isLoading ? "Connecting…" : "Connect Spotify"}</DriveButton> : <>
     {track && <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-     <Typography sx={{ fontSize: 22, color: "text.secondary", minWidth: 56, fontVariantNumeric: "tabular-nums" }}>{formatTime(track.progressMs)}</Typography>
-     {isLocal ? <Slider aria-label="Seek" min={0} max={track.durationMs || 1} step={1000} value={Math.min(track.progressMs, track.durationMs)} disabled={!track.durationMs} onChange={(_event, value) => local.seek((value as number) / 1000)} sx={{ flex: 1, height: 10, "& .MuiSlider-thumb": { width: 32, height: 32 } }} />
-      : <LinearProgress aria-label="Track progress" variant="determinate" value={track.durationMs > 0 ? Math.min(100, Math.max(0, track.progressMs / track.durationMs * 100)) : 0} sx={{ flex: 1, height: 10, borderRadius: 5 }} />}
+     <Typography sx={{ fontSize: 22, color: "text.secondary", minWidth: 56, fontVariantNumeric: "tabular-nums" }}>{formatTime(seekingMs ?? track.progressMs)}</Typography>
+     <Slider aria-label="Seek" min={0} max={track.durationMs || 1} step={1000} value={Math.min(seekingMs ?? track.progressMs, track.durationMs || 1)} disabled={!track.durationMs}
+      onChange={(_event, value) => {
+       const ms = value as number;
+       if (isLocal) local.seek(ms / 1000);
+       else setSeekingMs(ms);
+      }}
+      onChangeCommitted={(_event, value) => {
+       if (isLocal) return;
+       const ms = value as number;
+       setSeekingMs(null);
+       void run(() => music.seek(ms));
+      }}
+      sx={{ flex: 1, height: 10, "& .MuiSlider-thumb": { width: 32, height: 32 } }} />
      <Typography sx={{ fontSize: 22, color: "text.secondary", minWidth: 56, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{formatTime(track.durationMs)}</Typography>
     </Box>}
-    {/* Transport: previous, play/pause and next are the big ones; shuffle and repeat sit at the edges. */}
+    {/* Transport: previous, play/pause and next are the big ones; podcasts/long audio (>=10 min) get -15s / +30s skip buttons. */}
     <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 1 }}>
      <DriveButton color={track?.shuffle ? "primary" : "inherit"} disabled={!track} aria-label="Shuffle" aria-pressed={track?.shuffle ?? false} onClick={() => void run(music.toggleShuffle)} sx={{ ...STEP_BUTTON, flex: "0 0 72px", minHeight: 64, minWidth: 0 }}><ShuffleRounded /></DriveButton>
+     {track && track.durationMs >= 10 * 60 * 1000 && <DriveButton color="inherit" aria-label="Back 15 seconds" onClick={() => void run(() => music.skipBy(-15_000))} sx={{ ...STEP_BUTTON, minHeight: 72, minWidth: 0, flex: "0 0 84px", fontSize: 20, fontWeight: 800, gap: 0.25 }}><ReplayRounded sx={{ fontSize: 28 }} />15</DriveButton>}
      <DriveButton color="inherit" disabled={!track} aria-label="Previous track" onClick={() => void run(music.previous)} sx={{ ...STEP_BUTTON, ...TRANSPORT, flex: "0 0 112px" }}><SkipPreviousRounded /></DriveButton>
      <DriveButton variant="contained" aria-label={track?.playing ? "Pause music" : "Play music"} onClick={() => void run(track?.playing ? music.pause : music.play)} sx={{ ...TRANSPORT, flex: "0 0 150px" }}>{track?.playing ? <PauseRounded /> : <PlayArrowRounded />}</DriveButton>
      <DriveButton color="inherit" disabled={!music.canNext} aria-label="Next track" onClick={() => void run(music.next)} sx={{ ...STEP_BUTTON, ...TRANSPORT, flex: "0 0 112px" }}><SkipNextRounded /></DriveButton>
+     {track && track.durationMs >= 10 * 60 * 1000 && <DriveButton color="inherit" aria-label="Forward 30 seconds" onClick={() => void run(() => music.skipBy(30_000))} sx={{ ...STEP_BUTTON, minHeight: 72, minWidth: 0, flex: "0 0 84px" }}><Forward30Rounded sx={{ fontSize: 38 }} /></DriveButton>}
      <DriveButton color={track?.repeat !== "off" && track ? "primary" : "inherit"} disabled={!track} aria-label={`Repeat ${track?.repeat ?? "off"}`} onClick={() => void run(music.cycleRepeat)} sx={{ ...STEP_BUTTON, flex: "0 0 72px", minHeight: 64, minWidth: 0 }}>{track?.repeat === "track" ? <RepeatOneRounded /> : <RepeatRounded />}</DriveButton>
     </Box>
     {/* The master volume: a wide slider with big buttons on its own row, so it can be set accurately. */}
