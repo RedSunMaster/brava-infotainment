@@ -21,7 +21,7 @@ export const MAX_NAME = 16;
 const PROFILES_KEY = "brava-profiles";
 const DATA_PREFIX = "brava-profile-data:";
 /** Settings that describe the car or the Spotify account rather than the driver, so every profile sees the same ones. */
-export const SHARED_KEYS: readonly string[] = [PROFILES_KEY, "brava-spotify-volume", "brava-master-volume", "brava-master-muted", "brava-inapp-player", "brava-resume-music", "brava-phone-seen", "brava-phone-music-network"];
+export const SHARED_KEYS: readonly string[] = [PROFILES_KEY, "brava-spotify-volume", "brava-master-volume", "brava-master-muted", "brava-sound-wiring", "brava-inapp-player", "brava-resume-music", "brava-phone-seen", "brava-phone-music-network"];
 const isScoped = (key: string) => (key.startsWith("brava-") || key.startsWith("brava.")) && !SHARED_KEYS.includes(key) && !key.startsWith(DATA_PREFIX) && !key.startsWith("brava-service-");
 
 /** The profile a mechanic gets in service mode. It is not in the list, and starts empty every time. */

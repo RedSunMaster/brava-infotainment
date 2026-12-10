@@ -36,6 +36,7 @@ import SportsEsportsRounded from "@mui/icons-material/SportsEsportsRounded";
 import HistoryRounded from "@mui/icons-material/HistoryRounded";
 import BuildRounded from "@mui/icons-material/BuildRounded";
 import VoiceVolumes from "./VoiceVolumes";
+import SoundPosition from "./SoundPosition";
 import PhoneSettings from "./PhoneSettings";
 import DownloaderSettings from "./DownloaderSettings";
 import OfflineMapsSettings from "./OfflineMapsSettings";
@@ -354,6 +355,9 @@ export default function MapControls({
 								</Section>}
 							</>}
 							{tab === "sound" && <>
+								<Section title="Sound position" hint="Concentrate the sound toward the front, rear, or driver's seat.">
+									<SoundPosition />
+								</Section>
 								{onVoiceEngineChange && <Section title="Guidance voice" hint={`${voiceStatus ?? ""} The master volume is on the music player.`.trim()}>
 									<Options label="Guidance voice" columns={2} value={voiceEngine} onChange={onVoiceEngineChange} items={[["natural", "Natural"], ["system", "System"]] as const} />
 									<VoiceVolumes onTestGuidance={onTestVoice} onTestAlert={onTestAlert} onTestMessage={onTestMessage} />

@@ -38,10 +38,12 @@ import { ipcRenderer } from "electron";
 	hide: () => ipcRenderer.send("osk-hide"),
 };
 
-// ── Master volume (system output; see audioMain.ts) ──────────────────────────
+// ── Master volume & sound position (system output; see audioMain.ts) ─────────
 (window as any).electronAudio = process.platform !== "linux" ? null : {
 	get: () => ipcRenderer.invoke("audio:get"),
 	setLevel: (level: number) => ipcRenderer.invoke("audio:set-level", level),
+	setChannels: (channels: number[]) => ipcRenderer.invoke("audio:set-channels", channels),
+	setMonoMix: (enabled: boolean) => ipcRenderer.invoke("audio:set-mono-mix", enabled),
 	setMuted: (muted: boolean) => ipcRenderer.invoke("audio:set-muted", muted),
 };
 
