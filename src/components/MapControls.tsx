@@ -37,6 +37,7 @@ import HistoryRounded from "@mui/icons-material/HistoryRounded";
 import BuildRounded from "@mui/icons-material/BuildRounded";
 import VoiceVolumes from "./VoiceVolumes";
 import SoundPosition from "./SoundPosition";
+import ToneEqualizer from "./ToneEqualizer";
 import PhoneSettings from "./PhoneSettings";
 import DownloaderSettings from "./DownloaderSettings";
 import OfflineMapsSettings from "./OfflineMapsSettings";
@@ -357,6 +358,9 @@ export default function MapControls({
 							{tab === "sound" && <>
 								<Section title="Sound position" hint="Concentrate the sound toward the front, rear, or driver's seat.">
 									<SoundPosition />
+								</Section>
+								<Section title="Tone (EQ)" hint="Turn down the bass or shape the sound. Cuts below 120 Hz also reduce the subwoofer.">
+									<ToneEqualizer />
 								</Section>
 								{onVoiceEngineChange && <Section title="Guidance voice" hint={`${voiceStatus ?? ""} The master volume is on the music player.`.trim()}>
 									<Options label="Guidance voice" columns={2} value={voiceEngine} onChange={onVoiceEngineChange} items={[["natural", "Natural"], ["system", "System"]] as const} />

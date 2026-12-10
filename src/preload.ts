@@ -44,6 +44,7 @@ import { ipcRenderer } from "electron";
 	setLevel: (level: number) => ipcRenderer.invoke("audio:set-level", level),
 	setChannels: (channels: number[]) => ipcRenderer.invoke("audio:set-channels", channels),
 	setMonoMix: (enabled: boolean) => ipcRenderer.invoke("audio:set-mono-mix", enabled),
+	setEq: (eq: { bass: number; mid: number; treble: number }) => ipcRenderer.invoke("audio:set-eq", eq),
 	setMuted: (muted: boolean) => ipcRenderer.invoke("audio:set-muted", muted),
 };
 

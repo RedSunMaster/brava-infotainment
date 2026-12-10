@@ -15,8 +15,12 @@ const {
 	channelMix,
 	constrainPosition,
 	createSoundPosition,
+	createToneEq,
 	describePosition,
+	formatDb,
+	isFlatEq,
 	presetsForWiring,
+	EQ_KEY,
 	WIRING_KEY,
 	POSITION_KEY,
 } = await load("lib/soundPosition");
@@ -99,4 +103,20 @@ test("presets and descriptions match each wiring mode", () => {
 	assert.equal(presetsForWiring("quad").length, 4);
 	assert.equal(describePosition({ wiring: "front-back", x: 0, y: 0.65 }), "Front 65%");
 	assert.equal(describePosition({ wiring: "quad", x: 0.55, y: 0.55 }), "Front 55% · Right 55%");
+});
+
+test("tone EQ clamps, persists, formats and resets cleanly", () => {
+	const store = memory();
+	const eq = createToneEq(store);
+	assert.equal(isFlatEq(eq.get()), true);
+	eq.setBand("bass", -20);
+	eq.setBand("treble", 12);
+	assert.deepEqual(eq.get(), { bass: -12, mid: 0, treble: 6 });
+	assert.equal(isFlatEq(eq.get()), false);
+	assert.equal(formatDb(-6), "-6 dB");
+	assert.equal(formatDb(3), "+3 dB");
+	assert.deepEqual(JSON.parse(store.data[EQ_KEY]), { bass: -12, mid: 0, treble: 6 });
+	assert.deepEqual(createToneEq(store).get(), { bass: -12, mid: 0, treble: 6 });
+	eq.reset();
+	assert.equal(isFlatEq(eq.get()), true);
 });

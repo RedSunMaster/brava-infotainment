@@ -239,3 +239,88 @@ export function createSoundPosition(storage: StorageLike | null) {
 }
 
 export type SoundPositionStore = ReturnType<typeof createSoundPosition>;
+
+// ── 3-band Tone / EQ (Bass, Mid, Treble) ─────────────────────────────────────
+
+export interface ToneEq {
+	/** Low-shelf gain around 120 Hz, in dB (-12 to +6). */
+	bass: number;
+	/** Mid peaking gain around 1 kHz, in dB (-12 to +6). */
+	mid: number;
+	/** High-shelf gain around 6 kHz, in dB (-12 to +6). */
+	treble: number;
+}
+
+export const EQ_KEY = "brava-sound-eq";
+export const EQ_MIN_DB = -12;
+export const EQ_MAX_DB = 6;
+export const DEFAULT_EQ: ToneEq = { bass: 0, mid: 0, treble: 0 };
+
+export const EQ_PRESETS: readonly { id: string; label: string; eq: ToneEq }[] = [
+	{ id: "less-bass", label: "Less bass", eq: { bass: -6, mid: 0, treble: 0 } },
+	{ id: "flat", label: "Flat", eq: { bass: 0, mid: 0, treble: 0 } },
+	{ id: "vocal", label: "Vocal", eq: { bass: -3, mid: 3, treble: 2 } },
+	{ id: "warm", label: "Warm", eq: { bass: 3, mid: 0, treble: -1 } },
+];
+
+const clampDb = (value: unknown): number => {
+	if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+	return Math.max(EQ_MIN_DB, Math.min(EQ_MAX_DB, Math.round(value)));
+};
+
+export const isFlatEq = (eq: ToneEq): boolean => eq.bass === 0 && eq.mid === 0 && eq.treble === 0;
+
+export const formatDb = (db: number): string => (db > 0 ? `+${db} dB` : `${db} dB`);
+
+function loadEq(storage: StorageLike | null): ToneEq {
+	try {
+		const parsed = JSON.parse(read(storage, EQ_KEY) ?? "null") as Partial<ToneEq> | null;
+		if (parsed && typeof parsed === "object") {
+			return { bass: clampDb(parsed.bass), mid: clampDb(parsed.mid), treble: clampDb(parsed.treble) };
+		}
+	} catch {
+		/* Start flat. */
+	}
+	return { ...DEFAULT_EQ };
+}
+
+export function createToneEq(storage: StorageLike | null) {
+	let state: ToneEq = loadEq(storage);
+	const listeners = new Set<() => void>();
+	const emit = () => listeners.forEach((listener) => listener());
+	const commit = (next: ToneEq) => {
+		const clamped: ToneEq = { bass: clampDb(next.bass), mid: clampDb(next.mid), treble: clampDb(next.treble) };
+		if (clamped.bass === state.bass && clamped.mid === state.mid && clamped.treble === state.treble) return;
+		state = clamped;
+		write(storage, EQ_KEY, JSON.stringify(state));
+		emit();
+	};
+
+	return {
+		get(): ToneEq {
+			return state;
+		},
+		subscribe(listener: () => void): () => void {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		setBand(band: keyof ToneEq, db: number): void {
+			commit({ ...state, [band]: db });
+		},
+		setAll(eq: ToneEq): void {
+			commit(eq);
+		},
+		reset(): void {
+			commit(DEFAULT_EQ);
+		},
+		reload(): void {
+			const next = loadEq(storage);
+			if (next.bass === state.bass && next.mid === state.mid && next.treble === state.treble) return;
+			state = next;
+			emit();
+		},
+	};
+}
+
+export type ToneEqStore = ReturnType<typeof createToneEq>;
+

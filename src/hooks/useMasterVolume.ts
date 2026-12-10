@@ -1,20 +1,28 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createMasterVolume, outputLevel, type SystemMixer } from "../lib/masterVolume";
 import { createVoiceLevels } from "../lib/voiceLevels";
-import { channelMix, createSoundPosition, type SpeakerWiring } from "../lib/soundPosition";
+import {
+	channelMix,
+	createSoundPosition,
+	createToneEq,
+	type SpeakerWiring,
+	type ToneEq,
+} from "../lib/soundPosition";
 
 interface ElectronAudio {
 	get(): Promise<{ level: number; muted: boolean } | null>;
 	setLevel(level: number): Promise<boolean>;
 	setChannels?(channels: number[]): Promise<boolean>;
 	setMonoMix?(enabled: boolean): Promise<boolean>;
+	setEq?(eq: ToneEq): Promise<boolean>;
 	setMuted(muted: boolean): Promise<boolean>;
 }
 const rawBridge = (): ElectronAudio | null => (typeof window === "undefined" ? null : ((window as unknown as { electronAudio?: ElectronAudio }).electronAudio ?? null));
 const storage = (): Storage | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
 
-/** One master volume, sound position, and set of voice levels for the whole app. */
+/** One master volume, sound position, tone EQ, and set of voice levels for the whole app. */
 export const soundPosition = createSoundPosition(storage());
+export const toneEq = createToneEq(storage());
 export const voiceLevels = createVoiceLevels(storage());
 
 // Wrap the Electron audio bridge so master volume changes preserve the active channel balance/fader.
@@ -36,23 +44,46 @@ const mixerBridge = (): SystemMixer | null => {
 
 export const masterVolume = createMasterVolume(storage(), mixerBridge());
 
-let syncingPosition = false;
-async function syncSoundPosition() {
+// Coalesced real-time sync loop: slider/puck drags send the latest value immediately once the in-flight IPC finishes,
+// never dropping the final resting value and only re-checking mono-mix when wiring changes or on periodic reconcile.
+let syncingAudio = false;
+let wiringDirty = true;
+let positionDirty = true;
+let eqDirty = true;
+let lastWiring: SpeakerWiring = soundPosition.get().wiring;
+
+async function flushAudio(reconcile = false) {
 	const audio = rawBridge();
-	if (!audio || syncingPosition || !masterVolume.get().system) return;
-	syncingPosition = true;
+	if (!audio || !masterVolume.get().system) return;
+	if (reconcile) {
+		wiringDirty = true;
+		positionDirty = true;
+		eqDirty = true;
+	}
+	if (syncingAudio) return;
+	syncingAudio = true;
 	try {
-		const pos = soundPosition.get();
-		const wantMono = pos.wiring === "front-back";
-		if (audio.setMonoMix) {
-			await audio.setMonoMix(wantMono);
-		}
-		if (audio.setChannels) {
-			const out = outputLevel(masterVolume.get().level);
-			await audio.setChannels(channelMix(out, pos).levels);
+		while (wiringDirty || positionDirty || eqDirty) {
+			if (wiringDirty) {
+				wiringDirty = false;
+				const wantMono = soundPosition.get().wiring === "front-back";
+				if (audio.setMonoMix) await audio.setMonoMix(wantMono);
+			}
+			if (positionDirty) {
+				positionDirty = false;
+				const pos = soundPosition.get();
+				if (audio.setChannels) {
+					const out = outputLevel(masterVolume.get().level);
+					await audio.setChannels(channelMix(out, pos).levels);
+				}
+			}
+			if (eqDirty) {
+				eqDirty = false;
+				if (audio.setEq) await audio.setEq(toneEq.get());
+			}
 		}
 	} finally {
-		syncingPosition = false;
+		syncingAudio = false;
 	}
 }
 
@@ -64,11 +95,23 @@ function start() {
 	const unmute = () => { if (masterVolume.get().muted) masterVolume.setMuted(false); };
 	unmute();
 	if (!rawBridge()) return;
-	soundPosition.subscribe(() => { void syncSoundPosition(); });
+	soundPosition.subscribe(() => {
+		const nextWiring = soundPosition.get().wiring;
+		if (nextWiring !== lastWiring) {
+			lastWiring = nextWiring;
+			wiringDirty = true;
+		}
+		positionDirty = true;
+		void flushAudio(false);
+	});
+	toneEq.subscribe(() => {
+		eqDirty = true;
+		void flushAudio(false);
+	});
 	const reconcile = async () => {
 		await masterVolume.connect();
 		unmute();
-		await syncSoundPosition();
+		await flushAudio(true);
 		window.setTimeout(reconcile, masterVolume.get().system ? 10_000 : 2_000);
 	};
 	void reconcile();
@@ -97,5 +140,18 @@ export function useSoundPosition() {
 		setWiring: (wiring: SpeakerWiring) => soundPosition.setWiring(wiring),
 		setPosition: (x: number, y: number) => soundPosition.setPosition(x, y),
 		reset: () => soundPosition.reset(),
+	};
+}
+
+export function useToneEq() {
+	useEffect(start, []);
+	const eq = useSyncExternalStore(toneEq.subscribe, toneEq.get, toneEq.get);
+	const master = useSyncExternalStore(masterVolume.subscribe, masterVolume.get, masterVolume.get);
+	return {
+		eq,
+		system: master.system,
+		setBand: (band: keyof ToneEq, db: number) => toneEq.setBand(band, db),
+		setAll: (next: ToneEq) => toneEq.setAll(next),
+		reset: () => toneEq.reset(),
 	};
 }
