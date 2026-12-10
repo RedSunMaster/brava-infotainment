@@ -14,6 +14,7 @@ const DEFAULT_SINK = "@DEFAULT_SINK@";
 const MONO_SINK = "brava_mono_mix";
 
 let monoModuleId: string | null = null;
+let monoMaster: string | null = null;
 let hardwareSink: string | null = null;
 
 function pactl(args: string[]): Promise<string | null> {
@@ -35,37 +36,99 @@ export function parseMute(output: string): boolean | null {
 	return match ? match[1].toLowerCase() === "yes" : null;
 }
 
+/** Parses `pactl list short sinks` into sink names. */
+export function parseSinkNames(output: string): string[] {
+	return output
+		.split(/\r?\n/)
+		.map((line) => line.trim().split(/\s+/)[1])
+		.filter((name): name is string => Boolean(name));
+}
+
+/**
+ * Picks the best real hardware sink (never our virtual `brava_mono_mix`).
+ * Prefers a connected Bluetooth audio sink or USB DAC over the NUC's built-in HDMI monitor speakers so that
+ * loading `brava_mono_mix` at boot never strands audio on the monitor once Bluetooth connects.
+ */
+export function pickHardwareSink(sinks: string[], currentDefault: string, previous: string | null): string | null {
+	const real = sinks.filter((name) => name !== MONO_SINK);
+	if (!real.length) return currentDefault && currentDefault !== MONO_SINK ? currentDefault : previous;
+	const usb = real.find((name) => /alsa_output\.usb-/i.test(name));
+	if (usb && (currentDefault === usb || !real.some((name) => /^bluez_/i.test(name)))) return usb;
+	const bt = real.find((name) => /^bluez_(output|sink)\./i.test(name));
+	if (bt) return bt;
+	if (currentDefault && currentDefault !== MONO_SINK && real.includes(currentDefault)) return currentDefault;
+	if (previous && real.includes(previous)) return previous;
+	return real[0];
+}
+
 /** Resolves the real hardware sink name, never returning our own mono-mix virtual sink. */
 async function resolveTargetSink(): Promise<string> {
-	const current = (await pactl(["get-default-sink"]))?.trim() ?? "";
-	if (current && current !== MONO_SINK) {
-		hardwareSink = current;
-		return current;
+	const [sinksOut, defaultOut] = await Promise.all([pactl(["list", "short", "sinks"]), pactl(["get-default-sink"])]);
+	const sinks = sinksOut ? parseSinkNames(sinksOut) : [];
+	const current = defaultOut?.trim() ?? "";
+	const chosen = pickHardwareSink(sinks, current, hardwareSink);
+	if (chosen) {
+		hardwareSink = chosen;
+		return chosen;
 	}
 	return hardwareSink || DEFAULT_SINK;
 }
 
-async function unloadMonoMix(): Promise<void> {
+/** Moves active playback streams (except our remap loopback itself) onto `sink`. */
+async function moveStreamsTo(sink: string): Promise<void> {
+	const list = await pactl(["list", "short", "sink-inputs"]);
+	if (!list) return;
+	for (const line of list.split(/\r?\n/)) {
+		const parts = line.trim().split(/\s+/);
+		const id = parts[0];
+		if (!id || !/^\d+$/.test(id)) continue;
+		// Never move a remap-sink's own internal loopback stream onto itself.
+		if (line.includes(MONO_SINK) || line.includes("module-remap-sink")) continue;
+		await pactl(["move-sink-input", id, sink]);
+	}
+}
+
+async function unloadMonoMix(restoreSink?: string): Promise<void> {
 	if (monoModuleId) {
 		await pactl(["unload-module", monoModuleId]);
 		monoModuleId = null;
 	}
-	if (hardwareSink) {
-		await pactl(["set-default-sink", hardwareSink]);
+	// Also clean up any orphaned `brava_mono_mix` module left from an earlier crash/restart.
+	const modules = await pactl(["list", "short", "modules"]);
+	if (modules) {
+		for (const line of modules.split(/\r?\n/)) {
+			if (!line.includes(`sink_name=${MONO_SINK}`)) continue;
+			const id = line.trim().split(/\s+/)[0];
+			if (id && /^\d+$/.test(id)) await pactl(["unload-module", id]);
+		}
+	}
+	monoMaster = null;
+	const target = restoreSink || hardwareSink;
+	if (target && target !== MONO_SINK) {
+		await pactl(["set-default-sink", target]);
+		await moveStreamsTo(target);
 	}
 }
 
 async function setMonoMix(enabled: boolean): Promise<boolean> {
-	if (!enabled) {
-		await unloadMonoMix();
-		return true;
-	}
 	const target = await resolveTargetSink();
-	if (!target || target === DEFAULT_SINK) return false;
-	if (monoModuleId) {
-		await pactl(["set-default-sink", MONO_SINK]);
+	if (!enabled) {
+		await unloadMonoMix(target !== DEFAULT_SINK ? target : undefined);
 		return true;
 	}
+	if (!target || target === DEFAULT_SINK) return false;
+	const sinksOut = await pactl(["list", "short", "sinks"]);
+	const monoExists = sinksOut ? parseSinkNames(sinksOut).includes(MONO_SINK) : false;
+	if (monoModuleId && monoMaster === target && monoExists) {
+		const currentDefault = (await pactl(["get-default-sink"]))?.trim();
+		if (currentDefault !== MONO_SINK) {
+			await pactl(["set-default-sink", MONO_SINK]);
+			await moveStreamsTo(MONO_SINK);
+		}
+		return true;
+	}
+	// Master sink changed (e.g. Bluetooth speaker just connected after boot): rebuild mono-mix on the new master.
+	await unloadMonoMix();
 	const loaded = await pactl([
 		"load-module",
 		"module-remap-sink",
@@ -79,7 +142,9 @@ async function setMonoMix(enabled: boolean): Promise<boolean> {
 	const id = loaded?.trim() ?? "";
 	if (!/^\d+$/.test(id)) return false;
 	monoModuleId = id;
+	monoMaster = target;
 	await pactl(["set-default-sink", MONO_SINK]);
+	await moveStreamsTo(MONO_SINK);
 	return true;
 }
 

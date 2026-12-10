@@ -37,7 +37,6 @@ const mixerBridge = (): SystemMixer | null => {
 export const masterVolume = createMasterVolume(storage(), mixerBridge());
 
 let syncingPosition = false;
-let lastMono: boolean | null = null;
 async function syncSoundPosition() {
 	const audio = rawBridge();
 	if (!audio || syncingPosition || !masterVolume.get().system) return;
@@ -45,8 +44,8 @@ async function syncSoundPosition() {
 	try {
 		const pos = soundPosition.get();
 		const wantMono = pos.wiring === "front-back";
-		if (audio.setMonoMix && lastMono !== wantMono) {
-			if (await audio.setMonoMix(wantMono)) lastMono = wantMono;
+		if (audio.setMonoMix) {
+			await audio.setMonoMix(wantMono);
 		}
 		if (audio.setChannels) {
 			const out = outputLevel(masterVolume.get().level);
