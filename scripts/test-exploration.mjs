@@ -11,7 +11,7 @@ async function compile(name, links = {}) {
 }
 const explorationUrl = await compile("exploration");
 const { Explorer, toCellSpace, cellKey, REVEAL_RADIUS_M, metersPerCell } = await import(explorationUrl);
-const { buildHeatmapGeoJson, heatmapBounds } = await import(await compile("heatmapLayer", { exploration: explorationUrl }));
+const { buildHeatmapGeoJson, heatmapBounds, heatScale } = await import(await compile("heatmapLayer", { exploration: explorationUrl }));
 const { outlineFromNominatim, contains, cellsInside, shareExplored, FULLY_EXPLORED } = await import(await compile("suburbs", { exploration: explorationUrl }));
 const { newMilestones } = await import(await compile("milestones"));
 
@@ -321,7 +321,9 @@ test("seedHeatFromTracks backfills existing trip tracks once and buildHeatmapGeo
 	const geojson = buildHeatmapGeoJson(explorer.heat, explorer.cells);
 	assert.equal(geojson.features.length, explorer.heat.size);
 	const weights = geojson.features.map(f => f.properties.w);
-	assert.ok(Math.max(...weights) > Math.min(...weights), "repeated route should have higher weight than single-pass route");
+	assert.equal(Math.min(...weights), 0, "a road driven once is the coldest");
+	assert.ok(Math.max(...weights) > 0.4, "a road driven three times is clearly warmer");
+	assert.ok(weights.every(w => w >= 0 && w <= 1));
 
 	const bounds = heatmapBounds(explorer.heat, explorer.cells);
 	assert.ok(bounds && bounds[2] > bounds[0] && bounds[3] > bounds[1]);
@@ -329,5 +331,18 @@ test("seedHeatFromTracks backfills existing trip tracks once and buildHeatmapGeo
 	// Falls back to explored cells when heat is empty.
 	const fallbackOnly = buildHeatmapGeoJson(new Map(), new Set([cellKey(Math.floor(hotX), Math.floor(hotY))]));
 	assert.equal(fallbackOnly.features.length, 1);
-	assert.equal(fallbackOnly.features[0].properties.w, 0.25);
+	assert.equal(fallbackOnly.features[0].properties.w, 0);
+});
+
+test("heat scale: once is cold, regular routes are hot, and one extreme road does not wash the rest out", () => {
+	const counts = [...Array.from({ length: 99 }, (_, i) => 1 + (i % 20)), 4000];
+	const scale = heatScale(counts);
+	assert.equal(scale(1), 0);
+	assert.ok(scale(2) < scale(5) && scale(5) < scale(12));
+	assert.equal(scale(4000), 1);
+	// A typical road keeps a spread of colours rather than all being blue.
+	assert.ok(scale(5) > 0.4, String(scale(5)));
+	assert.ok(scale(19) > 0.95, String(scale(19)));
+	const few = heatScale([1, 1, 1]);
+	assert.ok(few(1) === 0 && few(8) === 1);
 });

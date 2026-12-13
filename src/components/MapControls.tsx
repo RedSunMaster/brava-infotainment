@@ -380,7 +380,7 @@ export default function MapControls({
 								{onShowTrafficChange && <Section title="Live traffic" hint="Orange and red roads show slow and heavy traffic.">
 									<Options<boolean> label="Live traffic" columns={2} value={showTraffic} onChange={onShowTrafficChange} items={[[true, "Show"], [false, "Hide"]] as const} />
 								</Section>}
-								{onShowHeatmapChange && <Section title="Travel heat map" hint="Highlights the roads you drive most, from cool blue on occasional trips to hot red on your regular routes.">
+								{onShowHeatmapChange && <Section title="Travel heat map" hint="Colours each road by how often you drive it: blue once, then green and yellow, to red for your regular routes.">
 									<Options<boolean> label="Travel heat map" columns={2} value={showHeatmap} onChange={onShowHeatmapChange} items={[[true, "Show"], [false, "Hide"]] as const} />
 								</Section>}
 								{onRoutePreferencesChange && <Section title="Avoid on routes" hint="Applies to new Mapbox routes.">
