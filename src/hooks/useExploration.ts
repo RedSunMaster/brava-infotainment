@@ -3,6 +3,7 @@ import { ipcRenderer } from "electron";
 import type mapboxgl from "mapbox-gl";
 import { Explorer, cellKey, distanceM, toCellSpace, type DiscoveredPlace, type LngLat } from "../lib/exploration";
 import { FOG_LAYER_ID, FogLayer } from "../lib/fogLayer";
+import { applyHeatmapLayer, buildHeatmapGeoJson, removeHeatmapLayer } from "../lib/heatmapLayer";
 import type { ExplorationLoad } from "../explorationMain";
 import { cellsInside, contains, outlineFromNominatim, shareExplored, type SuburbOutline } from "../lib/suburbs";
 import { newMilestones, type Milestone } from "../lib/milestones";
@@ -171,7 +172,7 @@ async function placesAt([lng, lat]: LngLat, token: string): Promise<DiscoveredPl
  * reckoning), keeps it in a file per profile, draws the fog over everywhere else, and announces newly discovered places.
  * Recording carries on while the fog is hidden, so turning it back on never loses progress.
  */
-export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoaded: boolean, profileId: string, fogOn: boolean, token: string | undefined, routeSource: React.RefObject<() => LngLat[] | null>, puckSource: React.RefObject<() => LngLat | null>, puckFogRef: React.RefObject<number>) {
+export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoaded: boolean, profileId: string, fogOn: boolean, heatmapOn: boolean, token: string | undefined, routeSource: React.RefObject<() => LngLat[] | null>, puckSource: React.RefObject<() => LngLat | null>, puckFogRef: React.RefObject<number>) {
 	const explorerRef = useRef<Explorer | null>(null);
 	const fogRef = useRef<FogLayer | null>(null);
 	if (!fogRef.current) fogRef.current = new FogLayer();
@@ -181,6 +182,10 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	fogRef.current.puckSource = () => puckSource.current?.() ?? null;
 	fogRef.current.onPuckFog = amount => { puckFogRef.current = amount; };
 	const queued = useRef<{ pos: LngLat; time: number }[]>([]);
+	const pendingSeedTracks = useRef<readonly (readonly number[])[] | null>(null);
+	const heatmapOnRef = useRef(heatmapOn);
+	heatmapOnRef.current = heatmapOn;
+	const heatmapTimer = useRef<number | undefined>(undefined);
 	const dirty = useRef(false);
 	const [stats, setStats] = useState<ExploreStats | null>(null);
 	const [notices, setNotices] = useState<DiscoveryNotice[]>([]);
@@ -267,11 +272,24 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		} catch { state.failedAt = Date.now(); keepForLater("suburbs", pos); return false; } finally { state.busy = false; }
 	}, [visitSuburb, keepForLater]);
 
+	const refreshHeatmap = useCallback((now = false) => {
+		const run = () => {
+			heatmapTimer.current = undefined;
+			const map = mapRef.current;
+			const explorer = explorerRef.current;
+			if (!map || !heatmapOnRef.current || !explorer) return;
+			applyHeatmapLayer(map, buildHeatmapGeoJson(explorer.heat, explorer.cells), true);
+		};
+		if (now) { window.clearTimeout(heatmapTimer.current); run(); }
+		else if (heatmapTimer.current === undefined) heatmapTimer.current = window.setTimeout(run, 4000);
+	}, [mapRef]);
+
 	const apply = useCallback((pos: LngLat, time: number) => {
 		const explorer = explorerRef.current!;
 		const result = explorer.addFix(pos, time);
 		// The fog clears outward from the car.
 		if (result.added.length) { fogRef.current!.addCells(result.added, true, pos); dirty.current = true; labelsDirty.current = true; refreshStats(); }
+		if (result.heatChanged) { dirty.current = true; if (heatmapOnRef.current) refreshHeatmap(); }
 		if (result.loop) {
 			const map = mapRef.current;
 			const name = map ? nameInside(map, result.loop.ring) : null;
@@ -296,7 +314,7 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 				refreshStats();
 			}).catch(() => { keepForLater("places", pos); }).finally(() => { if (lookup.current) lookup.current.busy = false; });
 		}
-	}, [announce, keepForLater, lookUpSuburb, mapRef, refreshStats, token, visitSuburb]);
+	}, [announce, keepForLater, lookUpSuburb, mapRef, refreshHeatmap, refreshStats, token, visitSuburb]);
 
 	// Catching up: spots passed with no signal are looked up a few at a time once there is signal again. What they turn up is
 	// announced as found while offline, and milestones it completes follow as usual.
@@ -360,6 +378,11 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 				}
 				fogRef.current!.setCells(explorerRef.current!.cells);
 				for (const fix of queued.current.splice(0)) apply(fix.pos, fix.time);
+				if (pendingSeedTracks.current && explorerRef.current!.seedHeatFromTracks(pendingSeedTracks.current)) {
+					dirty.current = true;
+				}
+				pendingSeedTracks.current = null;
+				if (heatmapOnRef.current) refreshHeatmap(true);
 				loadOutlines();
 				refreshStats(true);
 				if (readable) void backfill();
@@ -393,6 +416,7 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 			save();
 			window.clearInterval(timer);
 			window.clearTimeout(statsTimer.current);
+			window.clearTimeout(heatmapTimer.current);
 			window.removeEventListener("beforeunload", saveNow);
 			document.removeEventListener("visibilitychange", onHide);
 		};
@@ -486,6 +510,36 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		};
 	}, [mapRef, mapLoaded, fogOn]);
 
+	// Show or hide the travel heat map layer.
+	useEffect(() => {
+		const map = mapRef.current;
+		if (!map || !mapLoaded) return;
+		const ensure = () => {
+			if (!heatmapOn) { removeHeatmapLayer(map); return; }
+			const explorer = explorerRef.current;
+			if (!explorer || !map.isStyleLoaded()) return;
+			applyHeatmapLayer(map, buildHeatmapGeoJson(explorer.heat, explorer.cells), true);
+		};
+		ensure();
+		const events = ["style.load", "styledata", "idle"] as const;
+		for (const event of events) map.on(event, ensure);
+		return () => {
+			for (const event of events) map.off(event, ensure);
+			window.clearTimeout(heatmapTimer.current);
+			heatmapTimer.current = undefined;
+			removeHeatmapLayer(map);
+		};
+	}, [mapRef, mapLoaded, heatmapOn]);
+
+	const seedHeat = useCallback((tracks: readonly (readonly number[])[]) => {
+		const explorer = explorerRef.current;
+		if (!explorer) { pendingSeedTracks.current = tracks; return; }
+		if (explorer.seedHeatFromTracks(tracks)) {
+			dirty.current = true;
+			if (heatmapOnRef.current) refreshHeatmap(true);
+		}
+	}, [refreshHeatmap]);
+
 	// Lets the dev tools drive the explorer without a GPS receiver; never in packaged builds.
 	useEffect(() => {
 		if (process.env.NODE_ENV === "production") return;
@@ -497,19 +551,20 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		if (!explorer) return;
 		explorer.reset();
 		fogRef.current!.setCells([]);
+		if (heatmapOnRef.current) refreshHeatmap(true);
 		lookup.current = null;
 		dirty.current = true;
 		// Cleared on purpose: no backup of the old map is kept for this one.
 		save(true);
 		refreshStats(true);
-	}, [save, refreshStats]);
+	}, [save, refreshHeatmap, refreshStats]);
 
 	const shareAround = useCallback((center: LngLat, radiusM: number) => explorerRef.current?.shareAround(center, radiusM) ?? 0, []);
 	const dismissNotice = useCallback((key: string) => setNotices(list => list.filter(item => item.key !== key)), []);
 
 	// For the phone (see useFogSync). Nothing while the saved map is unread.
-	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}` : null; }, [profileId]);
-	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells } = explorer.toJSON(); return { v, cells }; }, []);
+	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${explorer.heatTotal}` : null; }, [profileId]);
+	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat } = explorer.toJSON(); return heat ? { v, cells, heat } : { v, cells }; }, []);
 
-	return { recordFix, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
+	return { recordFix, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
 }

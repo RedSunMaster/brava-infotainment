@@ -11,6 +11,7 @@ async function compile(name, links = {}) {
 }
 const explorationUrl = await compile("exploration");
 const { Explorer, toCellSpace, cellKey, REVEAL_RADIUS_M, metersPerCell } = await import(explorationUrl);
+const { buildHeatmapGeoJson, heatmapBounds } = await import(await compile("heatmapLayer", { exploration: explorationUrl }));
 const { outlineFromNominatim, contains, cellsInside, shareExplored, FULLY_EXPLORED } = await import(await compile("suburbs", { exploration: explorationUrl }));
 const { newMilestones } = await import(await compile("milestones"));
 
@@ -264,4 +265,69 @@ test("milestones and suburbs are saved, and a map from before them is marked for
 	delete old.milestones;
 	assert.equal(Explorer.fromJSON(old).milestonesKnown, false);
 	assert.deepEqual(explorer.reach([{ id: "area:1", title: "", kind: "area", at: 9 }, { id: "area:2", title: "", kind: "area", at: 9 }]).map(m => m.id), ["area:2"]);
+});
+
+test("travel heat counts passes along driven roads, resists traffic creep, and round-trips through JSON", () => {
+	const explorer = new Explorer();
+	drive(explorer, [[0, 0], [500, 0]], 20, 0);
+	const [midX, midY] = toCellSpace(at(250, 0));
+	const midKey = cellKey(Math.floor(midX), Math.floor(midY));
+	assert.equal(explorer.heat.get(midKey), 1);
+
+	// Creeping back and forth within the cooldown window does not inflate the cell's heat.
+	const [endX, endY] = toCellSpace(at(500, 0));
+	const endKey = cellKey(Math.floor(endX), Math.floor(endY));
+	assert.equal(explorer.heat.get(endKey), 1);
+	for (let i = 1; i <= 4; i++) explorer.addFix(at(i % 2 ? 490 : 500, 0), 50_000 + i * 1000);
+	assert.equal(explorer.heat.get(endKey), 1);
+
+	// Driving the same road again on a second drive increments heat to 2.
+	explorer.endDrive();
+	drive(explorer, [[0, 0], [500, 0]], 20, 1_000_000);
+	assert.equal(explorer.heat.get(midKey), 2);
+
+	// Off-road cells inside the 50 m reveal radius are explored, but carry no road heat.
+	const [offX, offY] = toCellSpace(at(250, 40));
+	const offKey = cellKey(Math.floor(offX), Math.floor(offY));
+	assert.ok(explorer.cells.has(offKey));
+	assert.equal(explorer.heat.has(offKey), false);
+
+	// Round-trip through JSON and merge preserves counts.
+	const copy = Explorer.fromJSON(JSON.parse(JSON.stringify(explorer.toJSON())));
+	assert.equal(copy.heat.get(midKey), 2);
+	assert.equal(copy.heatTotal, explorer.heatTotal);
+	const merged = new Explorer();
+	merged.merge(copy);
+	merged.merge(explorer);
+	assert.equal(merged.heat.get(midKey), 4);
+	merged.reset();
+	assert.equal(merged.heat.size, 0);
+	assert.equal(merged.heatTotal, 0);
+});
+
+test("seedHeatFromTracks backfills existing trip tracks once and buildHeatmapGeoJson weights repeated routes higher", () => {
+	const explorer = new Explorer();
+	const track = [...at(0, 0), 0, ...at(200, 0), 10, ...at(400, 0), 20];
+	const sideTrack = [...at(0, 200), 0, ...at(200, 200), 10];
+	assert.equal(explorer.seedHeatFromTracks([track, track, track, sideTrack]), true);
+	// Calling again is a no-op once heat exists.
+	assert.equal(explorer.seedHeatFromTracks([track]), false);
+
+	const [hotX, hotY] = toCellSpace(at(200, 0));
+	const [coolX, coolY] = toCellSpace(at(100, 200));
+	assert.equal(explorer.heat.get(cellKey(Math.floor(hotX), Math.floor(hotY))), 3);
+	assert.equal(explorer.heat.get(cellKey(Math.floor(coolX), Math.floor(coolY))), 1);
+
+	const geojson = buildHeatmapGeoJson(explorer.heat, explorer.cells);
+	assert.equal(geojson.features.length, explorer.heat.size);
+	const weights = geojson.features.map(f => f.properties.w);
+	assert.ok(Math.max(...weights) > Math.min(...weights), "repeated route should have higher weight than single-pass route");
+
+	const bounds = heatmapBounds(explorer.heat, explorer.cells);
+	assert.ok(bounds && bounds[2] > bounds[0] && bounds[3] > bounds[1]);
+
+	// Falls back to explored cells when heat is empty.
+	const fallbackOnly = buildHeatmapGeoJson(new Map(), new Set([cellKey(Math.floor(hotX), Math.floor(hotY))]));
+	assert.equal(fallbackOnly.features.length, 1);
+	assert.equal(fallbackOnly.features[0].properties.w, 0.25);
 });

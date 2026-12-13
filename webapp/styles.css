@@ -55,7 +55,7 @@ body:has(#main:not([hidden])), body:has(#watch:not([hidden])) { overflow: hidden
 #map-area { position: relative; flex: 1; min-height: 160px; }
 /* A held finger drops a pin, so it must not also select text or open the phone's own menu. */
 #map { position: absolute; inset: 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-#fog { position: absolute; left: 12px; top: calc(12px + env(safe-area-inset-top)); }
+.map-chips { position: absolute; left: 12px; top: calc(12px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100% - 68px); }
 .chip { flex: none; min-height: 40px; border-radius: 20px; font-size: 14px; }
 #status { position: absolute; left: 12px; right: 12px; bottom: 36px; margin: 0; padding: 10px 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
 #sheet { flex: 0 1 auto; max-height: 62%; overflow: auto; padding: 16px; background: var(--paper); border-top: 1px solid var(--line); }

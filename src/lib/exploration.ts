@@ -28,6 +28,9 @@ const CLOSE_M = 35;
 const MIN_LOOP_LENGTH_M = 300;
 /** After a loop fills, driving on this far before the next one can close (the same closure is not found again). */
 const LOOP_COOLDOWN_M = 120;
+/** Distance driven before the same road cell can be counted again on the same drive (stops slow traffic inflating heat). */
+const HEAT_COOLDOWN_M = 150;
+const MAX_HEAT_COUNT = 65_535;
 /** Fixes closer together than this are the car standing still. */
 const MIN_STEP_M = 8;
 /** A longer jump (or a longer silence) is a GPS gap: the two ends are not joined up. */
@@ -140,6 +143,8 @@ export interface DiscoveredPlace {
 export interface FixResult {
 	/** Cells uncovered by this fix (line of sight and any loop). */
 	added: number[];
+	/** True when this fix incremented at least one cell's travel heat count. */
+	heatChanged?: boolean;
 	/** Set when this fix closed a loop that uncovered something. */
 	loop?: { ring: LngLat[]; centroid: LngLat; areaM2: number; added: number[] };
 }
@@ -160,12 +165,18 @@ export interface SavedExploration {
 	milestones?: Milestone[];
 	/** Suburbs driven in that have an outline (the outlines themselves are kept separately, shared by all profiles). */
 	suburbs?: VisitedSuburb[];
+	/** Travel heat counts: sorted cell keys stored as interleaved [deltaKey, count, ...]. */
+	heat?: number[];
 }
 
 export interface VisitedSuburb { id: string; name: string; at: number }
 
 export class Explorer {
 	readonly cells = new Set<number>();
+	/** How many passes the car has made through each driven road cell (for the travel heat map). */
+	readonly heat = new Map<number, number>();
+	/** Sum of all heat counts; used to detect changes cheaply. */
+	heatTotal = 0;
 	/** Explored ground, in square metres. */
 	areaM2 = 0;
 	/** Everything driven with a GPS fix since recording began. */
@@ -183,6 +194,8 @@ export class Explorer {
 	/** Distance driven since this drive last uncovered anything; credited as new road once it does. */
 	private sinceNew = 0;
 	private loopCooldownUntil = 0;
+	/** Where along the current drive each road cell was last counted for heat. */
+	private heatCooldown = new Map<number, number>();
 
 	/** Records one real GPS fix. */
 	addFix(pos: LngLat, time = Date.now()): FixResult {
@@ -200,10 +213,11 @@ export class Explorer {
 		}
 		const previous = this.track[this.track.length - 1];
 		this.lastTime = time;
+		const step = previous ? distanceM(previous.pos, pos) : 0;
+		const point: TrackPoint = { pos, x, y, along: previous ? previous.along + step : 0 };
 		if (previous) {
-			const step = distanceM(previous.pos, pos);
 			this.distanceM += step;
-			this.reveal(previous, { pos, x, y, along: 0 }, added);
+			this.reveal(previous, point, added);
 			// On a new road every few metres uncovers more ground ahead; on a known road nothing does. Cells are bigger
 			// than one step, so a step that adds nothing still counts if the next one or two do.
 			this.sinceNew += step;
@@ -211,18 +225,69 @@ export class Explorer {
 			else if (this.sinceNew > 3 * metersPerCell(pos[1])) this.sinceNew = 0;
 		} else {
 			this.sinceNew = 0;
-			this.reveal({ pos, x, y, along: 0 }, { pos, x, y, along: 0 }, added);
+			this.reveal(point, point, added);
 		}
-		const point: TrackPoint = { pos, x, y, along: previous ? previous.along + distanceM(previous.pos, pos) : 0 };
+		const heatChanged = this.recordHeat(previous ?? point, point, point.along);
 		this.track.push(point);
 		const loop = this.closeLoop(point);
 		if (loop) added.push(...loop.added);
 		while (this.track.length > 2 && point.along - this.track[0].along > MAX_TRACK_M) this.track.shift();
-		return loop ? { added, loop } : { added };
+		return loop ? { added, heatChanged, loop } : { added, heatChanged };
 	}
 
 	/** Forgets the drive in progress (so a loop never joins two separate drives). */
-	endDrive(): void { this.track = []; this.loopCooldownUntil = 0; }
+	endDrive(): void { this.track = []; this.loopCooldownUntil = 0; this.heatCooldown.clear(); }
+
+	/** Increments travel heat for a road cell. */
+	addHeat(key: number, count = 1): boolean {
+		if (!Number.isSafeInteger(key) || key < 0 || key >= CELLS * CELLS || count <= 0) return false;
+		const before = this.heat.get(key) ?? 0;
+		const after = Math.min(MAX_HEAT_COUNT, before + count);
+		if (after === before) return false;
+		this.heat.set(key, after);
+		this.heatTotal += after - before;
+		return true;
+	}
+
+	/** Backfills travel heat from saved trip tracks when no heat has been recorded yet. */
+	seedHeatFromTracks(tracks: readonly (readonly number[])[]): boolean {
+		if (this.heat.size > 0) return false;
+		for (const track of tracks) {
+			if (track.length < 6) continue;
+			const seen = new Set<number>();
+			let prev: [number, number] | null = null;
+			for (let i = 0; i + 1 < track.length; i += 3) {
+				const lng = track[i], lat = track[i + 1];
+				if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+				const curr = toCellSpace([lng, lat]);
+				const [ax, ay] = prev ?? curr;
+				const [bx, by] = curr;
+				const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) * 2));
+				for (let s = 0; s <= steps; s++) {
+					const t = s / steps;
+					const key = cellKey(Math.floor(ax + (bx - ax) * t), Math.floor(ay + (by - ay) * t));
+					if (!seen.has(key)) { seen.add(key); this.addHeat(key, 1); }
+				}
+				prev = curr;
+			}
+		}
+		return this.heat.size > 0;
+	}
+
+	/** Records one pass for each road cell crossed by segment a→b, ignoring cells counted recently on this drive. */
+	private recordHeat(a: TrackPoint, b: TrackPoint, along: number): boolean {
+		const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 2));
+		let changed = false;
+		for (let s = 0; s <= steps; s++) {
+			const t = s / steps;
+			const key = cellKey(Math.floor(a.x + (b.x - a.x) * t), Math.floor(a.y + (b.y - a.y) * t));
+			const last = this.heatCooldown.get(key);
+			if (last !== undefined && along - last < HEAT_COOLDOWN_M) continue;
+			this.heatCooldown.set(key, along);
+			if (this.addHeat(key, 1)) changed = true;
+		}
+		return changed;
+	}
 
 	/** Marks a cell as explored. True when it was new. */
 	add(key: number): boolean {
@@ -322,6 +387,9 @@ export class Explorer {
 
 	reset(): void {
 		this.cells.clear();
+		this.heat.clear();
+		this.heatTotal = 0;
+		this.heatCooldown.clear();
 		this.areaM2 = 0;
 		this.distanceM = 0;
 		this.newDistanceM = 0;
@@ -337,7 +405,16 @@ export class Explorer {
 	toJSON(): SavedExploration {
 		const sorted = [...this.cells].sort((a, b) => a - b);
 		const deltas = sorted.map((key, i) => (i === 0 ? key : key - sorted[i - 1]));
-		return { v: SAVE_VERSION, cells: deltas, distanceM: this.distanceM, newDistanceM: this.newDistanceM, places: this.places, startedAt: this.startedAt, milestones: this.milestones, suburbs: this.suburbs };
+		let heat: number[] | undefined;
+		if (this.heat.size > 0) {
+			const keys = [...this.heat.keys()].sort((a, b) => a - b);
+			heat = new Array<number>(keys.length * 2);
+			for (let i = 0; i < keys.length; i++) {
+				heat[i * 2] = i === 0 ? keys[i] : keys[i] - keys[i - 1];
+				heat[i * 2 + 1] = this.heat.get(keys[i])!;
+			}
+		}
+		return { v: SAVE_VERSION, cells: deltas, distanceM: this.distanceM, newDistanceM: this.newDistanceM, places: this.places, startedAt: this.startedAt, milestones: this.milestones, suburbs: this.suburbs, ...(heat ? { heat } : {}) };
 	}
 
 	/** Whether saved data is a map this version can read (anything else must never be saved over). */
@@ -349,6 +426,7 @@ export class Explorer {
 	/** Adds everything another explorer has (explored while the saved map could not be read) into this one. */
 	merge(other: Explorer): void {
 		for (const key of other.cells) this.add(key);
+		for (const [key, count] of other.heat) this.addHeat(key, count);
 		this.distanceM += other.distanceM;
 		this.newDistanceM += other.newDistanceM;
 		for (const place of other.places) this.discover(place);
@@ -386,6 +464,16 @@ export class Explorer {
 		} else explorer.milestonesKnown = false;
 		if (Array.isArray(saved.suburbs)) {
 			explorer.suburbs = saved.suburbs.filter((item): item is VisitedSuburb => !!item && typeof item.id === "string" && typeof item.name === "string" && typeof item.at === "number");
+		}
+		if (Array.isArray(saved.heat) && saved.heat.length >= 2) {
+			let key = 0;
+			for (let i = 0; i + 1 < saved.heat.length; i += 2) {
+				const delta = saved.heat[i], count = saved.heat[i + 1];
+				if (!Number.isSafeInteger(delta) || delta < 0 || !Number.isSafeInteger(count) || count <= 0) break;
+				key += delta;
+				if (key >= CELLS * CELLS) break;
+				explorer.addHeat(key, count);
+			}
 		}
 		return explorer;
 	}

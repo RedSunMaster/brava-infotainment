@@ -13,6 +13,8 @@ import { SENT_KEY, sendTracker } from "./send";
 import type { CarStats } from "../src/lib/carStats";
 import { shuttleLayer, type CarPosition } from "./shuttle";
 import { fogView } from "./fog";
+import { heatmapView } from "./heatmap";
+import { HEATMAP_KEY } from "../src/lib/heatmapLayer";
 import { setupPairing } from "./pairing";
 import { leaderboard, music, notifications, replay, stopNotifications, stopReplay, type SharedTrip } from "./extras";
 import { liveShare, savedPlaces, stopList, STOPS_KEY, walkUrl } from "./journey";
@@ -69,7 +71,10 @@ function startMap() {
 	marker = new mapboxgl.Marker({ color: "#ffa032" });
 	mapRef = map;
 	followCar(map);
-	map.once("load", () => fogView(map, api, say, $<HTMLButtonElement>("fog")));
+	map.once("load", () => {
+		fogView(map, api, say, $<HTMLButtonElement>("fog"));
+		heatmapView(map, api, say, $<HTMLButtonElement>("heatmap"), $<HTMLButtonElement>("setting-heatmap"));
+	});
 
 	showPlace = (place) => {
 		chosen = place;
@@ -453,7 +458,7 @@ $("unpair-no").addEventListener("click", () => confirmUnpair(false));
 $("unpair-yes").addEventListener("click", async () => {
 	await stopNotifications(api).catch((): void => undefined);
 	// Nothing about this car stays behind for the next one.
-	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY]) localStorage.removeItem(key);
+	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY, HEATMAP_KEY]) localStorage.removeItem(key);
 	location.reload();
 });
 

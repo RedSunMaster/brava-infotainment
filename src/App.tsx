@@ -72,6 +72,7 @@ import { readSavedPlaces, savePlace, setPlaceMarker, defaultMarker, type PlaceTa
 import { readFavourites, addFavourite, removeFavourite, setFavouriteMarker, nextMarker } from "./lib/favourites";
 import { useRouteHazards } from "./hooks/useRouteHazards";
 import { useExploration } from "./hooks/useExploration";
+import { HEATMAP_KEY } from "./lib/heatmapLayer";
 import { useDrives } from "./hooks/useDrives";
 import { useFreeDriveLimit } from "./hooks/useFreeDriveLimit";
 import { useOnline } from "./hooks/useOnline";
@@ -408,7 +409,8 @@ export default function App() {
 	// The car (set once usePositionPuck below exists), and how much fog covers it on screen: it then shows as an outline.
 	const fogPuckRef = useRef<() => [number, number] | null>(() => null);
 	const puckFogRef = useRef(0);
-	const explore = useExploration(mapRef, mapLoaded, activeProfile.id, fogOn, process.env.MAPBOX_TOKEN, fogRouteRef, fogPuckRef, puckFogRef);
+	const [showHeatmap, setShowHeatmap] = usePersistentState(HEATMAP_KEY, false, isBool);
+	const explore = useExploration(mapRef, mapLoaded, activeProfile.id, fogOn, showHeatmap, process.env.MAPBOX_TOKEN, fogRouteRef, fogPuckRef, puckFogRef);
 	const [pacmanGhosts, setPacmanGhosts] = usePersistentState(PACMAN_GHOSTS_KEY, true, isBool);
 	const [pacmanSound, setPacmanSound] = usePersistentState<"off" | "quiet" | "normal">(PACMAN_SOUND_KEY, "normal", isSoundSetting);
 	const pacman = usePacman(mapRef, mapLoaded, activeProfile.id, gameMode === "pacman", pacmanRegrow, fogPuckRef, pacmanGhosts, pacmanSound);
@@ -420,6 +422,12 @@ export default function App() {
 	const driveDestinationRef = useRef<() => [number, number] | null>(() => navDestRef.current);
 	const [smoothHud, setSmoothHud] = usePersistentState("brava-smooth-hud", true, isBool);
 	const drives = useDrives(mapRef, mapLoaded, activeProfile.id, gameMode === "ghost", driveLimitRef, driveDestinationRef);
+	const exploreSeedHeat = explore.seedHeat;
+	useEffect(() => {
+		if (!drives.loaded) return;
+		const tracks = drives.trips.flatMap(trip => trip.track ? [trip.track] : []);
+		if (tracks.length) exploreSeedHeat(tracks);
+	}, [drives.loaded, drives.trips, exploreSeedHeat]);
 	const exploreFix = explore.recordFix, pacmanFix = pacman.recordFix, driveFix = drives.recordFix;
 	/** Real fixes also feed the speed-limit lookup used when no route gives the limit (set up with the speed signs below). */
 	const freeLimitFixRef = useRef<(pos: [number, number]) => void>(() => undefined);
@@ -1371,6 +1379,8 @@ export default function App() {
 					onStopCategoryChange={setStopCategory}
 					showTraffic={showTraffic}
 					onShowTrafficChange={setShowTraffic}
+					showHeatmap={showHeatmap}
+					onShowHeatmapChange={setShowHeatmap}
 					onRoutePreferencesChange={setRoutePreferences}
                     panel={openPanel === "search" || openPanel === "settings" ? openPanel : null}
                     setPanel={setOpenPanel}

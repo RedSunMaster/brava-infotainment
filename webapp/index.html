@@ -47,7 +47,10 @@
 		<section id="home-view">
 			<div id="map-area">
 				<div id="map"></div>
-				<button id="fog" class="chip" aria-pressed="false" hidden>Fog of War</button>
+				<div class="map-chips">
+					<button id="fog" class="chip" aria-pressed="false" hidden>Fog of War</button>
+					<button id="heatmap" class="chip" aria-pressed="false" hidden>Heat map</button>
+				</div>
 				<p id="status" role="status" hidden></p>
 			</div>
 			<div id="sheet">
@@ -128,6 +131,11 @@
 
 		<section id="settings-view" class="page" hidden>
 			<header><svg id="settings-title"></svg></header>
+			<article>
+				<h2>Map</h2>
+				<p class="muted">Highlight the roads you travel most on the home map, from cool blue to hot red.</p>
+				<button id="setting-heatmap" type="button" aria-pressed="false">Travel heat map: Off</button>
+			</article>
 			<article>
 				<h2>This phone</h2>
 				<p id="profile" class="muted"></p>

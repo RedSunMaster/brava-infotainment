@@ -181,6 +181,8 @@ interface Props {
 	stopCategory?: string | null;
 	onStopCategoryChange?: (category: string | null) => void;
 	onShowTrafficChange?: (value: boolean) => void;
+	showHeatmap?: boolean;
+	onShowHeatmapChange?: (value: boolean) => void;
 	onRoutePreferencesChange?: (values: RoutePreference[]) => void;
 	route?: [number, number][];
 	/** The app's own view of the GPS, shown beside gpsd's details in Settings → GPS. */
@@ -220,6 +222,7 @@ export default function MapControls({
 	onTestVoice, onTestAlert, onTestMessage,
 	routePreferences = [], onRoutePreferencesChange,
 	showTraffic = true, onShowTrafficChange,
+	showHeatmap = false, onShowHeatmapChange,
 	stopCategory, onStopCategoryChange,
 	route,
 	gpsStatus = "disconnected",
@@ -376,6 +379,9 @@ export default function MapControls({
 							{tab === "drive" && <>
 								{onShowTrafficChange && <Section title="Live traffic" hint="Orange and red roads show slow and heavy traffic.">
 									<Options<boolean> label="Live traffic" columns={2} value={showTraffic} onChange={onShowTrafficChange} items={[[true, "Show"], [false, "Hide"]] as const} />
+								</Section>}
+								{onShowHeatmapChange && <Section title="Travel heat map" hint="Highlights the roads you drive most, from cool blue on occasional trips to hot red on your regular routes.">
+									<Options<boolean> label="Travel heat map" columns={2} value={showHeatmap} onChange={onShowHeatmapChange} items={[[true, "Show"], [false, "Hide"]] as const} />
 								</Section>}
 								{onRoutePreferencesChange && <Section title="Avoid on routes" hint="Applies to new Mapbox routes.">
 									<Box role="group" aria-label="Route preferences" sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1 }}>{([["toll", "Tolls"], ["ferry", "Ferries"], ["unpaved", "Unpaved"]] as const).map(([value, label]) => <DriveButton key={value} className="settings-option" disabled={isDriving} aria-pressed={routePreferences.includes(value)} variant={routePreferences.includes(value) ? "contained" : "outlined"} onClick={() => onRoutePreferencesChange(routePreferences.includes(value) ? routePreferences.filter(item => item !== value) : [...routePreferences, value])}>{label}</DriveButton>)}</Box>
