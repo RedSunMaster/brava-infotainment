@@ -18,3 +18,11 @@ export function advance<T>(queue: T[], list: T[], repeat: RepeatMode, shuffle: b
 	const [track, ...rest] = source;
 	return { track: track ?? null, queue: rest };
 }
+
+/** The song before `current` in the list, for going back when nothing has been played before it. Shuffled playback has no such order. */
+export function preceding<T extends { path: string }>(list: T[], current: T, repeat: RepeatMode, shuffle: boolean): T | null {
+	if (shuffle) return null;
+	const index = list.findIndex(track => track.path === current.path);
+	if (index > 0) return list[index - 1];
+	return index === 0 && repeat === "all" && list.length > 1 ? list[list.length - 1] : null;
+}

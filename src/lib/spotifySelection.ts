@@ -3,6 +3,35 @@ export function restartsSong(progressMs: number | undefined): boolean {
  return (progressMs ?? 0) > 3000;
 }
 
+/**
+ * Spotify can move to another song and not play it, while still reporting it as playing. So once the new song is loaded it
+ * is paused and started again, and then watched until the player agrees that it is playing.
+ */
+export async function playAfterSkip(options: {
+ /** The song being left; leave out when staying on the same song, which only needs to be playing. */
+ from?: string;
+ /** Null when the player cannot say (still loading, or out of reach). */
+ read: () => Promise<{ id: string; paused: boolean } | null>;
+ pause: () => Promise<unknown>;
+ resume: () => Promise<unknown>;
+ wait: () => Promise<void>;
+}): Promise<void> {
+ if (options.from !== undefined) for (let attempt = 0; attempt < 8; attempt++) {
+  await options.wait();
+  const state = await options.read();
+  if (!state || state.id === options.from) continue;
+  if (!state.paused) await options.pause();
+  await options.resume();
+  break;
+ }
+ for (let attempt = 0; attempt < 4; attempt++) {
+  await options.wait();
+  const state = await options.read();
+  if (state && !state.paused) return;
+  if (state) await options.resume();
+ }
+}
+
 /** Load all saved tracks, including pages that have not been opened in the library. */
 export async function loadLikedUris(fetchPage: (offset: number) => Promise<{ items: any[]; next: string | null } | null>): Promise<string[]> {
  const uris: string[] = [];

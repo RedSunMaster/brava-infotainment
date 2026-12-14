@@ -11,6 +11,7 @@ import ChevronRightRounded from "@mui/icons-material/ChevronRightRounded";
 import VolumeUpRounded from "@mui/icons-material/VolumeUpRounded";
 import PauseRounded from "@mui/icons-material/PauseRounded";
 import PlayArrowRounded from "@mui/icons-material/PlayArrowRounded";
+import SkipPreviousRounded from "@mui/icons-material/SkipPreviousRounded";
 import SkipNextRounded from "@mui/icons-material/SkipNextRounded";
 import WarningAmberRounded from "@mui/icons-material/WarningAmberRounded";
 import MusicNoteRounded from "@mui/icons-material/MusicNoteRounded";
@@ -391,6 +392,7 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
    {canPlay ? <>
     {music.now?.art && <Box component="img" src={music.now.art} alt="" sx={{ width: 88, height: 88, objectFit: "cover", borderRadius: 2, flexShrink: 0 }} />}
     <DriveButton color="inherit" aria-label="Expand music player" onClick={() => { hideKeyboard(); setTab(tab === "media" ? null : "media"); }} sx={{ flex: "1 1 auto", minWidth: 0, justifyContent: "flex-start", textAlign: "left", py: 0.5 }}><Box sx={{ minWidth: 0, width: "100%", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 0.25 }}><Marquee sx={{ fontSize: 32, fontWeight: 800, lineHeight: 1.2 }}>{music.now?.title ?? "Music"}</Marquee><Marquee sx={{ fontSize: 26, fontWeight: 500, lineHeight: 1.2, color: "text.secondary" }}>{music.now ? music.now.artists || "On this car" : "No active playback"}</Marquee></Box></DriveButton>
+    <DriveButton color="inherit" disabled={!music.now} aria-label="Previous track" onClick={() => mediaAction(music.previous)}><SkipPreviousRounded /></DriveButton>
     <DriveButton color="inherit" aria-label={playing ? "Pause music" : "Play music"} onClick={() => mediaAction(playing ? music.pause : music.play)}>{playing ? <PauseRounded /> : <PlayArrowRounded />}</DriveButton>
     <DriveButton color="inherit" disabled={!music.canNext} aria-label="Next track" onClick={() => mediaAction(music.next)}><SkipNextRounded /></DriveButton>
     <Box sx={{ width: "1px", alignSelf: "stretch", my: 1.5, bgcolor: "divider", mx: 0.5 }} />

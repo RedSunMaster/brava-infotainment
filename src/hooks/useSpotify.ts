@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { masterVolume } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
-import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong } from "../lib/spotifySelection";
+import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong, playAfterSkip } from "../lib/spotifySelection";
 import { isLeftover, pastPlayerIds, rememberPlayerId } from "../lib/spotifyLeftover";
 import { jumpMethod, skipsTo, splitQueue, stepToQueued } from "../lib/queueSplit";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
@@ -877,16 +877,29 @@ export function useSpotify(): UseSpotifyReturn {
 	const previous = useCallback(async () => {
 		// As in Spotify itself: part-way into a song this starts it again; right at the start it goes back one.
 		const state = playerRef.current ? await playerRef.current.getCurrentState().catch((): null => null) : null;
-		if (restartsSong(state ? state.position : track?.progressMs)) {
+		const restart = restartsSong(state ? state.position : track?.progressMs);
+		const from: string | undefined = state ? state.track_window?.current_track?.id : track?.id;
+		if (restart) {
 			if (state) await playerRef.current!.seek(0);
 			else await spotifyFetch("/me/player/seek?position_ms=0", "PUT");
 			setTrack((t) => t && { ...t, progressMs: 0 });
 		} else if (state) await playerRef.current!.previousTrack();
 		else await spotifyFetch("/me/player/previous", "POST");
-		setTimeout(() => {
-			void fetchPlayback().catch(() => setTrack(null));
-		}, state ? 250 : 600);
-	}, [spotifyFetch, fetchPlayback, track?.progressMs]);
+		// Previous always ends with the song playing.
+		await playAfterSkip({
+			from: restart ? undefined : from,
+			read: state
+				? async () => {
+					const now = await playerRef.current?.getCurrentState().catch((): null => null);
+					return now && !now.loading ? { id: now.track_window?.current_track?.id, paused: now.paused } : null;
+				}
+				: async () => { const data = await spotifyFetch("/me/player"); return data?.item ? { id: data.item.id, paused: !data.is_playing } : null; },
+			pause: state ? async () => { await playerRef.current?.pause(); } : () => spotifyFetch("/me/player/pause", "PUT"),
+			resume: state ? async () => { await playerRef.current?.resume(); } : () => spotifyFetch("/me/player/play", "PUT"),
+			wait: () => new Promise<void>(resolve => setTimeout(resolve, state ? 250 : 600)),
+		});
+		void fetchPlayback().catch(() => setTrack(null));
+	}, [spotifyFetch, fetchPlayback, track?.progressMs, track?.id]);
 
 	const seek = useCallback(async (positionMs: number) => {
 		const max = track?.durationMs ?? positionMs;

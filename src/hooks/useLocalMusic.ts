@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpotifyQueueItem } from "./useSpotify";
-import { advance, nextRepeat, shuffled, upcoming, type RepeatMode } from "../lib/localQueue";
+import { advance, nextRepeat, preceding, shuffled, upcoming, type RepeatMode } from "../lib/localQueue";
 import { sameSource, syncDownloads, type DiskDownload, type DownloadSource } from "../lib/offlineLibrary";
 
 export interface LocalTrack { path: string; name: string }
@@ -121,11 +121,13 @@ export function useLocalMusic(volume: number) {
   if (currentRef.current) history.current = [...history.current.slice(-199), currentRef.current];
   updateQueue(step.queue); await start(step.track);
  }, [start]);
- // Restarts the song after a few seconds, otherwise goes back one.
+ // Restarts the song after a few seconds, otherwise goes back one: to the song played before it, or with none (a song picked
+ // partway down a playlist) to the one above it in the list.
  const previous = async () => {
   const player = audio.current; if (!player || !currentRef.current) return;
-  const last = history.current[history.current.length - 1];
-  if (player.currentTime > 3 || !last) { if (!player.src) { await start(currentRef.current); return; } player.currentTime = 0; setProgress(0); return; }
+  const played = history.current[history.current.length - 1];
+  const last = played ?? preceding(listRef.current, currentRef.current, repeatRef.current, shuffleRef.current);
+  if (player.currentTime > 3 || !last) { if (!player.src) { await start(currentRef.current); return; } player.currentTime = 0; setProgress(0); await play(); return; }
   history.current = history.current.slice(0, -1);
   updateQueue([currentRef.current, ...queueRef.current]); await start(last);
  };
