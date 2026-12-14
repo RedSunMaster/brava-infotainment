@@ -18,12 +18,14 @@ const LIST = 20;
  * (`name`), so the phone can say "Home → Countdown Hornby" and send the car there again. Trip tracks are shared only when
  * the driver turns that on (`sharedTracks`), and explored cells never leave the car.
  */
-export function carStats(profile: string, trips: readonly Trip[], explore: ExploreStats, pacman: PacmanSummary, now: number, family: Family | null = null, name: (point: LngLat) => string | null = () => null) {
+export function carStats(profile: string, trips: readonly Trip[], explore: ExploreStats, pacman: PacmanSummary, now: number, family: Family | null = null, name: (point: LngLat) => string | null = () => null, openId: string | null = null) {
 	const challenge = ({ title, display, done, fraction }: ChallengeProgress) => ({ title, display, done, fraction });
 	const challenges = currentChallenges(now, trips);
 	const { score, dots, pellets, bestStreak, caught, ghostsEaten, fruit, today, bestDay } = pacman;
 	return {
 		version: 1,
+		/** Trips still under way are marked `open`, so the phone is not told about them as finished. */
+		tripStates: true,
 		profile,
 		drivers: family?.drivers ?? [],
 		carDistanceM: family?.carDistanceM ?? null,
@@ -35,6 +37,7 @@ export function carStats(profile: string, trips: readonly Trip[], explore: Explo
 			fromName: short(name(trip.from)), toName: short(name(trip.to)), from: round(trip.from), to: round(trip.to),
 			maxSpeed: trip.maxSpeed, hardBrakes: trip.hardBrakes, hardAccels: trip.hardAccels, hardCorners: trip.hardCorners,
 			raceDeltaS: trip.race?.deltaS ?? null,
+			...(trip.id === openId ? { open: true } : {}),
 		})),
 		places: topPlaces(trips, name),
 		exploration: {

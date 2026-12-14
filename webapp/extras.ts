@@ -145,7 +145,7 @@ export function notifications(api: Api) {
 					void load();
 				} catch { void load("Could not change notifications. Try again."); }
 			});
-			body.push(element("p", "When the car collects a destination, starts reporting again, or your driving streak grows.", "muted"), button);
+			body.push(element("p", "When the car collects a destination, finishes a trip or starts reporting again, when your driving streak grows, and when a WOF, rego or service is coming up.", "muted"), button);
 		}
 		if (problem) body.push(element("p", problem, "muted"));
 		card.replaceChildren(...body);

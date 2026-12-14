@@ -1,11 +1,14 @@
 /**
  * What happened to the last place sent to the car. It is kept on the phone, so it survives closing the app. The relay only
  * says what is still waiting: once ours has gone, it was collected if it had no time to expire, and otherwise nobody knows.
+ * With no signal it waits on the phone instead, and is sent once the app can reach the relay.
  */
 import { EXPIRY_MS } from "./expiry";
+import type { Api } from "./api";
 
 export const SENT_KEY = "brava-sent";
-export interface Sent { id: string; name: string; at: number; state: "waiting" | "collected" | "replaced" | "expired" }
+/** `body` is what is still to be sent, while the state is "queued". */
+export interface Sent { id: string; name: string; at: number; state: "waiting" | "collected" | "replaced" | "expired" | "queued" | "unsent"; body?: string }
 
 export function nextState(sent: Sent, waitingId: string | null, now: number): Sent["state"] {
 	if (sent.state !== "waiting" || waitingId === sent.id) return sent.state;
@@ -18,10 +21,12 @@ const TEXT: Record<Sent["state"], [string, string]> = {
 	collected: ["The car has it", "Check the car's screen to start the route."],
 	replaced: ["Replaced", "Another destination was sent after this one."],
 	expired: ["No longer waiting", "Over a week has passed. If the car did not get it, send it again."],
+	queued: ["Waiting for signal", "Brava sends it once this phone is online, while the app is open. Dismiss to cancel."],
+	unsent: ["Not sent", "It waited too long. Send it again."],
 };
 
-/** Shows the card, and returns what to call once something has been sent. */
-export function sendTracker(api: (path: string) => Promise<Response>) {
+/** Shows the card, and returns what to call once something has been sent, or could not be for lack of signal. */
+export function sendTracker(api: Api) {
 	const $ = (id: string) => document.getElementById(id) as HTMLElement;
 	let sent: Sent | null = null;
 	try { sent = JSON.parse(localStorage.getItem(SENT_KEY) ?? "null"); } catch { /* Forgotten. */ }
@@ -40,7 +45,22 @@ export function sendTracker(api: (path: string) => Promise<Response>) {
 		else localStorage.removeItem(SENT_KEY);
 		show();
 	}
+	let flushing = false;
+	async function flush() {
+		const asked = sent;
+		if (flushing || !asked || asked.state !== "queued") return;
+		if (Date.now() - asked.at >= EXPIRY_MS) { keep({ ...asked, state: "unsent", body: undefined }); return; }
+		flushing = true;
+		try {
+			const response = await api("/destination", { method: "PUT", body: asked.body });
+			// Dismissed or replaced while it was on its way.
+			if (sent !== asked) return;
+			if (response.ok) keep({ id: ((await response.json()) as { id: string }).id, name: asked.name, at: Date.now(), state: "waiting" });
+			else if (response.status < 500) keep({ ...asked, state: "unsent", body: undefined });
+		} catch { /* Still no signal. */ } finally { flushing = false; }
+	}
 	async function check() {
+		await flush();
 		const asked = sent;
 		if (!asked || asked.state !== "waiting") return;
 		try {
@@ -56,5 +76,9 @@ export function sendTracker(api: (path: string) => Promise<Response>) {
 	show();
 	void check();
 	window.setInterval(() => void check(), 5000);
-	return (id: string, name: string) => keep({ id, name, at: Date.now(), state: "waiting" });
+	window.addEventListener("online", () => void check());
+	return {
+		sent: (id: string, name: string) => keep({ id, name, at: Date.now(), state: "waiting" }),
+		queue: (body: string, name: string) => keep({ id: "", name, at: Date.now(), state: "queued", body }),
+	};
 }

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import qrcode from "qrcode-generator";
 import { Box, Typography } from "@mui/material";
 import DriveButton from "./DriveButton";
 import { remoteBridge, type RemoteState } from "../hooks/useRemoteDestination";
@@ -27,12 +28,21 @@ export default function RemotePairing() {
 		localStorage.setItem(MUSIC_NETWORK_KEY, next);
 		setNetwork(next);
 	};
+	// The code goes after the #, so it is never sent to a server as part of the address.
+	const qr = useMemo(() => {
+		if (!state?.code || !state.url) return null;
+		const made = qrcode(0, "M");
+		made.addData(`${state.url}/#pair=${state.code}`);
+		made.make();
+		return made.createDataURL(6, 24);
+	}, [state?.code, state?.url]);
 	if (!state?.available) return null;
 	return <Box sx={{ display: "grid", gap: 1.25 }}>
 		<Box>
 			<Typography sx={{ fontSize: 25, fontWeight: 700 }}>Send to car</Typography>
-			<Typography sx={{ fontSize: 20, color: "text.secondary" }}>{state.code ? "Enter this code on your phone. Anyone who has it can send this car a destination and see where this car is, everywhere it has explored and your driving stats." : "Pair a phone to send destinations to this car and see where it is, where it has been and its stats."}</Typography>
+			<Typography sx={{ fontSize: 20, color: "text.secondary" }}>{state.code ? "Scan the square with your phone's camera, or type the code in the Brava web app. Anyone who has it can send this car a destination and see where this car is, everywhere it has explored and your driving stats." : "Pair a phone to send destinations to this car and see where it is, where it has been and its stats."}</Typography>
 		</Box>
+		{qr && <Box component="img" src={qr} alt="Pairing QR code" sx={{ width: 240, height: 240, justifySelf: "center", borderRadius: 2, imageRendering: "pixelated" }} />}
 		{state.code && <Typography sx={{ fontSize: 40, fontWeight: 800, letterSpacing: 2, fontFamily: "monospace" }}>{state.code.match(/.{4}/g)?.join(" ")}</Typography>}
 		{state.error && <Typography role="alert" sx={{ fontSize: 20, color: "error.main" }}>{state.error}</Typography>}
 		<DriveButton className="settings-option" variant="outlined" onClick={() => void (state.code ? remoteBridge()?.unpair() : remoteBridge()?.pair())?.then(setState)}>{state.code ? "Unpair" : "Create pairing code"}</DriveButton>

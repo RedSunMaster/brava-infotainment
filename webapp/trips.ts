@@ -74,6 +74,11 @@ function routeOf(trip: RecentTrip, tracks: readonly SharedTrip[]): { points: Lng
 export interface TripActions {
 	replay: (trip: SharedTrip) => void;
 	goTo: (name: string, coords: LngLat) => void;
+	/** How the trip is marked for the trip log. `setTag` resolves false if it could not be saved. */
+	tagOf: (trip: RecentTrip) => "business" | "personal" | undefined;
+	setTag: (trip: RecentTrip, tag: "business" | "personal" | null) => Promise<boolean>;
+	/** About what the trip's fuel cost, or null while the logbook cannot say. */
+	fuelCost: (metres: number) => number | null;
 }
 
 /** One trip as a row: its line, where it went, when and how far. */
@@ -118,7 +123,7 @@ export function tripDetail(trip: RecentTrip, tracks: readonly SharedTrip[], acti
 	const { points, shared } = routeOf(trip, tracks);
 	const map = element("article", undefined, "route-card");
 	map.append(routeSvg(points, 320, 180, 16));
-	if (!shared) map.append(element("small", "Turn on Share trip routes with phone in the car's Settings, then Phone, to see the roads taken.", "muted"));
+	if (!shared) map.append(element("small", "The roads taken show for the latest 30 trips, with Share trip routes with phone turned on in the car's Settings, then Phone.", "muted"));
 
 	const tiles = element("div", undefined, "tiles");
 	for (const [value, label] of [[(trip.distanceM / 1000).toFixed(1), "km"], [String(Math.max(1, Math.round(trip.movingS / 60))), "min moving"], [trip.score === null ? "–" : String(trip.score), "score"]]) {
@@ -130,6 +135,8 @@ export function tripDetail(trip: RecentTrip, tracks: readonly SharedTrip[], acti
 	const facts = element("ul", undefined, "list");
 	const fact = (label: string, value: string, tone = "") => { const row = element("li", undefined, tone); row.append(element("span", label), element("b", value)); facts.append(row); };
 	if (trip.raceDeltaS !== null && trip.raceDeltaS !== undefined) fact(trip.raceDeltaS < 0 ? "Beat your ghost" : trip.raceDeltaS > 0 ? "Your ghost won" : "Dead level with your ghost", `${trip.raceDeltaS < 0 ? "−" : "+"}${Math.abs(Math.round(trip.raceDeltaS))} s`, trip.raceDeltaS < 0 ? "good" : "");
+	const cost = actions.fuelCost(trip.distanceM);
+	if (cost !== null) fact("Fuel, about", `$${cost.toFixed(2)}`);
 	if (trip.maxSpeed !== undefined) fact("Top speed", `${Math.round(trip.maxSpeed * 3.6)} km/h`);
 	if (trip.hardBrakes !== undefined) {
 		fact("Hard brakes", String(trip.hardBrakes));
@@ -138,6 +145,24 @@ export function tripDetail(trip: RecentTrip, tracks: readonly SharedTrip[], acti
 	}
 	const card = element("article");
 	card.append(tiles, facts);
+
+	const purpose = element("article"), choices = element("div", undefined, "chips parts"), note = element("small", "", "muted");
+	note.setAttribute("role", "status");
+	for (const [value, label] of [["business", "Business"], ["personal", "Personal"]] as const) {
+		const button = element("button", label, "chip");
+		button.type = "button";
+		button.setAttribute("aria-pressed", String(actions.tagOf(trip) === value));
+		button.addEventListener("click", async () => {
+			button.disabled = true;
+			const saved = await actions.setTag(trip, actions.tagOf(trip) === value ? null : value);
+			button.disabled = false;
+			note.textContent = saved ? "" : "Could not save that. Check your internet and try again.";
+			for (const other of choices.querySelectorAll("button")) other.setAttribute("aria-pressed", String(actions.tagOf(trip) === other.dataset.tag));
+		});
+		button.dataset.tag = value;
+		choices.append(button);
+	}
+	purpose.append(element("h2", "Trip log"), choices, note);
 
 	const buttons = element("div", undefined, "actions");
 	if (shared) {
@@ -153,7 +178,7 @@ export function tripDetail(trip: RecentTrip, tracks: readonly SharedTrip[], acti
 		again.addEventListener("click", () => actions.goTo(to ?? "Where this trip ended", trip.to));
 		buttons.append(again);
 	}
-	return [header, map, card, buttons];
+	return [header, map, card, purpose, buttons];
 }
 
 /** Where the car goes most. */

@@ -13,16 +13,18 @@ export const MUSIC_NETWORK_KEY = "brava-phone-music-network";
 /** A computer without Wi-Fi control (not the car) downloads on any connection. */
 export const ANY_NETWORK = "*";
 
-const TRIPS_SENT = 10;
-const POINTS_PER_TRIP = 400;
+const TRIPS_SENT = 30;
+const POINTS_PER_TRIP = 300;
+/** How many trips, without their routes, the phone's trip list and trip log can go back through. */
+export const HISTORY_SENT = 500;
 
 export function sharedPlaces(saved: SavedPlaces, favourites: readonly Favourite[]) {
-	const out = (label: string, item: { name: string; coords: [number, number] }, marker: string) => ({ label, name: item.name, lat: item.coords[1], lng: item.coords[0], marker });
+	const out = (id: string, label: string, item: { name: string; coords: [number, number] }, marker: string) => ({ id, label, name: item.name, lat: item.coords[1], lng: item.coords[0], marker });
 	return {
 		places: [
-			...(saved.home ? [out("Home", saved.home, saved.home.marker ?? "🏠")] : []),
-			...(saved.work ? [out("Work", saved.work, saved.work.marker ?? "💼")] : []),
-			...favourites.map((item) => out("", item, item.marker)),
+			...(saved.home ? [out("home", "Home", saved.home, saved.home.marker ?? "🏠")] : []),
+			...(saved.work ? [out("work", "Work", saved.work, saved.work.marker ?? "💼")] : []),
+			...favourites.map((item) => out(item.id, "", item, item.marker)),
 		],
 	};
 }
@@ -37,6 +39,16 @@ export function sharedTracks(trips: readonly Trip[]) {
 			for (let i = 0; i < track.length; i += 3) if ((i / 3) % step === 0 || i === track.length - 3) kept.push(track[i], track[i + 1], track[i + 2]);
 			return { start: trip.start, distanceM: trip.distanceM, track: kept };
 		}),
+	};
+}
+
+/** Every trip as a summary, newest first. */
+export function sharedHistory(trips: readonly Trip[], name: (point: [number, number]) => string | null) {
+	return {
+		trips: trips.slice(-HISTORY_SENT).reverse().map((trip) => ({
+			start: trip.start, end: trip.end, distanceM: trip.distanceM, movingS: trip.movingS, score: trip.score,
+			fromName: name(trip.from)?.slice(0, 40) ?? null, toName: name(trip.to)?.slice(0, 40) ?? null,
+		})),
 	};
 }
 

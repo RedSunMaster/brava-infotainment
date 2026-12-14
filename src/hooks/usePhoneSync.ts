@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ipcRenderer } from "electron";
 import { remoteBridge } from "./useRemoteDestination";
-import { readFamily, sharedPlaces, sharedTracks, SHARE_PLACES_KEY, SHARE_TRIPS_KEY, type Family } from "../lib/phoneSync";
+import { readFamily, sharedHistory, sharedPlaces, sharedTracks, SHARE_PLACES_KEY, SHARE_TRIPS_KEY, type Family } from "../lib/phoneSync";
 import type { Trip } from "../lib/drives";
+import { applyPlaceEdit, type PlaceEdit } from "../lib/placeEdits";
 import { SERVICE_ID } from "../lib/profiles";
 import type { SavedPlaces } from "../lib/savedPlaces";
 import type { Favourite } from "../lib/favourites";
@@ -32,12 +33,19 @@ interface Options {
 	trips: readonly Trip[];
 	tripsLoaded: boolean;
 	profiles: readonly { id: string; name: string }[];
+	/** The active driver, whose places the phone is changing. */
+	profileName: string;
+	/** A mechanic's empty history must not replace the owner's on the phone. */
+	inService: boolean;
+	name: (point: [number, number]) => string | null;
+	/** Saved places or favourites were changed from the phone. */
+	onPlacesChanged: () => void;
 	/** The trip under way, or null when not navigating. */
 	readTrip: () => { destination: string; etaMs: number | null } | null;
 }
 
 /** Keeps the paired phone's copy of places and trip routes current, and reports arrival time while someone is watching. */
-export function usePhoneSync({ saved, favourites, trips, tripsLoaded, profiles, readTrip }: Options): Family | null {
+export function usePhoneSync({ saved, favourites, trips, tripsLoaded, profiles, profileName, inService, name, onPlacesChanged, readTrip }: Options): Family | null {
 	const [family, setFamily] = useState<Family | null>(null);
 	const sent = useRef<Record<string, string>>({});
 
@@ -55,9 +63,26 @@ export function usePhoneSync({ saved, favourites, trips, tripsLoaded, profiles, 
 	const sharing = () => localStorage.getItem(SHARE_PLACES_KEY) === "true";
 	useEvery(30000, () => send("places", sharing() ? sharedPlaces(saved, favourites) : null));
 	useEvery(60000, async () => {
-		if (!tripsLoaded) return;
+		if (!tripsLoaded || inService) return;
 		await send("tracks", localStorage.getItem(SHARE_TRIPS_KEY) === "true" ? sharedTracks(trips) : null);
 	});
+	useEvery(FAMILY_MS, async () => {
+		if (tripsLoaded && !inService) await send("history", sharedHistory(trips, name));
+	}, 30000);
+	// Only while places are shared: the phone cannot see them otherwise.
+	useEvery(30000, async () => {
+		const bridge = remoteBridge();
+		if (!bridge || !sharing() || !(await bridge.getState()).code) return;
+		const reply = await bridge.request("GET", "place-edits");
+		const edits = (reply.data as { value?: { items?: PlaceEdit[] } | null } | undefined)?.value?.items ?? [];
+		// Another driver's changes wait until it is them driving.
+		const mine = edits.filter((edit) => edit.profile === profileName);
+		for (const edit of mine) {
+			applyPlaceEdit(edit);
+			await bridge.request("DELETE", `place-edits?id=${encodeURIComponent(edit.id)}`);
+		}
+		if (mine.length) onPlacesChanged();
+	}, 10000);
 	useEvery(FAMILY_MS, async () => {
 		const found = await readFamily(profiles, (channel, id) => ipcRenderer.invoke(channel, id), Date.now(), [SERVICE_ID]);
 		if (found) setFamily(found);

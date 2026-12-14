@@ -6,7 +6,7 @@ import { ambientAppearance } from "../src/lib/ambientTheme";
 import { resolveLocation, searchLocations, type Coordinates, type LocationResult } from "../src/lib/locationSearch";
 import { MAP_STYLE, applyMapAppearance, applyTerrain } from "../src/lib/mapStyle";
 import { element, statsPage, weekSummary } from "./stats";
-import { dayName, placeLabel, placesList, tripDetail, tripList as tripRows, tripRow, type RecentTrip } from "./trips";
+import { dayName, placeLabel, placesList, tripDetail, tripList as tripRows, tripRow, type RecentTrip, type TripActions } from "./trips";
 import { dueList, odometerNow, type Book } from "../src/lib/logbook";
 import { dots } from "./dots";
 import { SENT_KEY, sendTracker } from "./send";
@@ -20,6 +20,11 @@ import { leaderboard, music, notifications, replay, stopNotifications, stopRepla
 import { liveShare, savedPlaces, stopList, STOPS_KEY, walkUrl } from "./journey";
 import { logbook } from "./logbook";
 import { readShared } from "./shared";
+import { backStack } from "./back";
+import { forgetKept, keeping, KEPT_HEADER } from "./cache";
+import { placeManager } from "./places";
+import { RANGES, rangeOf, tripCsv, type LogTrip, type Range } from "./export";
+import { fuelPerKm } from "../src/lib/logbook";
 import { watchDrive } from "./watch";
 
 const KEY = "brava-pairing-code";
@@ -39,19 +44,23 @@ let car: CarPosition | null = null;
 let marker: mapboxgl.Marker | null = null;
 let showPlace: (place: Place) => void = () => say("The map is still loading.");
 let searching: AbortController | null = null;
-let sent: (id: string, name: string) => void;
+let sent: ReturnType<typeof sendTracker>;
 let mapRef: mapboxgl.Map | null = null;
 let stops: ReturnType<typeof stopList>;
 let trips: SharedTrip[] = [];
 let loadPlaces: () => Promise<void> = async () => {};
 
-const api = (path: string, init: RequestInit = {}) =>
-	fetch(path, { ...init, headers: { authorization: `Bearer ${code}` }, signal: AbortSignal.timeout(10000) });
+const api = keeping((path, init = {}) =>
+	fetch(path, { ...init, headers: { authorization: `Bearer ${code}` }, signal: AbortSignal.timeout(10000) }));
 
 function say(message: string) {
 	const status = $("status");
 	status.textContent = message;
 	status.hidden = !message;
+	// The map, and the message on it, are out of sight while searching.
+	const note = $("search-note");
+	note.textContent = message;
+	note.hidden = !message;
 }
 
 function startMap() {
@@ -76,62 +85,91 @@ function startMap() {
 		heatmapView(map, api, say, $<HTMLButtonElement>("heatmap"), $<HTMLButtonElement>("setting-heatmap"));
 	});
 
-	showPlace = (place) => {
-		chosen = place;
-		backToFinder = !$("finder").hidden;
-		marker!.setLngLat(place.coords).addTo(map);
-		map.flyTo({ center: place.coords, zoom: 15 });
-		$("chosen-name").textContent = place.name;
-		$("chosen-address").textContent = place.address;
-		$("chosen-distance").textContent = car ? `${away([car.lng, car.lat], place.coords)} from the car, in a straight line` : "";
-		$("chosen").hidden = false;
-		$("finder").hidden = true;
-		say("");
-	};
-
-	async function pick(item: LocationResult) {
-		try {
-			const found = await resolveLocation(item, token, AbortSignal.timeout(10000));
-			showPlace({ name: item.name, address: item.address, coords: found.coords });
-		} catch (error) {
-			say(error instanceof Error ? error.message : "Could not find that place.");
-		}
-	}
-
-	$("search").addEventListener("submit", async (event) => {
-		event.preventDefault();
-		const query = $<HTMLInputElement>("query").value.trim();
-		if (!query) return;
-		searching?.abort();
-		const request = (searching = new AbortController());
-		$<HTMLInputElement>("query").blur();
-		say("Searching…");
-		try {
-			const { results, warning } = await searchLocations(query, position, token, request.signal);
-			if (request !== searching) return;
-			say(results.length ? warning ?? "" : "No places found.");
-			$("results").replaceChildren(...results.map((item) => placeRow(item.name, item.address, () => void pick(item))));
-			$("results").hidden = !results.length;
-			$("recents").hidden = !!results.length || !recent().length;
-		} catch (error) {
-			if (request === searching) say(error instanceof Error ? error.message : "Search failed.");
-		}
-	});
-
-	// Clearing the box brings the recent places back.
-	$("query").addEventListener("input", () => {
-		if ($<HTMLInputElement>("query").value) return;
-		searching?.abort();
-		searching = null;
-		$("results").hidden = true;
-		say("");
-		showRecent();
-	});
-
 	// Press and hold the map to choose a spot that has no name.
 	onHold(map, ({ lng, lat }) => showPlace({ name: "Dropped pin", address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, coords: [lng, lat] }));
 	map.once("load", () => void receiveShared());
 }
+
+/** The search takes the whole screen while a place is being typed, so the keyboard does not crowd the results out. */
+const fullSearch = (on: boolean) => $("home-view").classList.toggle("searching", on);
+
+showPlace = (place) => {
+	chosen = place;
+	backToFinder = !$("finder").hidden;
+	fullSearch(false);
+	if (mapRef) {
+		marker?.setLngLat(place.coords).addTo(mapRef);
+		mapRef.flyTo({ center: place.coords, zoom: 15 });
+	}
+	$("chosen-name").textContent = place.name;
+	$("chosen-address").textContent = place.address;
+	$("chosen-distance").textContent = car ? `${away([car.lng, car.lat], place.coords)} from the car, in a straight line` : "";
+	$("chosen").hidden = false;
+	$("finder").hidden = true;
+	$<HTMLDetailsElement>("save-place").open = false;
+	$("save-place").hidden = !saver.shared();
+	$("save-note").textContent = "";
+	say("");
+};
+
+/** One search session covers the typing up to a chosen place, which is how Mapbox counts them. */
+let session = crypto.randomUUID();
+let typing = 0;
+
+async function pick(item: LocationResult) {
+	try {
+		const found = await resolveLocation(item, token, AbortSignal.timeout(10000));
+		session = crypto.randomUUID();
+		showPlace({ name: item.name, address: item.address, coords: found.coords });
+	} catch (error) {
+		say(error instanceof Error ? error.message : "Could not find that place.");
+	}
+}
+
+/** `quiet` is a search made while still typing: it only shows what it finds. */
+async function runSearch(query: string, quiet: boolean) {
+	window.clearTimeout(typing);
+	searching?.abort();
+	const request = (searching = new AbortController());
+	if (!quiet) say("Searching…");
+	try {
+		const { results, warning } = await searchLocations(query, position, token, request.signal, session);
+		if (request !== searching) return;
+		say(results.length ? warning ?? "" : "No places found.");
+		$("results").replaceChildren(...results.map((item) => placeRow(item.name, item.address, () => void pick(item))));
+		$("results").hidden = !results.length;
+		$("recents").hidden = !!results.length || !recent().length;
+	} catch (error) {
+		if (request === searching && !quiet) say(error instanceof Error ? error.message : "Search failed.");
+	}
+}
+
+function dropSearch() {
+	window.clearTimeout(typing);
+	searching?.abort();
+	searching = null;
+	$("results").hidden = true;
+	say("");
+}
+
+$("search").addEventListener("submit", (event) => {
+	event.preventDefault();
+	const query = $<HTMLInputElement>("query").value.trim();
+	if (!query) return;
+	$<HTMLInputElement>("query").blur();
+	void runSearch(query, false);
+});
+
+$("query").addEventListener("input", () => {
+	const query = $<HTMLInputElement>("query").value.trim();
+	window.clearTimeout(typing);
+	// Clearing the box brings the recent places back.
+	if (!query) { dropSearch(); showRecent(); return; }
+	// Suggestions once there is enough to go on and the typing has paused.
+	if (query.length >= 3) typing = window.setTimeout(() => void runSearch(query, true), 400);
+});
+$("query").addEventListener("focus", () => fullSearch(true));
+$("pick-on-map").addEventListener("click", () => fullSearch(false));
 
 /** A right click, or a finger held still. iPhones send no "contextmenu" for a held finger, so touches are timed here. */
 function onHold(map: mapboxgl.Map, held: (at: mapboxgl.LngLat) => void) {
@@ -156,10 +194,11 @@ function followCar(map: mapboxgl.Map) {
 	let seen = 0;
 	const button = $<HTMLButtonElement>("find-car");
 	const check = async () => {
-		let failed = false;
+		let failed = false, offline = false;
 		try {
 			const response = await api("/location");
 			if (!response.ok) throw new Error();
+			offline = response.headers.has(KEPT_HEADER);
 			const { location, updated } = (await response.json()) as { location: CarPosition | null; updated: number | null };
 			car = location;
 			seen = updated ?? 0;
@@ -171,7 +210,7 @@ function followCar(map: mapboxgl.Map) {
 		if (car) walk.href = walkUrl(car);
 		const minutes = Math.round((Date.now() - seen) / 60000);
 		const ago = minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} d`;
-		$("car-seen").textContent = car ? (minutes < 1 ? "Seen just now" : `Last seen ${ago} ago`)
+		$("car-seen").textContent = car ? (minutes < 1 ? "Seen just now" : `Last seen ${ago} ago`) + (offline ? " · you're offline" : "")
 			: failed ? "Can't reach Brava. Check your internet." : "No location from the car yet.";
 		drawCarTitle();
 	};
@@ -217,33 +256,42 @@ function showRecent() {
 /** Back from a chosen place: to the search it came from, or to the car's summary. */
 function closePlace(toFinder = backToFinder) {
 	chosen = null;
+	backToFinder = false;
 	marker?.remove();
 	$("chosen").hidden = true;
 	$("finder").hidden = !toFinder;
+	fullSearch(toFinder);
 	showRecent();
 }
 $("chosen-close").addEventListener("click", () => closePlace());
 
 function openFinder() {
 	$("finder").hidden = false;
+	fullSearch(true);
 	showRecent();
 	$<HTMLInputElement>("query").focus();
 }
-$("open-finder").addEventListener("click", openFinder);
-$("finder-close").addEventListener("click", () => {
-	searching?.abort();
-	searching = null;
+function closeFinder() {
+	dropSearch();
 	$<HTMLInputElement>("query").value = "";
-	$("results").hidden = true;
 	$("finder").hidden = true;
-	say("");
+	fullSearch(false);
+}
+$("open-finder").addEventListener("click", openFinder);
+$("finder-close").addEventListener("click", closeFinder);
+
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-save]")) button.addEventListener("click", async () => {
+	if (!chosen) return;
+	$("save-note").textContent = "Saving…";
+	const ok = await saver.save(button.dataset.save as "home" | "work" | "favourite", chosen);
+	$("save-note").textContent = ok ? "Saved. The car adds it the next time it is online." : "Could not save that. Check your internet and try again.";
 });
 
 $("add-stop").addEventListener("click", () => {
 	if (!chosen) return;
 	if (!stops.add(chosen)) { say("That is as many stops as a trip can have."); return; }
 	$<HTMLInputElement>("query").value = "";
-	$("results").hidden = true;
+	dropSearch();
 	closePlace(true);
 });
 
@@ -265,8 +313,9 @@ async function receiveShared() {
 	if (shared?.kind === "place") showPlace({ name: shared.name, address: "Shared to Brava", coords: shared.coords });
 	else if (shared?.kind === "search") {
 		$("finder").hidden = false;
+		fullSearch(true);
 		$<HTMLInputElement>("query").value = shared.query;
-		$<HTMLFormElement>("search").requestSubmit();
+		void runSearch(shared.query, false);
 	}
 }
 
@@ -278,17 +327,20 @@ $("send").addEventListener("click", async () => {
 	button.disabled = true;
 	button.textContent = "Sending…";
 	say("");
+	const body = JSON.stringify({ name: place.name, lat, lng, stops: stops.all() });
 	try {
-		const response = await api("/destination", { method: "PUT", body: JSON.stringify({ name: place.name, lat, lng, stops: stops.all() }) });
-		if (!response.ok) throw new Error();
-		sent(((await response.json()) as { id: string }).id, place.name);
+		const response = await api("/destination", { method: "PUT", body }).catch((): null => null);
+		// No signal, or the relay is having trouble: it waits on the phone.
+		if (!response || response.status >= 500) sent.queue(body, place.name);
+		else if (response.ok) sent.sent(((await response.json()) as { id: string }).id, place.name);
+		else throw new Error();
 		localStorage.setItem(RECENT, JSON.stringify([place, ...recent().filter((other) => other.coords.join() !== place.coords.join())].slice(0, 5)));
 		$<HTMLInputElement>("query").value = "";
 		$("results").hidden = true;
 		stops.clear();
 		closePlace(false);
 	} catch {
-		say("Could not send. Check your internet and try again.");
+		say("Could not send that. Try again.");
 	}
 	button.disabled = false;
 	button.textContent = "Send to car";
@@ -298,6 +350,11 @@ type Tab = "home" | "trips" | "car" | "settings";
 let tab: Tab = "home";
 let stats: { stats: CarStats | null; updated: number | null } | null = null;
 let statsFailed = false;
+let statsKept = false;
+/** Trips older than the latest, asked for only when wanted. */
+let older: RecentTrip[] = [];
+let olderShown = 0;
+let exportRange: Range = "month";
 let logbookDoc: Book | null = null;
 type TripsPart = "trips" | "places" | "stats";
 let tripsPart: TripsPart = "trips";
@@ -355,24 +412,109 @@ function partButtons() {
 	return row;
 }
 
+async function loadHistory(): Promise<RecentTrip[] | null> {
+	const response = await api("/history").catch((): null => null);
+	if (!response?.ok) return null;
+	return ((await response.json()) as { value: { trips: RecentTrip[] } | null }).value?.trips ?? [];
+}
+
+/** The latest trips, and as many older ones as have been asked for. */
+function allTrips(latest: RecentTrip[]): RecentTrip[] {
+	const oldest = latest[latest.length - 1]?.start ?? Infinity;
+	return [...latest, ...older.filter((trip) => trip.start < oldest).slice(0, olderShown)];
+}
+
+function olderButton(latest: RecentTrip[]): Node[] {
+	const oldest = latest[latest.length - 1]?.start ?? Infinity;
+	// With fewer than the car sends at once, there is nothing older to ask for.
+	if (latest.length < 20 || (olderShown && older.filter((trip) => trip.start < oldest).length <= olderShown)) return [];
+	const button = element("button", "Show older trips", "wide");
+	button.type = "button";
+	button.addEventListener("click", async () => {
+		button.disabled = true;
+		const found = await loadHistory();
+		if (found) { older = found; olderShown += 50; drawTrips(); }
+		else { button.disabled = false; button.textContent = "Could not load. Try again"; }
+	});
+	return [button];
+}
+
+/** Saves the trip log as a spreadsheet: shared on a phone that can, otherwise downloaded. One card, so it stays open as the page redraws. */
+function exportCard(latestTrips: () => RecentTrip[]): Node {
+	const card = element("article"), details = element("details"), select = element("select"), button = element("button", "Export", "primary wide"), note = element("small", "", "muted");
+	let trips: LogTrip[] | null = null;
+	for (const [value, label] of RANGES) {
+		const option = element("option", label);
+		option.value = value;
+		select.append(option);
+	}
+	select.value = exportRange;
+	select.setAttribute("aria-label", "Which trips");
+	select.addEventListener("change", () => { exportRange = select.value as Range; });
+	button.type = "button";
+	note.setAttribute("role", "status");
+	// Fetched on opening: a phone only lets a file be shared straight after a tap.
+	details.addEventListener("toggle", async () => { if (details.open) trips = await loadHistory(); });
+	button.addEventListener("click", () => {
+		const [from, to] = rangeOf(exportRange, new Date());
+		const chosenTrips = (trips?.length ? trips : latestTrips()).filter((trip) => trip.start >= from && trip.start < to);
+		if (!chosenTrips.length) { note.textContent = "No trips in that time."; return; }
+		const name = `brava-trips-${new Date().toLocaleDateString("en-CA")}.csv`;
+		// The mark at the start tells a spreadsheet the file is UTF-8.
+		const file = new File(["\ufeff", tripCsv(chosenTrips, logbookDoc?.tags ?? {})], name, { type: "text/csv" });
+		note.textContent = `${chosenTrips.length} ${chosenTrips.length === 1 ? "trip" : "trips"}.`;
+		if (navigator.canShare?.({ files: [file] })) { void navigator.share({ files: [file] }).catch((): void => undefined); return; }
+		const link = element("a");
+		link.href = URL.createObjectURL(file);
+		link.download = name;
+		link.click();
+		window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+	});
+	details.append(element("summary", "Export the trip log"), element("p", "A spreadsheet of your trips, with those you marked Business or Personal.", "muted"), select, button, note);
+	card.append(details);
+	return card;
+}
+
+const tripActions: TripActions = {
+	replay: playTrip,
+	goTo,
+	tagOf: (trip) => logbookDoc?.tags?.[String(trip.start)],
+	setTag: async (trip, tag) => {
+		const saved = await book.tag(trip.start, tag);
+		if (saved) logbookDoc = saved;
+		return !!saved;
+	},
+	fuelCost: (metres) => {
+		const perKm = logbookDoc && fuelPerKm(logbookDoc.entries);
+		return perKm ? (metres / 1000) * perKm : null;
+	},
+};
+
+const exporter = exportCard(recentTrips);
+
 function drawTrips() {
 	const view = $("trips-view");
 	const data = stats?.stats;
 	if (data && openTrip) {
-		const current = data.recentTrips.find((trip) => trip.start === openTrip!.start) ?? openTrip;
-		view.replaceChildren(...tripDetail(current, trips, { replay: playTrip, goTo }, () => { openTrip = null; drawTrips(); }));
-		view.scrollTop = 0;
+		const current = allTrips(data.recentTrips).find((trip) => trip.start === openTrip!.start) ?? openTrip;
+		view.replaceChildren(...tripDetail(current, trips, tripActions, () => { openTrip = null; drawTrips(); }));
+		// Only on opening: the refresh every minute leaves the page where it is.
+		if (view.dataset.trip !== String(current.start)) view.scrollTop = 0;
+		view.dataset.trip = String(current.start);
 		return;
 	}
+	delete view.dataset.trip;
 	const header = element("header");
 	header.append(dots("trips"));
 	let body: Node[];
 	if (data) {
 		const when = new Date(stats!.updated ?? 0).toLocaleString("en-NZ", { dateStyle: "medium", timeStyle: "short" });
-		header.append(element("small", `${statsFailed ? "Couldn't refresh. " : ""}From the car, ${when}`));
+		header.append(element("small", `${statsFailed ? "Couldn't refresh. " : statsKept ? "You're offline. " : ""}From the car, ${when}`));
 		body = [weekSummary(data), partButtons()];
-		if (tripsPart === "trips") body.push(...tripRows(data.recentTrips, trips, (trip) => { openTrip = trip; drawTrips(); }));
-		else if (tripsPart === "places") body.push(...placesList(data.places, goTo));
+		if (tripsPart === "trips") {
+			body.push(...tripRows(allTrips(data.recentTrips), trips, (trip) => { openTrip = trip; drawTrips(); }), ...olderButton(data.recentTrips));
+			if (data.recentTrips.length) body.push(exporter);
+		} else if (tripsPart === "places") body.push(...placesList(data.places, goTo));
 		else body.push(...statsPage(data, () => {
 			show("home");
 			if ($("fog").getAttribute("aria-pressed") !== "true") $("fog").click();
@@ -388,7 +530,8 @@ function drawTrips() {
 const book = logbook(api, () => stats?.stats?.carDistanceM ?? null);
 const musicCard = music(api);
 const notifyCard = notifications(api);
-$("car-view").append(book.card, musicCard.card);
+const saver = placeManager(api, () => stats?.stats?.profile ?? null);
+$("car-view").append(book.card, saver.card, musicCard.card);
 $("settings-view").append(notifyCard.card);
 
 function playTrip(trip: SharedTrip) {
@@ -416,6 +559,7 @@ async function loadStats() {
 		const response = await api("/stats");
 		if (!response.ok) throw new Error();
 		stats = await response.json();
+		statsKept = response.headers.has(KEPT_HEADER);
 		statsFailed = false;
 	} catch {
 		statsFailed = true;
@@ -438,8 +582,8 @@ function show(next: Tab) {
 	}
 	if (next === "trips") drawTrips();
 	void loadStats();
-	if (next === "home") void loadPlaces();
-	if (next === "car") void musicCard.load();
+	if (next === "home") { void loadPlaces(); void saver.load(); }
+	if (next === "car") { void musicCard.load(); void saver.load(); }
 	if (next === "settings") void notifyCard.load();
 }
 for (const button of document.querySelectorAll<HTMLButtonElement>("nav button")) button.addEventListener("click", () => {
@@ -458,9 +602,14 @@ $("unpair-no").addEventListener("click", () => confirmUnpair(false));
 $("unpair-yes").addEventListener("click", async () => {
 	await stopNotifications(api).catch((): void => undefined);
 	// Nothing about this car stays behind for the next one.
-	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY, HEATMAP_KEY]) localStorage.removeItem(key);
+	forgetCar();
 	location.reload();
 });
+
+function forgetCar() {
+	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY, HEATMAP_KEY]) localStorage.removeItem(key);
+	forgetKept();
+}
 
 function start() {
 	if (!code) { $("pair").hidden = false; return; }
@@ -471,9 +620,29 @@ function start() {
 	liveShare(api, say);
 	loadPlaces = savedPlaces(api, (place) => showPlace(place));
 	void loadPlaces();
+	void saver.load();
 	showRecent();
 	void loadMap();
 	void loadStats();
+	// Opened with no signal: the map and everything else catch up when it returns.
+	window.addEventListener("online", () => { if (!mapRef) void loadMap(); void loadStats(); void loadPlaces(); });
+	const sync = backStack(window, depth, back);
+	new MutationObserver(sync).observe($("main"), { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+}
+
+/** How many things are open over the home screen, each of which Back closes in turn. */
+function depth() {
+	if (tab !== "home") return tab === "trips" && openTrip ? 2 : 1;
+	const finder = !$("finder").hidden || (!!chosen && backToFinder);
+	return Number(finder) + Number(!!chosen) + Number(!$("replay-stop").hidden);
+}
+
+function back() {
+	if (tab === "trips" && openTrip) { openTrip = null; drawTrips(); }
+	else if (tab !== "home") show("home");
+	else if (chosen) closePlace();
+	else if (!$("replay-stop").hidden) stopReplay();
+	else closeFinder();
 }
 
 async function loadMap() {
@@ -496,10 +665,16 @@ window.visualViewport?.addEventListener("resize", unscroll);
 const watching = /^#watch=([a-f0-9]{32})$/.exec(location.hash)?.[1];
 if (watching) void watchDrive(watching);
 else {
-	setupPairing((typed) => {
+	setupPairing(code, async (typed) => {
+		const another = !!code;
+		if (another) {
+			await stopNotifications(api).catch((): void => undefined);
+			forgetCar();
+		}
 		code = typed;
 		localStorage.setItem(KEY, code);
-		start();
+		if (another) location.reload();
+		else start();
 	});
 	start();
 }

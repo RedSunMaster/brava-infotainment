@@ -3,7 +3,7 @@ import { validCoordinates } from "../lib/locationSearch";
 import type { TripStop } from "../lib/tripStops";
 
 export interface RemoteDestination { id: string; name: string; coords: [number, number]; stops: TripStop[] }
-export interface RemoteState { available: boolean; code: string | null; error?: string }
+export interface RemoteState { available: boolean; code: string | null; url?: string; error?: string }
 export const remoteBridge = () => (window as any).electronRemote as {
 	getState: () => Promise<RemoteState>;
 	pair: () => Promise<RemoteState>;

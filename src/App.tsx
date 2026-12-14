@@ -1017,12 +1017,17 @@ export default function App() {
 	}
 	const family = usePhoneSync({
 		saved: savedPlaces, favourites, trips: drives.trips, tripsLoaded: drives.loaded, profiles,
+		profileName: activeProfile.name, inService, name: (point) => tripName(point),
+		onPlacesChanged: () => { setSavedPlaces(readSavedPlaces()); setFavourites(readFavourites()); },
 		readTrip: () => navActive && navDestNameRef.current ? { destination: navDestNameRef.current, etaMs: Date.now() + remainingSeconds(maneuvers, currentStep, timeToNextS) * 1000 } : null,
 	});
 	const serviceReminders = useServiceReminders(family?.carDistanceM ?? null);
 	// In service mode the phone keeps the owner's stats and explored map, not the garage's empty ones. It still sees where the car is.
 	const tripName = useTripNames(drives.trips, savedPlaces, favourites, process.env.MAPBOX_TOKEN);
-	useStatsSync(drives.loaded && !inService, () => carStats(activeProfile.name, withOpenTrip(drives.trips, drives.openTrip()), explore.stats, pacman.stats, Date.now(), family, tripName));
+	useStatsSync(drives.loaded && !inService, () => {
+		const open = drives.openTrip();
+		return carStats(activeProfile.name, withOpenTrip(drives.trips, open), explore.stats, pacman.stats, Date.now(), family, tripName, open?.id);
+	});
 	// Only a real position (or the preview's), never a guess.
 	useLocationSync(() => gpsStatus === "fix" || previewMode ? { lng: lastPosRef.current[0], lat: lastPosRef.current[1], heading: lastBearingRef.current } : null);
 	useFogSync(() => inService ? null : explore.fogVersion(), explore.fogMap);

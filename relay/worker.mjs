@@ -20,6 +20,7 @@
  *   GET    /config               { "mapboxToken" } for the web app; no code needed
  */
 import { extras, news, notify, point, readDoc, resolve, shared, writeDoc } from "./extras.mjs";
+import { summarise, sweep } from "./notices.mjs";
 
 export const MAX_STATS = 40000;
 // Under the database's limit for one row.
@@ -69,6 +70,7 @@ async function latest(request, env, car, now, later, name, read, max = MAX_STATS
 		await env.DB.prepare(`INSERT OR REPLACE INTO ${name} (car, body, updated) VALUES (?, ?, ?)`).bind(car, JSON.stringify(value), now).run();
 		const message = news(name, before && { value: JSON.parse(before.body), updated: before.updated }, value, now);
 		if (message) later(notify(env, car, message, now));
+		if (name === "stats") later(summarise(env, car, value, now));
 		return reply({});
 	}
 	if (request.method !== "GET") return reply({ error: "method not allowed" }, 405);
@@ -122,4 +124,8 @@ export async function handle(request, env, now = Date.now(), later = (work) => v
 	return reply({ error: "method not allowed" }, 405);
 }
 
-export default { fetch: (request, env, context) => handle(request, env, Date.now(), (work) => context.waitUntil(work.catch(() => {}))) };
+export default {
+	fetch: (request, env, context) => handle(request, env, Date.now(), (work) => context.waitUntil(work.catch(() => {}))),
+	// The notifications that are about time passing rather than the car reporting (see notices.mjs).
+	scheduled: (event, env, context) => context.waitUntil(sweep(env, Date.now())),
+};

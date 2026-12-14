@@ -4,6 +4,10 @@ compatibility_date = "2026-11-01"
 workers_dev = false
 routes = [{ pattern = "brava.mcnut.net", custom_domain = true }]
 
+# Trip summaries for a car that was switched off, and WOF, rego and service reminders.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "brava-relay"

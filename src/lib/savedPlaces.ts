@@ -58,6 +58,13 @@ export function savePlace(
 	return places;
 }
 
+export function forgetPlace(slot: PlaceSlot): SavedPlaces {
+	const places = readSavedPlaces();
+	delete places[slot];
+	try { localStorage.setItem(KEY, JSON.stringify(places)); } catch { /* Kept for this session only. */ }
+	return places;
+}
+
 export const defaultMarker = (slot: PlaceSlot): string => (slot === "home" ? "🏠" : "💼");
 
 export function setPlaceMarker(slot: PlaceSlot, marker: string): SavedPlaces {

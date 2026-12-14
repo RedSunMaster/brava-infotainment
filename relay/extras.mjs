@@ -3,6 +3,8 @@
  * is kept.
  *
  *   /places          GET, PUT, DELETE   car → phone: saved places and favourites, only when the driver turns that on
+ *   /place-edits     GET, PUT   phone → car: changes to those places; the car removes each with DELETE ?id=
+ *   /history         GET, PUT   car → phone: summaries of older trips, for the trip list and trip log
  *   /music-library   GET, PUT   car → phone: playlists and albums that can be downloaded
  *   /music-requests  GET, PUT   phone → car: the ones to download; the car removes each with DELETE ?id=
  *   /tracks          GET, PUT, DELETE   car → phone: recent trip routes, only when the driver turns that on
@@ -26,12 +28,25 @@ const list = (value, max, each) => Array.isArray(value) ? value.slice(0, max).ma
 const source = (item) => ["playlist", "album", "liked"].includes(item?.kind) && /^[A-Za-z0-9]{0,40}$/.test(item.id ?? "") && text(item.name)
 	? { kind: item.kind, id: item.id, name: text(item.name) } : null;
 
+const PLACE_OPS = ["home", "work", "favourite", "remove"];
+const placeEdit = (item) => {
+	if (!PLACE_OPS.includes(item?.op) || !text(item.id, 40)) return null;
+	const edit = { id: text(item.id, 40), op: item.op, profile: text(item.profile, 40) };
+	if (item.op === "remove") return text(item.target, 40) ? { ...edit, target: text(item.target, 40) } : null;
+	return point(item) && text(item.name) ? { ...edit, name: text(item.name), lat: item.lat, lng: item.lng } : null;
+};
+const tripSummary = (t) => Number.isFinite(t?.start) && Number.isFinite(t.end) && Number.isFinite(t.distanceM)
+	? { start: t.start, end: t.end, distanceM: t.distanceM, movingS: Number(t.movingS) || 0, score: Number.isFinite(t.score) ? t.score : null, fromName: text(t.fromName, 80) || null, toName: text(t.toName, 80) || null } : null;
+const tags = (value) => isObject(value) ? Object.fromEntries(Object.entries(value).filter(([start, tag]) => /^\d{1,15}$/.test(start) && (tag === "business" || tag === "personal")).slice(-1000)) : {};
+
 const DOCS = {
-	places: { max: 20000, read: ({ places }) => { const out = list(places, 40, (p) => point(p) && text(p.name) ? { label: text(p.label, 40), name: text(p.name), lat: p.lat, lng: p.lng, marker: text(p.marker, 8) } : null); return out && { places: out }; } },
+	places: { max: 20000, read: ({ places }) => { const out = list(places, 40, (p) => point(p) && text(p.name) ? { id: text(p.id, 40), label: text(p.label, 40), name: text(p.name), lat: p.lat, lng: p.lng, marker: text(p.marker, 8) } : null); return out && { places: out }; } },
+	"place-edits": { max: 10000, read: ({ items }) => { const out = list(items, 20, placeEdit); return out && { items: out }; } },
+	history: { max: 150000, read: ({ trips }) => { const out = list(trips, 500, tripSummary); return out && { trips: out }; } },
 	"music-library": { max: 60000, read: ({ items, done }) => { const out = list(items, 200, source); return out && { items: out, done: list(done, 200, source) ?? [] }; } },
 	"music-requests": { max: 10000, read: ({ items }) => { const out = list(items, 20, source); return out && { items: out }; } },
-	tracks: { max: 400000, read: ({ trips }) => { const out = list(trips, 20, (t) => Number.isFinite(t?.start) && Array.isArray(t.track) && t.track.length % 3 === 0 && t.track.every(Number.isFinite) ? { start: t.start, distanceM: Number(t.distanceM) || 0, track: t.track } : null); return out && { trips: out }; } },
-	logbook: { max: 60000, read: (body) => Array.isArray(body.entries) && body.entries.length <= 500 && isObject(body.reminders) ? { entries: body.entries, reminders: body.reminders, odometer: isObject(body.odometer) ? body.odometer : null } : null },
+	tracks: { max: 400000, read: ({ trips }) => { const out = list(trips, 30, (t) => Number.isFinite(t?.start) && Array.isArray(t.track) && t.track.length % 3 === 0 && t.track.every(Number.isFinite) ? { start: t.start, distanceM: Number(t.distanceM) || 0, track: t.track } : null); return out && { trips: out }; } },
+	logbook: { max: 90000, read: (body) => Array.isArray(body.entries) && body.entries.length <= 500 && isObject(body.reminders) ? { entries: body.entries, reminders: body.reminders, odometer: isObject(body.odometer) ? body.odometer : null, tags: tags(body.tags) } : null },
 	trip: { max: 1000, read: ({ destination, etaMs }) => ({ destination: text(destination), etaMs: Number.isFinite(etaMs) ? etaMs : null }) },
 };
 
@@ -128,10 +143,11 @@ export async function extras(request, env, car, now, reply, url) {
 		await writeDoc(env, car, name, value, now);
 		return reply({});
 	}
-	if (method === "DELETE" && (name === "tracks" || name === "places")) { await removeDoc(env, car, name); return reply({}); }
-	if (method === "DELETE" && name === "music-requests") {
+	if (method === "DELETE" && (name === "tracks" || name === "places" || name === "history")) { await removeDoc(env, car, name); return reply({}); }
+	if (method === "DELETE" && (name === "music-requests" || name === "place-edits")) {
 		const id = url.searchParams.get("id") ?? "";
-		const items = ((await readDoc(env, car, name))?.items ?? []).filter((item) => `${item.kind}:${item.id}` !== id);
+		const key = (item) => name === "place-edits" ? item.id : `${item.kind}:${item.id}`;
+		const items = ((await readDoc(env, car, name))?.items ?? []).filter((item) => key(item) !== id);
 		await writeDoc(env, car, name, { items }, now);
 		return reply({});
 	}

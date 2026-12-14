@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { handle } from "./worker.mjs";
+import { sweep } from "./notices.mjs";
 
 const TYPES = { html: "text/html", js: "text/javascript", svg: "image/svg+xml", webmanifest: "application/manifest+json", glb: "model/gltf-binary", jpg: "image/jpeg", png: "image/png" };
 
@@ -16,6 +17,7 @@ export function memoryDb() {
 			bind: (...values) => ({
 				run: async () => db.prepare(sql).run(...values),
 				first: async () => db.prepare(sql).get(...values) ?? null,
+				all: async () => ({ results: db.prepare(sql).all(...values) }),
 			}),
 		}),
 	};
@@ -24,6 +26,8 @@ export function memoryDb() {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 	const env = { DB: memoryDb(), MAPBOX_WEB_TOKEN: process.env.MAPBOX_WEB_TOKEN, VAPID_PUBLIC: process.env.VAPID_PUBLIC, VAPID_PRIVATE: process.env.VAPID_PRIVATE };
 	const port = Number(process.env.PORT) || 8787;
+	// What Cloudflare's cron does when deployed.
+	setInterval(() => void sweep(env, Date.now()).catch(console.warn), 60000).unref();
 	createServer(async (req, res) => {
 		// The phone web app, if it has been built (Cloudflare serves these itself when deployed).
 		const name = new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";

@@ -21,8 +21,8 @@ function offerInstall() {
 	if (/iPhone|iPad|iPod/.test(navigator.userAgent)) document.querySelectorAll<HTMLElement>(".ios-hint").forEach((hint) => (hint.hidden = false));
 }
 
-/** `paired` is called with the 16 characters once they are accepted. */
-export function setupPairing(paired: (code: string) => void) {
+/** `paired` is called with the 16 characters once they are accepted. `current` is the code already in use, or "". */
+export function setupPairing(current: string, paired: (code: string) => void) {
 	const input = $<HTMLInputElement>("code"), button = $<HTMLButtonElement>("pair-button"), error = $("pair-error"), count = $("code-count");
 	let unknown = "";
 	dots("BRAVA", $("wordmark") as unknown as SVGSVGElement);
@@ -37,6 +37,15 @@ export function setupPairing(paired: (code: string) => void) {
 		error.textContent = "";
 	};
 	input.addEventListener("input", show);
+
+	// Scanning the car's QR code opens the app with the code after the #. It still takes a tap, so a link alone pairs nothing.
+	const scanned = /^#pair=([0-9A-Za-z]{16})$/.exec(location.hash)?.[1];
+	if (scanned) {
+		history.replaceState(null, "", location.pathname + location.search);
+		const code = clean(scanned);
+		if (code.length === LENGTH && !current) { input.value = code; show(); }
+		else if (code.length === LENGTH && code !== current && confirm("Pair this phone with a different car? It forgets the one it has now.")) paired(code);
+	}
 
 	$("pair-form").addEventListener("submit", async (event) => {
 		event.preventDefault();

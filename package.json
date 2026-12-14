@@ -71,6 +71,7 @@
 		"mapbox-gl": "^3.35.0",
 		"pbf": "^5.2.0",
 		"pmtiles": "^4.5.0",
+		"qrcode-generator": "^2.0.4",
 		"react": "^19.2.4",
 		"react-dom": "^19.2.4",
 		"three": "^0.183.2"

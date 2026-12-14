@@ -16,7 +16,7 @@ export function registerRemoteDestinationIpc(): void {
 	const readCode = (): string | null => {
 		try { return existsSync(codeFile()) ? readFileSync(codeFile(), "utf8").trim() || null : null; } catch { return null; }
 	};
-	const state = () => ({ available: !!relay(), code: readCode() });
+	const state = () => ({ available: !!relay(), code: readCode(), url: relay() });
 	const request = (code: string, query = "", method = "GET") =>
 		fetch(`${relay()}/destination${query}`, { method, headers: { authorization: `Bearer ${code}` }, signal: AbortSignal.timeout(8000) });
 
@@ -58,7 +58,7 @@ export function registerRemoteDestinationIpc(): void {
 	ipcMain.handle("remote:request", async (_event, method: unknown, path: unknown, body: unknown) => {
 		const code = readCode();
 		if (!relay() || !code || typeof method !== "string" || typeof path !== "string" || !["GET", "PUT", "DELETE"].includes(method)
-			|| !(/^(places|music-library|music-requests|tracks|trip|watch)(\?id=[\w%.-]*)?$/.test(path) || (path === "logbook" && method === "GET"))) return { ok: false };
+			|| !(/^(places|place-edits|history|music-library|music-requests|tracks|trip|watch)(\?id=[\w%.-]*)?$/.test(path) || (path === "logbook" && method === "GET"))) return { ok: false };
 		try {
 			const response = await fetch(`${relay()}/${path}`, { method, headers: { authorization: `Bearer ${code}` }, body: typeof body === "string" ? body : undefined, signal: AbortSignal.timeout(20000) });
 			return { ok: response.ok, data: await response.json() as unknown };

@@ -171,3 +171,17 @@ button.trip .route { width: 44px; height: 44px; background: var(--raised); borde
 .page article .tiles { margin: 0 0 8px; }
 .actions { display: grid; gap: 8px; }
 .actions .wide { margin: 0; min-height: 52px; }
+
+/* Searching takes the whole screen, so the keyboard leaves room for the results. */
+#home-view.searching #map-area { display: none; }
+#home-view.searching #sheet { flex: 1; max-height: none; border-top: 0; padding-top: calc(16px + env(safe-area-inset-top)); }
+#home-view.searching #car-row, #home-view.searching #sheet > .chips, #home-view.searching #share-note, #home-view.searching #replay-stop, #home-view.searching #glance { display: none; }
+#home-view:not(.searching) #pick-on-map { display: none; }
+#search-note { margin: 0; }
+
+select { font: inherit; color: inherit; min-height: 48px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); }
+.page details select { width: 100%; margin-bottom: 8px; }
+.list li form.edit { display: grid; gap: 10px; width: 100%; }
+form.edit label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+form.edit input { width: 100%; font-size: 16px; }
+.list li .chips { flex: none; flex-wrap: nowrap; }

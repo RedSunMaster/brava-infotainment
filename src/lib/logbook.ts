@@ -1,7 +1,9 @@
 /** The car logbook's arithmetic. The phone keeps the logbook; the car says how far it has recorded and shows what is due. */
 export interface Entry { id: string; type: "fuel" | "service"; date: string; odo: number; litres?: number; cost?: number; note?: string }
 export interface Reminders { wof?: string; rego?: string; serviceKm?: number }
-export interface Book { entries: Entry[]; reminders: Reminders; odometer: { km: number; carDistanceM: number } | null }
+export type TripTag = "business" | "personal";
+/** `tags` marks trips for the trip log, by the time each started. */
+export interface Book { entries: Entry[]; reminders: Reminders; odometer: { km: number; carDistanceM: number } | null; tags?: Record<string, TripTag> }
 
 export const EMPTY: Book = { entries: [], reminders: {}, odometer: null };
 
@@ -19,6 +21,27 @@ export function economy(entries: readonly Entry[]): number | null {
 	const distance = fills[fills.length - 1].odo - fills[0].odo;
 	// The first fill's fuel was burnt before the distance being measured.
 	return distance > 0 ? (fills.slice(1).reduce((sum, e) => sum + e.litres!, 0) / distance) * 100 : null;
+}
+
+/** Fuel cost per kilometre over the latest run of priced fill-ups, or null until there are two. */
+export function fuelPerKm(entries: readonly Entry[]): number | null {
+	let run: Entry[] = [];
+	for (const fill of entries.filter((e) => e.type === "fuel").sort((a, b) => a.odo - b.odo)) {
+		// A fill with no price breaks the run, but the distance after it can be measured from there.
+		if (fill.cost) run.push(fill);
+		else run = [fill];
+	}
+	const fills = run.slice(-6);
+	if (fills.length < 2) return null;
+	const distance = fills[fills.length - 1].odo - fills[0].odo;
+	return distance > 0 ? fills.slice(1).reduce((sum, e) => sum + e.cost!, 0) / distance : null;
+}
+
+/** What was spent in a month given as "2026-12". */
+export function monthSpend(entries: readonly Entry[], month: string): { fuel: number; service: number } {
+	const total = { fuel: 0, service: 0 };
+	for (const entry of entries) if (entry.date.startsWith(month)) total[entry.type] += entry.cost ?? 0;
+	return total;
 }
 
 const SOON_DAYS = 30;
