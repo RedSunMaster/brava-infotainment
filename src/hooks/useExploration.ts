@@ -182,7 +182,7 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	fogRef.current.puckSource = () => puckSource.current?.() ?? null;
 	fogRef.current.onPuckFog = amount => { puckFogRef.current = amount; };
 	const queued = useRef<{ pos: LngLat; time: number }[]>([]);
-	const pendingSeedTracks = useRef<readonly (readonly number[])[] | null>(null);
+	const savedTrips = useRef<readonly { start: number; track?: readonly number[] }[]>([]);
 	const heatmapOnRef = useRef(heatmapOn);
 	heatmapOnRef.current = heatmapOn;
 	const heatmapTimer = useRef<number | undefined>(undefined);
@@ -378,10 +378,8 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 				}
 				fogRef.current!.setCells(explorerRef.current!.cells);
 				for (const fix of queued.current.splice(0)) apply(fix.pos, fix.time);
-				if (pendingSeedTracks.current && explorerRef.current!.seedHeatFromTracks(pendingSeedTracks.current)) {
-					dirty.current = true;
-				}
-				pendingSeedTracks.current = null;
+				// Not into the stand-in map used while the real one cannot be read: merging would count those trips twice.
+				if (readable && explorerRef.current!.seedHeatFromTracks(savedTrips.current)) dirty.current = true;
 				if (heatmapOnRef.current) refreshHeatmap(true);
 				loadOutlines();
 				refreshStats(true);
@@ -531,10 +529,11 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		};
 	}, [mapRef, mapLoaded, heatmapOn]);
 
-	const seedHeat = useCallback((tracks: readonly (readonly number[])[]) => {
+	const seedHeat = useCallback((trips: readonly { start: number; track?: readonly number[] }[]) => {
+		savedTrips.current = trips;
 		const explorer = explorerRef.current;
-		if (!explorer) { pendingSeedTracks.current = tracks; return; }
-		if (explorer.seedHeatFromTracks(tracks)) {
+		if (!explorer || blocked.current) return;
+		if (explorer.seedHeatFromTracks(trips)) {
 			dirty.current = true;
 			if (heatmapOnRef.current) refreshHeatmap(true);
 		}
@@ -564,7 +563,7 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 
 	// For the phone (see useFogSync). Nothing while the saved map is unread.
 	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${explorer.heatTotal}` : null; }, [profileId]);
-	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat } = explorer.toJSON(); return heat ? { v, cells, heat } : { v, cells }; }, []);
+	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat, heatSince } = explorer.toJSON(); return { v, cells, ...(heat ? { heat } : {}), ...(heatSince ? { heatSince } : {}) }; }, []);
 
 	return { recordFix, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
 }

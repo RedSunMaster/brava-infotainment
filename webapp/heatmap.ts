@@ -1,5 +1,6 @@
 import mapboxgl from "mapbox-gl";
 import { Explorer } from "../src/lib/exploration";
+import type { SharedTrip } from "./extras";
 import { HEATMAP_KEY, applyHeatmapLayer, buildHeatmapGeoJson, heatmapBounds, removeHeatmapLayer, type HeatmapGeoJson } from "../src/lib/heatmapLayer";
 
 async function unpack(data: string): Promise<unknown> {
@@ -17,7 +18,8 @@ function writeStored(value: boolean): void {
 
 /**
  * The car's travel heat map on the phone's map, controlled from Settings (and mirrored by a quick chip on the map).
- * Uses the same compressed `/fog` sync payload as Fog of War, so no extra upload is needed.
+ * Uses the same compressed `/fog` sync payload as Fog of War, so no extra upload is needed. A car that has sent no trip
+ * counts yet is filled in from the recent trip routes it shares (`/tracks`), so the roads still differ in heat.
  */
 export function heatmapView(
 	map: mapboxgl.Map,
@@ -37,6 +39,16 @@ export function heatmapView(
 		settingsButton.setAttribute("aria-pressed", String(on));
 		settingsButton.textContent = on ? "Travel heat map: On" : "Travel heat map: Off";
 	};
+
+	/** The shared trip routes; empty when sharing is off or they cannot be fetched. */
+	async function sharedTrips(): Promise<SharedTrip[]> {
+		try {
+			const response = await api("/tracks");
+			return response.ok ? ((await response.json()) as { value: { trips: SharedTrip[] } | null }).value?.trips ?? [] : [];
+		} catch {
+			return [];
+		}
+	}
 
 	const remove = () => {
 		removeHeatmapLayer(map);
@@ -60,6 +72,7 @@ export function heatmapView(
 				return;
 			}
 			const explorer = Explorer.fromJSON(await unpack(fog.data));
+			if (explorer.heat.size === 0) explorer.seedHeatFromTracks(await sharedTrips());
 			if (!on) return;
 			const data = buildHeatmapGeoJson(explorer.heat, explorer.cells);
 			lastData = data;

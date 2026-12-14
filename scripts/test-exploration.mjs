@@ -305,13 +305,33 @@ test("travel heat counts passes along driven roads, resists traffic creep, and r
 	assert.equal(merged.heatTotal, 0);
 });
 
+test("saved trips still count after heat has been recorded live, and cleared maps stay cleared", () => {
+	const explorer = new Explorer();
+	drive(explorer, [[0, 0], [400, 0]]);
+	const [x, y] = toCellSpace(at(200, 0));
+	const key = cellKey(Math.floor(x), Math.floor(y));
+	const trip = { start: 1000, track: [...at(0, 0), 0, ...at(200, 0), 10, ...at(400, 0), 20] };
+	assert.equal(explorer.heat.get(key), 1);
+	// Four saved trips, one of them the drive just counted live: four passes, not five.
+	explorer.seedHeatFromTracks([trip, trip, trip, trip]);
+	assert.equal(explorer.heat.get(key), 4);
+	// Older tracks being dropped later does not lower the count.
+	explorer.seedHeatFromTracks([trip]);
+	assert.equal(explorer.heat.get(key), 4);
+
+	explorer.reset();
+	const copy = Explorer.fromJSON(JSON.parse(JSON.stringify(explorer.toJSON())));
+	assert.equal(copy.seedHeatFromTracks([trip]), false);
+	assert.equal(copy.heat.size, 0);
+});
+
 test("seedHeatFromTracks backfills existing trip tracks once and buildHeatmapGeoJson weights repeated routes higher", () => {
 	const explorer = new Explorer();
-	const track = [...at(0, 0), 0, ...at(200, 0), 10, ...at(400, 0), 20];
-	const sideTrack = [...at(0, 200), 0, ...at(200, 200), 10];
-	assert.equal(explorer.seedHeatFromTracks([track, track, track, sideTrack]), true);
-	// Calling again is a no-op once heat exists.
-	assert.equal(explorer.seedHeatFromTracks([track]), false);
+	const trip = { start: 1000, track: [...at(0, 0), 0, ...at(200, 0), 10, ...at(400, 0), 20] };
+	const side = { start: 1000, track: [...at(0, 200), 0, ...at(200, 200), 10] };
+	assert.equal(explorer.seedHeatFromTracks([trip, trip, trip, side]), true);
+	// Running it again counts nothing twice.
+	assert.equal(explorer.seedHeatFromTracks([trip, trip, trip, side]), false);
 
 	const [hotX, hotY] = toCellSpace(at(200, 0));
 	const [coolX, coolY] = toCellSpace(at(100, 200));

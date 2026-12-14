@@ -167,6 +167,8 @@ export interface SavedExploration {
 	suburbs?: VisitedSuburb[];
 	/** Travel heat counts: sorted cell keys stored as interleaved [deltaKey, count, ...]. */
 	heat?: number[];
+	/** When the map was last cleared; older trips add no heat. */
+	heatSince?: number;
 }
 
 export interface VisitedSuburb { id: string; name: string; at: number }
@@ -177,6 +179,8 @@ export class Explorer {
 	readonly heat = new Map<number, number>();
 	/** Sum of all heat counts; used to detect changes cheaply. */
 	heatTotal = 0;
+	/** Trips that started before this (the last time the map was cleared) add no heat. */
+	heatSince = 0;
 	/** Explored ground, in square metres. */
 	areaM2 = 0;
 	/** Everything driven with a GPS fix since recording began. */
@@ -249,29 +253,36 @@ export class Explorer {
 		return true;
 	}
 
-	/** Backfills travel heat from saved trip tracks when no heat has been recorded yet. */
-	seedHeatFromTracks(tracks: readonly (readonly number[])[]): boolean {
-		if (this.heat.size > 0) return false;
-		for (const track of tracks) {
-			if (track.length < 6) continue;
+	/**
+	 * Raises travel heat to what the saved trips show: a road cell counts once for every trip through it. Counts are only
+	 * ever raised, never added, so this is safe to run again and again: drives already counted live are not counted twice,
+	 * and counts from trips whose track has since been dropped are kept.
+	 */
+	seedHeatFromTracks(trips: readonly { start: number; track?: readonly number[] }[]): boolean {
+		const passes = new Map<number, number>();
+		for (const { start, track } of trips) {
+			if (!track || track.length < 6 || start < this.heatSince) continue;
 			const seen = new Set<number>();
-			let prev: [number, number] | null = null;
+			let prev: [number, number] | null = null, prevPos: LngLat | null = null;
 			for (let i = 0; i + 1 < track.length; i += 3) {
-				const lng = track[i], lat = track[i + 1];
-				if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
-				const curr = toCellSpace([lng, lat]);
-				const [ax, ay] = prev ?? curr;
+				const pos: LngLat = [track[i], track[i + 1]];
+				if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) continue;
+				const curr = toCellSpace(pos);
+				// A long gap (lost reception) is not joined: the straight line across it is not a road that was driven.
+				const [ax, ay] = prev && prevPos && distanceM(prevPos, pos) <= MAX_JOIN_M ? prev : curr;
 				const [bx, by] = curr;
 				const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) * 2));
 				for (let s = 0; s <= steps; s++) {
 					const t = s / steps;
-					const key = cellKey(Math.floor(ax + (bx - ax) * t), Math.floor(ay + (by - ay) * t));
-					if (!seen.has(key)) { seen.add(key); this.addHeat(key, 1); }
+					seen.add(cellKey(Math.floor(ax + (bx - ax) * t), Math.floor(ay + (by - ay) * t)));
 				}
-				prev = curr;
+				prev = curr; prevPos = pos;
 			}
+			for (const key of seen) passes.set(key, (passes.get(key) ?? 0) + 1);
 		}
-		return this.heat.size > 0;
+		let changed = false;
+		for (const [key, count] of passes) if (this.addHeat(key, count - (this.heat.get(key) ?? 0))) changed = true;
+		return changed;
 	}
 
 	/** Records one pass for each road cell crossed by segment a→b, ignoring cells counted recently on this drive. */
@@ -390,6 +401,7 @@ export class Explorer {
 		this.heat.clear();
 		this.heatTotal = 0;
 		this.heatCooldown.clear();
+		this.heatSince = Date.now();
 		this.areaM2 = 0;
 		this.distanceM = 0;
 		this.newDistanceM = 0;
@@ -414,7 +426,7 @@ export class Explorer {
 				heat[i * 2 + 1] = this.heat.get(keys[i])!;
 			}
 		}
-		return { v: SAVE_VERSION, cells: deltas, distanceM: this.distanceM, newDistanceM: this.newDistanceM, places: this.places, startedAt: this.startedAt, milestones: this.milestones, suburbs: this.suburbs, ...(heat ? { heat } : {}) };
+		return { v: SAVE_VERSION, cells: deltas, distanceM: this.distanceM, newDistanceM: this.newDistanceM, places: this.places, startedAt: this.startedAt, milestones: this.milestones, suburbs: this.suburbs, ...(heat ? { heat } : {}), ...(this.heatSince ? { heatSince: this.heatSince } : {}) };
 	}
 
 	/** Whether saved data is a map this version can read (anything else must never be saved over). */
@@ -427,6 +439,7 @@ export class Explorer {
 	merge(other: Explorer): void {
 		for (const key of other.cells) this.add(key);
 		for (const [key, count] of other.heat) this.addHeat(key, count);
+		this.heatSince = Math.max(this.heatSince, other.heatSince);
 		this.distanceM += other.distanceM;
 		this.newDistanceM += other.newDistanceM;
 		for (const place of other.places) this.discover(place);
@@ -465,6 +478,7 @@ export class Explorer {
 		if (Array.isArray(saved.suburbs)) {
 			explorer.suburbs = saved.suburbs.filter((item): item is VisitedSuburb => !!item && typeof item.id === "string" && typeof item.name === "string" && typeof item.at === "number");
 		}
+		explorer.heatSince = finite(saved.heatSince);
 		if (Array.isArray(saved.heat) && saved.heat.length >= 2) {
 			let key = 0;
 			for (let i = 0; i + 1 < saved.heat.length; i += 2) {

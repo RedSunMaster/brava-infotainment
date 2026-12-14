@@ -425,8 +425,7 @@ export default function App() {
 	const exploreSeedHeat = explore.seedHeat;
 	useEffect(() => {
 		if (!drives.loaded) return;
-		const tracks = drives.trips.flatMap(trip => trip.track ? [trip.track] : []);
-		if (tracks.length) exploreSeedHeat(tracks);
+		exploreSeedHeat(drives.trips);
 	}, [drives.loaded, drives.trips, exploreSeedHeat]);
 	const exploreFix = explore.recordFix, pacmanFix = pacman.recordFix, driveFix = drives.recordFix;
 	/** Real fixes also feed the speed-limit lookup used when no route gives the limit (set up with the speed signs below). */
