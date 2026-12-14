@@ -1,7 +1,7 @@
 import mapboxgl from "mapbox-gl";
 import { Explorer } from "../src/lib/exploration";
 import type { SharedTrip } from "./extras";
-import { HEATMAP_KEY, applyHeatmapLayer, buildHeatmapGeoJson, heatmapBounds, removeHeatmapLayer, type HeatmapGeoJson } from "../src/lib/heatmapLayer";
+import { HEATMAP_KEY, applyHeatmapLayer, decodeRoads, heatLines, heatmapBounds, removeHeatmapLayer, roadNetwork, type HeatmapGeoJson } from "../src/lib/heatmapLayer";
 
 async function unpack(data: string): Promise<unknown> {
 	const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
@@ -18,8 +18,8 @@ function writeStored(value: boolean): void {
 
 /**
  * The car's travel heat map on the phone's map, controlled from Settings (and mirrored by a quick chip on the map).
- * Uses the same compressed `/fog` sync payload as Fog of War, so no extra upload is needed. A car that has sent no trip
- * counts yet is filled in from the recent trip routes it shares (`/tracks`), so the roads still differ in heat.
+ * Uses the same compressed `/fog` sync payload as Fog of War, which carries the trip counts and the driven roads. A car
+ * that has sent no roads or counts yet is filled in from the recent trip routes it shares (`/tracks`).
  */
 export function heatmapView(
 	map: mapboxgl.Map,
@@ -71,14 +71,21 @@ export function heatmapView(
 				applyHeatmapLayer(map, lastData, true);
 				return;
 			}
-			const explorer = Explorer.fromJSON(await unpack(fog.data));
-			if (explorer.heat.size === 0) explorer.seedHeatFromTracks(await sharedTrips());
+			const saved = await unpack(fog.data);
+			const explorer = Explorer.fromJSON(saved);
+			let roads = decodeRoads((saved as { roads?: unknown }).roads);
 			if (!on) return;
-			const data = buildHeatmapGeoJson(explorer.heat, explorer.cells);
+			if (!roads.length || !explorer.heat.size) {
+				const trips = await sharedTrips();
+				if (!explorer.heat.size) explorer.seedHeatFromTracks(trips);
+				if (!roads.length) roads = roadNetwork(trips.map((trip) => trip.track));
+			}
+			if (!on) return;
+			const data = heatLines(roads, explorer.heat);
 			lastData = data;
 			applyHeatmapLayer(map, data, true);
 			if (frame) {
-				const bounds = heatmapBounds(explorer.heat, explorer.cells);
+				const bounds = heatmapBounds(data);
 				if (bounds) map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 40, maxZoom: 14, pitch: 0 });
 				frame = false;
 			}

@@ -11,7 +11,7 @@ async function compile(name, links = {}) {
 }
 const explorationUrl = await compile("exploration");
 const { Explorer, toCellSpace, cellKey, REVEAL_RADIUS_M, metersPerCell } = await import(explorationUrl);
-const { buildHeatmapGeoJson, heatmapBounds, heatScale } = await import(await compile("heatmapLayer", { exploration: explorationUrl }));
+const { roadNetwork, encodeRoads, decodeRoads, heatLines, heatmapBounds, heatScale } = await import(await compile("heatmapLayer", { exploration: explorationUrl }));
 const { outlineFromNominatim, contains, cellsInside, shareExplored, FULLY_EXPLORED } = await import(await compile("suburbs", { exploration: explorationUrl }));
 const { newMilestones } = await import(await compile("milestones"));
 
@@ -325,7 +325,7 @@ test("saved trips still count after heat has been recorded live, and cleared map
 	assert.equal(copy.heat.size, 0);
 });
 
-test("seedHeatFromTracks backfills existing trip tracks once and buildHeatmapGeoJson weights repeated routes higher", () => {
+test("seedHeatFromTracks backfills existing trip tracks once", () => {
 	const explorer = new Explorer();
 	const trip = { start: 1000, track: [...at(0, 0), 0, ...at(200, 0), 10, ...at(400, 0), 20] };
 	const side = { start: 1000, track: [...at(0, 200), 0, ...at(200, 200), 10] };
@@ -337,21 +337,45 @@ test("seedHeatFromTracks backfills existing trip tracks once and buildHeatmapGeo
 	const [coolX, coolY] = toCellSpace(at(100, 200));
 	assert.equal(explorer.heat.get(cellKey(Math.floor(hotX), Math.floor(hotY))), 3);
 	assert.equal(explorer.heat.get(cellKey(Math.floor(coolX), Math.floor(coolY))), 1);
+});
 
-	const geojson = buildHeatmapGeoJson(explorer.heat, explorer.cells);
-	assert.equal(geojson.features.length, explorer.heat.size);
-	const weights = geojson.features.map(f => f.properties.w);
+const lengthM = (line) => line.slice(1).reduce((sum, [lng, lat], i) => sum + Math.hypot((lng - line[i][0]) / M_LNG, (lat - line[i][1]) / M_LAT), 0);
+
+test("each road is one line however often it was driven, and junctions meet", () => {
+	const main = [...at(0, 0), 0, ...at(1000, 0), 60];
+	// The same road with a few metres of GPS error, then out and back along it within one trip.
+	const noisy = [...at(0, 8), 0, ...at(1000, -6), 60];
+	const thereAndBack = [...at(0, 0), 0, ...at(1000, 0), 60, ...at(0, 5), 120];
+	const turnOff = [...at(0, 0), 0, ...at(500, 0), 30, ...at(500, 400), 60];
+	const lines = roadNetwork([main, noisy, thereAndBack, turnOff]);
+	const total = lines.reduce((sum, line) => sum + lengthM(line), 0);
+	assert.ok(total > 1350 && total < 1480, `1000 m of main road and 400 m of side street, got ${Math.round(total)}`);
+	const side = lines.find(line => line.some(([, lat]) => lat > at(0, 100)[1]));
+	assert.ok(lines[0].some(([lng, lat]) => lng === side[0][0] && lat === side[0][1]), "the side street starts on the main road");
+	// A gap too long to be a road is not drawn across.
+	assert.equal(roadNetwork([[...at(0, 0), 0, ...at(100, 0), 5, ...at(5000, 0), 300, ...at(5100, 0), 310]]).length, 2);
+});
+
+test("road lines shade smoothly from cold to hot, and survive being sent to the phone", () => {
+	const explorer = new Explorer();
+	const long = { start: 1, track: [...at(0, 0), 0, ...at(1000, 0), 60] };
+	const half = { start: 1, track: [...at(0, 0), 0, ...at(500, 0), 30] };
+	explorer.seedHeatFromTracks([long, ...Array(7).fill(half)]);
+	const roads = roadNetwork([long.track, half.track]);
+	const lines = heatLines(roads, explorer.heat);
+	const weights = lines.features.map(f => f.properties.w);
 	assert.equal(Math.min(...weights), 0, "a road driven once is the coldest");
-	assert.ok(Math.max(...weights) > 0.4, "a road driven three times is clearly warmer");
-	assert.ok(weights.every(w => w >= 0 && w <= 1));
+	assert.ok(Math.max(...weights) > 0.9, "a road driven eight times is hot");
+	assert.ok(weights.every((w, i) => i === 0 || Math.abs(w - weights[i - 1]) < 0.25), `no hard steps: ${weights}`);
+	const bounds = heatmapBounds(lines);
+	assert.ok(bounds[2] - bounds[0] > 900 * M_LNG);
+	assert.equal(heatmapBounds(heatLines([], explorer.heat)), null);
 
-	const bounds = heatmapBounds(explorer.heat, explorer.cells);
-	assert.ok(bounds && bounds[2] > bounds[0] && bounds[3] > bounds[1]);
-
-	// Falls back to explored cells when heat is empty.
-	const fallbackOnly = buildHeatmapGeoJson(new Map(), new Set([cellKey(Math.floor(hotX), Math.floor(hotY))]));
-	assert.equal(fallbackOnly.features.length, 1);
-	assert.equal(fallbackOnly.features[0].properties.w, 0);
+	const copy = decodeRoads(JSON.parse(JSON.stringify(encodeRoads(roads))));
+	assert.equal(copy.length, roads.length);
+	assert.ok(copy[0].length < roads[0].length / 10, "a straight road is sent as very few points");
+	assert.ok(Math.abs(lengthM(copy[0]) - lengthM(roads[0])) < 5);
+	assert.deepEqual(decodeRoads("junk"), []);
 });
 
 test("heat scale: once is cold, regular routes are hot, and one extreme road does not wash the rest out", () => {

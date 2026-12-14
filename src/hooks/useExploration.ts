@@ -3,7 +3,7 @@ import { ipcRenderer } from "electron";
 import type mapboxgl from "mapbox-gl";
 import { Explorer, cellKey, distanceM, toCellSpace, type DiscoveredPlace, type LngLat } from "../lib/exploration";
 import { FOG_LAYER_ID, FogLayer } from "../lib/fogLayer";
-import { applyHeatmapLayer, buildHeatmapGeoJson, removeHeatmapLayer } from "../lib/heatmapLayer";
+import { applyHeatmapLayer, encodeRoads, heatLines, removeHeatmapLayer, roadNetwork, HEATMAP_LAYER_ID } from "../lib/heatmapLayer";
 import type { ExplorationLoad } from "../explorationMain";
 import { cellsInside, contains, outlineFromNominatim, shareExplored, type SuburbOutline } from "../lib/suburbs";
 import { newMilestones, type Milestone } from "../lib/milestones";
@@ -272,17 +272,29 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		} catch { state.failedAt = Date.now(); keepForLater("suburbs", pos); return false; } finally { state.busy = false; }
 	}, [visitSuburb, keepForLater]);
 
+	/** The driven roads as lines, worked out again only when the saved trips change or the map is cleared. */
+	const roadCache = useRef<{ trips: unknown; since: number; lines: LngLat[][] } | null>(null);
+	const roads = useCallback((explorer: Explorer): LngLat[][] => {
+		const trips = savedTrips.current, since = explorer.heatSince;
+		if (roadCache.current?.trips !== trips || roadCache.current.since !== since) {
+			// Newest first: recent trips decide each road's shape.
+			const tracks = trips.flatMap(trip => trip.track && trip.start >= since ? [trip.track] : []).reverse();
+			roadCache.current = { trips, since, lines: roadNetwork(tracks) };
+		}
+		return roadCache.current.lines;
+	}, []);
+
 	const refreshHeatmap = useCallback((now = false) => {
 		const run = () => {
 			heatmapTimer.current = undefined;
 			const map = mapRef.current;
 			const explorer = explorerRef.current;
 			if (!map || !heatmapOnRef.current || !explorer) return;
-			applyHeatmapLayer(map, buildHeatmapGeoJson(explorer.heat, explorer.cells), true);
+			applyHeatmapLayer(map, heatLines(roads(explorer), explorer.heat), true);
 		};
 		if (now) { window.clearTimeout(heatmapTimer.current); run(); }
 		else if (heatmapTimer.current === undefined) heatmapTimer.current = window.setTimeout(run, 4000);
-	}, [mapRef]);
+	}, [mapRef, roads]);
 
 	const apply = useCallback((pos: LngLat, time: number) => {
 		const explorer = explorerRef.current!;
@@ -515,8 +527,8 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		const ensure = () => {
 			if (!heatmapOn) { removeHeatmapLayer(map); return; }
 			const explorer = explorerRef.current;
-			if (!explorer || !map.isStyleLoaded()) return;
-			applyHeatmapLayer(map, buildHeatmapGeoJson(explorer.heat, explorer.cells), true);
+			if (!explorer || !map.isStyleLoaded() || map.getLayer(HEATMAP_LAYER_ID)) return;
+			applyHeatmapLayer(map, heatLines(roads(explorer), explorer.heat), true);
 		};
 		ensure();
 		const events = ["style.load", "styledata", "idle"] as const;
@@ -527,16 +539,15 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 			heatmapTimer.current = undefined;
 			removeHeatmapLayer(map);
 		};
-	}, [mapRef, mapLoaded, heatmapOn]);
+	}, [mapRef, mapLoaded, heatmapOn, roads]);
 
 	const seedHeat = useCallback((trips: readonly { start: number; track?: readonly number[] }[]) => {
 		savedTrips.current = trips;
 		const explorer = explorerRef.current;
 		if (!explorer || blocked.current) return;
-		if (explorer.seedHeatFromTracks(trips)) {
-			dirty.current = true;
-			if (heatmapOnRef.current) refreshHeatmap(true);
-		}
+		if (explorer.seedHeatFromTracks(trips)) dirty.current = true;
+		// A new trip can add a road even when its counts were already recorded on the way.
+		if (heatmapOnRef.current) refreshHeatmap(true);
 	}, [refreshHeatmap]);
 
 	// Lets the dev tools drive the explorer without a GPS receiver; never in packaged builds.
@@ -562,8 +573,8 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const dismissNotice = useCallback((key: string) => setNotices(list => list.filter(item => item.key !== key)), []);
 
 	// For the phone (see useFogSync). Nothing while the saved map is unread.
-	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${explorer.heatTotal}` : null; }, [profileId]);
-	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat, heatSince } = explorer.toJSON(); return { v, cells, ...(heat ? { heat } : {}), ...(heatSince ? { heatSince } : {}) }; }, []);
+	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${explorer.heatTotal}:${savedTrips.current.length}:${savedTrips.current[savedTrips.current.length - 1]?.start}` : null; }, [profileId]);
+	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat, heatSince } = explorer.toJSON(); return { v, cells, ...(heat ? { heat } : {}), ...(heatSince ? { heatSince } : {}), roads: encodeRoads(roads(explorer)) }; }, [roads]);
 
 	return { recordFix, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
 }
