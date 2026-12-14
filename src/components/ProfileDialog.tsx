@@ -4,6 +4,7 @@ import AddRounded from "@mui/icons-material/AddRounded";
 import EditRounded from "@mui/icons-material/EditRounded";
 import DriveButton from "./DriveButton";
 import { useKeyboard } from "../contexts/KeyboardContext";
+import SpotifyAccounts from "./SpotifyAccounts";
 import { useProfiles } from "../contexts/ProfileContext";
 import { AVATARS, COLOURS, MAX_NAME, MAX_PROFILES, type Profile } from "../lib/profiles";
 
@@ -65,6 +66,7 @@ export default function ProfileDialog({ open, onClose, lockSwitch, lockEdit }: P
 							</Box>;
 						})}
 					</Box>
+					<SpotifyAccounts disabled={lockSwitch} />
 					<DriveButton variant="outlined" color="inherit" disabled={lockEdit || profiles.length >= MAX_PROFILES} startIcon={<AddRounded />} onClick={() => startEdit({ id: null, name: "", avatar: AVATARS[profiles.length % AVATARS.length], color: nextColour() })} sx={{ minHeight: 72 }}>Add profile</DriveButton>
 					<Typography sx={{ fontSize: 18, color: "text.secondary" }}>Each profile keeps its own climate, favourites, saved places, voice, route and map settings.</Typography>
 				</> : <>

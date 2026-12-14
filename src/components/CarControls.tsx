@@ -29,6 +29,11 @@ import MusicPlayer from "./MusicPlayer";
 import { useLocalMusic } from "../hooks/useLocalMusic";
 import { useMusic } from "../hooks/useMusic";
 import { usePhoneMusic } from "../hooks/usePhoneMusic";
+import { usePassengerDj } from "../hooks/usePassengerDj";
+import { useSoundtrack } from "../hooks/useSoundtrack";
+import { PLAY_SONGS_EVENT } from "./RoadSongs";
+import type { Heard } from "../lib/soundtrack";
+import { ACCOUNT_EVENT } from "../lib/spotifyAccount";
 import OfflineOffer from "./OfflineOffer";
 import QuietNotice from "./QuietNotice";
 import { useSpotify } from "../hooks/useSpotify";
@@ -204,6 +209,26 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
  const local = useLocalMusic(localDucked ? duckedVolume(musicTarget, voiceLevels.get().music) : musicTarget);
  const music = useMusic(spotify, local);
  usePhoneMusic(spotify, local);
+ const dj = usePassengerDj(music);
+ useSoundtrack(music, local, isDriving && !noMusic);
+ // Another account was picked: stop this one's music before the player starts again on the new one.
+ useEffect(() => {
+  const stop = () => { if (spotifyRef.current.track?.isPlaying) void spotifyRef.current.pause().catch((): void => undefined); };
+  window.addEventListener(ACCOUNT_EVENT, stop);
+  return () => window.removeEventListener(ACCOUNT_EVENT, stop);
+ }, []);
+ // "Play these" on the road soundtrack.
+ const playRef = useRef((_songs: Heard[]): void => undefined);
+ playRef.current = (songs) => {
+  const tracks = songs.flatMap(song => { const track = local.playlists.flatMap(list => list.tracks).find(item => item.path === song.uri); return track ? [track] : []; });
+  const playing = tracks.length ? music.playLocal(tracks) : music.spotify.playSongs(songs.map(song => song.uri).filter(uri => uri.startsWith("spotify:")));
+  void playing.catch(() => setError("Those songs could not be played."));
+ };
+ useEffect(() => {
+  const play = (event: Event) => playRef.current((event as CustomEvent<Heard[]>).detail);
+  window.addEventListener(PLAY_SONGS_EVENT, play);
+  return () => window.removeEventListener(PLAY_SONGS_EVENT, play);
+ }, []);
  const musicTargetRef = useRef(musicTarget);
  musicTargetRef.current = musicTarget;
  // True while a spoken prompt has the music lowered.
@@ -385,7 +410,7 @@ function CarControls({ overlay, isDriving, panel: tab, setPanel: setTab, editing
   {error && <Box sx={{ mx: 2, mb: 1.5 }}><QuietNotice onClose={() => setError(null)}>{error}</QuietNotice></Box>}
   {messageCard}
   {tab && !noMusic && <Box role="region" id="dashboard-panel" data-map-obstruction aria-label="media controls" sx={{ maxHeight: libraryOpen ? "none" : "min(50vh, 760px)", overflowY: "auto", position: "relative", mx: 2, mb: 1.5, bgcolor: (theme) => alpha(theme.palette.background.paper, libraryOpen ? 0.98 : 0.92), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8, p: 1.5 }}>
-   <MusicPlayer music={music} local={local} isDriving={isDriving} navigating={navigating} onLibraryChange={setLibraryOpen} onClose={() => setTab(null)} />
+   <MusicPlayer dj={dj} music={music} local={local} isDriving={isDriving} navigating={navigating} onLibraryChange={setLibraryOpen} onClose={() => setTab(null)} />
   </Box>}
   {/* The music card floats over the map and is hidden while the full player is open (the player has its own volume); tap the track to open it. */}
   {tab !== "media" && !noMusic && <Box sx={{ alignSelf: "stretch", display: "flex", alignItems: "center", mx: 2, mb: 1.5, bgcolor: (theme) => alpha(theme.palette.background.paper, 0.92), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 6, px: 1.5, py: 1, gap: 1, "& .MuiButton-root": { minHeight: 80 } }}>

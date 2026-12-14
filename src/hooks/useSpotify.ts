@@ -4,6 +4,7 @@ import { appScale } from "../lib/masterVolume";
 import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong, playAfterSkip } from "../lib/spotifySelection";
 import { isLeftover, pastPlayerIds, rememberPlayerId } from "../lib/spotifyLeftover";
 import { jumpMethod, skipsTo, splitQueue, stepToQueued } from "../lib/queueSplit";
+import { activeAccount, claimAccessToken, generateChallenge, generateVerifier, EXPIRY_KEY, SCOPES, SCOPE_KEY, TOKEN_KEY, accounts, saveAccount } from "../lib/spotifyAccount";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
 export type { SpotifyEpisode, SpotifyShow } from "../lib/spotifyShows";
 
@@ -13,25 +14,8 @@ const CLIENT_ID = process.env.SPOTIFY_CLIENT_ID!;
 const CAR_DEVICE_NAME = (process.env.SPOTIFY_DEVICE_NAME || "Brava").toLowerCase();
 const REDIRECT_URI = "myapp://callback"; // must match Spotify dashboard exactly
 
-const SCOPES = [
-	"user-read-playback-state",
-	"user-modify-playback-state",
-	"user-read-currently-playing",
-	"playlist-read-private",
-	"playlist-read-collaborative",
-	"user-library-read", // liked songs, saved podcasts and audiobooks
-	"user-library-modify", // liking and unliking the song that is playing
-	"user-read-playback-position", // where each episode was left
-	"streaming", // the in-app player (Web Playback SDK)
-	"user-read-email",
-	"user-read-private",
-].join(" ");
-
-const TOKEN_KEY = "spotify_access_token";
-const EXPIRY_KEY = "spotify_token_expiry";
 const VERIFIER_KEY = "spotify_code_verifier";
 const REFRESH_KEY = "spotify_refresh_token"; // web fallback only
-const SCOPE_KEY = "spotify_scope"; // what the current sign-in was actually allowed to do
 
 // ─── Web Playback SDK typings (minimal) ───────────────────────────────────────
 interface SpotifyPlayer {
@@ -54,30 +38,10 @@ declare global {
 	}
 }
 
-// ─── PKCE helpers ─────────────────────────────────────────────────────────────
-
-function generateVerifier(length = 128): string {
-	const chars =
-		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-	return Array.from(crypto.getRandomValues(new Uint8Array(length)))
-		.map((b) => chars[b % chars.length])
-		.join("");
-}
-
-async function generateChallenge(verifier: string): Promise<string> {
-	const digest = await crypto.subtle.digest(
-		"SHA-256",
-		new TextEncoder().encode(verifier),
-	);
-	return btoa(String.fromCharCode(...new Uint8Array(digest)))
-		.replace(/\+/g, "-")
-		.replace(/\//g, "_")
-		.replace(/=+$/, "");
-}
-
 // ─── Token helpers ────────────────────────────────────────────────────────────
 
 function getStoredToken(): string | null {
+	claimAccessToken();
 	const token = localStorage.getItem(TOKEN_KEY);
 	const expiry = localStorage.getItem(EXPIRY_KEY);
 	if (!token || !expiry) return null;
@@ -90,28 +54,32 @@ function getStoredToken(): string | null {
 }
 
 // The refresh token lives in the main process, encrypted; the renderer only asks for it.
-async function readRefreshToken(): Promise<string | null> {
+async function readRefreshToken(account = activeAccount()): Promise<string | null> {
 	const ipc = getIpc();
-	if (ipc) return (await ipc.invoke("spotify-refresh-get")) ?? null;
+	if (ipc) return (await ipc.invoke("spotify-refresh-get", account)) ?? null;
 	return localStorage.getItem(REFRESH_KEY);
 }
-async function saveRefreshToken(token: string | null): Promise<void> {
+async function saveRefreshToken(token: string | null, account = activeAccount()): Promise<void> {
 	const ipc = getIpc();
-	if (ipc) await ipc.invoke("spotify-refresh-set", token);
+	if (ipc) await ipc.invoke("spotify-refresh-set", token, account);
 	else if (token) localStorage.setItem(REFRESH_KEY, token);
 	else localStorage.removeItem(REFRESH_KEY);
 }
 
 /** One renewal at a time: Spotify may replace the refresh token on every use, so two at once would break it. */
 let renewal: Promise<string | null> | null = null;
+let renewalAccount = "";
 /** True when the last renewal failed for a reason that may pass (no network yet at boot, a server error). */
 let renewalRetryable = false;
 /** Swaps the saved refresh token for a new access token. Resolves null if there is none or it was refused. */
 function renewAccessToken(): Promise<string | null> {
-	if (renewal) return renewal;
+	// The profile can change while this runs: everything here belongs to the account it started for.
+	const account = activeAccount();
+	if (renewal && renewalAccount === account) return renewal;
 	renewalRetryable = false;
+	renewalAccount = account;
 	renewal = (async () => {
-		const refresh = await readRefreshToken();
+		const refresh = await readRefreshToken(account);
 		if (!refresh) return null;
 		try {
 			const res = await fetch("https://accounts.spotify.com/api/token", {
@@ -121,20 +89,23 @@ function renewAccessToken(): Promise<string | null> {
 			});
 			const data = await res.json().catch((): null => null);
 			if (res.ok && data?.access_token) {
+				if (data.refresh_token) await saveRefreshToken(data.refresh_token, account);
+				if (activeAccount() !== account) return null;
 				storeToken(data.access_token, data.expires_in, data.scope);
-				if (data.refresh_token) await saveRefreshToken(data.refresh_token);
 				return data.access_token as string;
 			}
 			// Spotify said no (revoked or expired): forget it so the next connect starts clean.
-			if (res.status === 400 && data?.error === "invalid_grant") await saveRefreshToken(null);
+			if (res.status === 400 && data?.error === "invalid_grant") await saveRefreshToken(null, account);
 			else renewalRetryable = true;
 		} catch {
 			// Offline: keep the saved token and try again later.
 			renewalRetryable = true;
 		}
 		return null;
-	})().finally(() => { renewal = null; });
-	return renewal;
+	})();
+	const current = renewal;
+	void current.finally(() => { if (renewal === current) renewal = null; });
+	return current;
 }
 
 function storeToken(token: string, expiresIn: number, scope?: string): void {
@@ -239,6 +210,8 @@ export interface UseSpotifyReturn {
 	playLiked: (items: SpotifyQueueItem[], index?: number) => Promise<void>;
 	/** Adds a song to the end of the play queue. */
 	addToQueue: (uri: string) => Promise<void>;
+	findSongs: (query: string) => Promise<SpotifyQueueItem[]>;
+	playSongs: (uris: string[]) => Promise<void>;
 	/** Saved podcasts and audiobooks. They need the extra permissions, so an older sign-in has to reconnect once. */
 	shows: SpotifyShow[];
 	audiobooks: SpotifyShow[];
@@ -496,6 +469,16 @@ export function useSpotify(): UseSpotifyReturn {
 		[token],
 	);
 
+	// The account's own name, for the list of accounts.
+	useEffect(() => {
+		if (!token) return;
+		const account = activeAccount();
+		void spotifyFetch("/me").then(me => {
+			const known = accounts().find(item => item.id === account);
+			if (known && me?.display_name && account === activeAccount()) saveAccount({ ...known, name: me.display_name, spotifyId: me.id });
+		});
+	}, [token, spotifyFetch]);
+
 	const [queueNow, setQueueNow] = useState<SpotifyQueueItem | null>(null);
 	const asQueueItem = (item: any): SpotifyQueueItem => ({
 		id: item.id,
@@ -583,6 +566,13 @@ export function useSpotify(): UseSpotifyReturn {
 		},
 		[spotifyFetch],
 	);
+
+	/** A search whose results go to the caller, leaving the library's own results alone. */
+	const findSongs = useCallback(async (query: string): Promise<SpotifyQueueItem[]> => {
+		const data = await spotifyFetch(`/search?q=${encodeURIComponent(query)}&type=track&limit=10`);
+		if (!data?.tracks?.items) throw new Error("Could not search just now.");
+		return (data.tracks.items as any[]).filter(Boolean).map((item) => toQueueItem(item));
+	}, [spotifyFetch]);
 
 	// ── Liked songs and the queue ────────────────────────────────────────────
 	const [albums, setAlbums] = useState<SpotifyAlbum[]>([]);
@@ -1105,6 +1095,13 @@ export function useSpotify(): UseSpotifyReturn {
 		catch (cause) { setTrackLiked(!next); throw cause; }
 	}, [likedId, trackLiked, spotifyFetch]);
 
+	/** Plays these songs, in this order. */
+	const playSongs = useCallback(async (uris: string[]) => {
+		if (!uris.length) return;
+		await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", { uris: uris.slice(0, 100) });
+		setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 600);
+	}, [spotifyFetch, fetchPlayback, onCarDevice]);
+
 	const playEpisodes = useCallback(
 		async (episodes: SpotifyEpisode[], index: number) => {
 			if (!episodes[index]) return;
@@ -1165,6 +1162,8 @@ export function useSpotify(): UseSpotifyReturn {
 		fetchCollectionTracks,
 		playLiked,
 		addToQueue,
+		findSongs,
+		playSongs,
 		volume,
 		setVolume,
 	};

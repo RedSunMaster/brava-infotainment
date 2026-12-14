@@ -64,6 +64,15 @@ export function registerRemoteDestinationIpc(): void {
 			return { ok: response.ok, data: await response.json() as unknown };
 		} catch { return { ok: false }; }
 	});
+	// Signing Spotify in from a phone, and Passenger DJ: these use their own keys, not the pairing code (see relay/guests.mjs).
+	ipcMain.handle("remote:guests", async (_event, method: unknown, path: unknown, key: unknown, body: unknown) => {
+		if (!relay() || typeof method !== "string" || typeof path !== "string" || typeof key !== "string" || !["GET", "PUT", "DELETE"].includes(method)
+			|| !["spotify/code", "dj/host"].includes(path)) return { ok: false };
+		try {
+			const response = await fetch(`${relay()}/${path}`, { method, headers: { authorization: `Bearer ${key}` }, body: typeof body === "string" ? body : undefined, signal: AbortSignal.timeout(10000) });
+			return { ok: response.ok, data: await response.json() as unknown };
+		} catch { return { ok: false }; }
+	});
 	ipcMain.handle("remote:send-stats", (_event, body: unknown) => upload("stats", body));
 	// The explored map grows with driving, so it goes compressed.
 	ipcMain.handle("remote:send-fog", (_event, body: unknown) => typeof body === "string" ? upload("fog", JSON.stringify({ data: gzipSync(body).toString("base64") })) : false);

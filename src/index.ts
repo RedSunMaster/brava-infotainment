@@ -191,10 +191,11 @@ ipcMain.on("splash-shown", () => {
 // ── Spotify refresh token ─────────────────────────────────────────────────────
 // Kept in a file in the app's data folder, encrypted with the system keyring when there is one, so
 // Spotify stays connected across restarts without signing in again.
-const spotifyTokenFile = () => join(app.getPath("userData"), "spotify-refresh-token");
-ipcMain.handle("spotify-refresh-get", () => {
+// A profile with its own Spotify account has its own file; "" is the car's shared account.
+const spotifyTokenFile = (account: unknown = "") => join(app.getPath("userData"), typeof account === "string" && /^[a-z0-9]{1,32}$/.test(account) ? `spotify-refresh-token-${account}` : "spotify-refresh-token");
+ipcMain.handle("spotify-refresh-get", (_event, account?: string) => {
 	try {
-		const file = spotifyTokenFile();
+		const file = spotifyTokenFile(account);
 		if (!existsSync(file)) return null;
 		const raw = readFileSync(file);
 		const encrypted = raw[0] === 1;
@@ -205,9 +206,9 @@ ipcMain.handle("spotify-refresh-get", () => {
 		return null;
 	}
 });
-ipcMain.handle("spotify-refresh-set", (_event, token: string | null) => {
+ipcMain.handle("spotify-refresh-set", (_event, token: string | null, account?: string) => {
 	try {
-		const file = spotifyTokenFile();
+		const file = spotifyTokenFile(account);
 		if (!token) {
 			if (existsSync(file)) unlinkSync(file);
 			return;

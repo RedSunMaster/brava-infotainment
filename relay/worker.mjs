@@ -4,6 +4,8 @@
  *
  * A destination may carry "stops" to pass through first. The other exchanges are described in extras.mjs.
  *
+ * Signing Spotify in from a phone and Passenger DJ are described in guests.mjs.
+ *
  * There are no accounts. The car makes a random pairing code, the phone is given the same code, and both send it as
  * "Authorization: Bearer <code>". Only a hash of it is stored.
  *
@@ -21,6 +23,7 @@
  */
 import { extras, news, notify, point, readDoc, resolve, shared, writeDoc } from "./extras.mjs";
 import { summarise, sweep } from "./notices.mjs";
+import { clearGuests, guests } from "./guests.mjs";
 
 export const MAX_STATS = 40000;
 // Under the database's limit for one row.
@@ -84,6 +87,8 @@ export async function handle(request, env, now = Date.now(), later = (work) => v
 	// The web app's map token. It is public by nature; restrict it to the web app's address in Mapbox.
 	if (url.pathname === "/config" && request.method === "GET") return reply({ mapboxToken: env.MAPBOX_WEB_TOKEN ?? null, pushKey: env.VAPID_PRIVATE ? env.VAPID_PUBLIC ?? null : null });
 	if (url.pathname === "/shared") return shared(request, env, now, reply);
+	const open = await guests(request, env, now, reply, url);
+	if (open) return open;
 	const car = await carKey(request);
 	if (!car) return reply({ error: "bad pairing code" }, 401);
 	if (url.pathname === "/car") {
@@ -127,5 +132,5 @@ export async function handle(request, env, now = Date.now(), later = (work) => v
 export default {
 	fetch: (request, env, context) => handle(request, env, Date.now(), (work) => context.waitUntil(work.catch(() => {}))),
 	// The notifications that are about time passing rather than the car reporting (see notices.mjs).
-	scheduled: (event, env, context) => context.waitUntil(sweep(env, Date.now())),
+	scheduled: (event, env, context) => context.waitUntil(Promise.all([sweep(env, Date.now()), clearGuests(env, Date.now())])),
 };

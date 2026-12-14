@@ -70,7 +70,7 @@ export function useMusic(spotify: UseSpotifyReturn, local: LocalMusic) {
 		cycleRepeat: async () => { if (isLocal) local.cycleRepeat(); else await spotify.cycleRepeat(); },
 		playLocal: (tracks: LocalTrack[], index = 0) => startLocal(() => local.playList(tracks, index)),
 		playQueued: (index: number) => startLocal(() => local.jumpTo(index)),
-		spotify: { ...spotify, play: thenSpotify(spotify.play), playTrack: thenSpotify(spotify.playTrack), playContext: thenSpotify(spotify.playContext), playLiked: thenSpotify(spotify.playLiked), playEpisodes: thenSpotify(spotify.playEpisodes) } as UseSpotifyReturn,
+		spotify: { ...spotify, play: thenSpotify(spotify.play), playTrack: thenSpotify(spotify.playTrack), playContext: thenSpotify(spotify.playContext), playLiked: thenSpotify(spotify.playLiked), playSongs: thenSpotify(spotify.playSongs), playEpisodes: thenSpotify(spotify.playEpisodes) } as UseSpotifyReturn,
 	};
 }
 export type Music = ReturnType<typeof useMusic>;

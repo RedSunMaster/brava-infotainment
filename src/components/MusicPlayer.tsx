@@ -21,9 +21,12 @@ import type { LocalMusic } from "../hooks/useLocalMusic";
 import DriveButton from "./DriveButton";
 import MusicLibrary from "./MusicLibrary";
 import MasterVolume from "./MasterVolume";
+import PassengerDjButton from "./PassengerDj";
+import SpotifyAccountsButton from "./SpotifyAccountsButton";
+import type { PassengerDj } from "../hooks/usePassengerDj";
 import { useKeyboard } from "../contexts/KeyboardContext";
 
-interface Props { music: Music; local: LocalMusic; isDriving: boolean; navigating?: boolean; onLibraryChange?: (open: boolean) => void; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void }
+interface Props { music: Music; local: LocalMusic; isDriving: boolean; navigating?: boolean; onLibraryChange?: (open: boolean) => void; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void; dj?: PassengerDj }
 function formatTime(ms: number) {
  const seconds = Math.max(0, Math.floor(ms / 1000));
  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -32,7 +35,7 @@ function formatTime(ms: number) {
 const STEP_BUTTON = { bgcolor: "surface.main", borderRadius: 3, "&:hover": { bgcolor: "surface.main" }, "& .MuiSvgIcon-root": { fontSize: 34 } } as const;
 const TRANSPORT = { minHeight: 72, minWidth: 0, borderRadius: 3, "& .MuiSvgIcon-root": { fontSize: 44 } } as const;
 /** The one music player: the same controls whether the song comes from Spotify or from the car. */
-export default function MusicPlayer({ music, local, isDriving, navigating = false, onLibraryChange, onClose }: Props) {
+export default function MusicPlayer({ music, local, isDriving, navigating = false, onLibraryChange, onClose, dj }: Props) {
  const [libraryOpen, setLibraryOpen] = useState(false);
  const [error, setError] = useState<string | null>(null);
  const [seekingMs, setSeekingMs] = useState<number | null>(null);
@@ -61,6 +64,8 @@ export default function MusicPlayer({ music, local, isDriving, navigating = fals
      <Typography noWrap sx={{ fontSize: 24, color: "text.secondary" }}>{track ? [track.artists, track.album, isLocal ? "On this car" : ""].filter(Boolean).join(" · ") : spotify.isConnected ? "Nothing playing. Press play, or pick something in Library." : local.playlists.length ? "Pick something in Library, or connect Spotify while parked" : "Connect Spotify while parked"}</Typography>
     </Box>
     {!isLocal && spotify.isConnected && track && spotify.trackLiked !== null && <DriveButton color={spotify.trackLiked ? "primary" : "inherit"} aria-label={spotify.trackLiked ? "Remove from Liked Songs" : "Add to Liked Songs"} aria-pressed={spotify.trackLiked} onClick={() => void run(spotify.toggleLikeCurrent)} sx={{ ...STEP_BUTTON, flexShrink: 0, minHeight: 72, minWidth: 72 }}>{spotify.trackLiked ? <FavoriteRounded /> : <FavoriteBorderRounded />}</DriveButton>}
+    <SpotifyAccountsButton disabled={isDriving} />
+    {dj && spotify.isConnected && <PassengerDjButton dj={dj} />}
     {<DriveButton aria-label="Browse library" onClick={() => setLibraryOpen(true)} startIcon={<LibraryMusicRounded />} sx={{ ...STEP_BUTTON, flexShrink: 0, minHeight: 72, px: 2, fontSize: 22, fontWeight: 700 }}>Library</DriveButton>}
     {onClose && <DriveButton color="inherit" aria-label="Close music player" onClick={onClose} sx={{ ...STEP_BUTTON, flexShrink: 0, minHeight: 72, minWidth: 72 }}><KeyboardArrowDownRounded /></DriveButton>}
    </Box>

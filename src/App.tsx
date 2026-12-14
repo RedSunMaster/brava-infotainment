@@ -72,8 +72,11 @@ import { readSavedPlaces, savePlace, setPlaceMarker, defaultMarker, type PlaceTa
 import { readFavourites, addFavourite, removeFavourite, setFavouriteMarker, nextMarker } from "./lib/favourites";
 import { useRouteHazards } from "./hooks/useRouteHazards";
 import { useExploration } from "./hooks/useExploration";
-import { HEATMAP_KEY } from "./lib/heatmapLayer";
+import { HEATMAP_KEY, HEATMAP_LAYER_ID } from "./lib/heatmapLayer";
 import { useDrives } from "./hooks/useDrives";
+import RoadSongs from "./components/RoadSongs";
+import { ACCOUNT_EVENT } from "./lib/spotifyAccount";
+import { readPlays, songsAt, type Heard } from "./lib/soundtrack";
 import { useFreeDriveLimit } from "./hooks/useFreeDriveLimit";
 import { useOnline } from "./hooks/useOnline";
 import { PACMAN_GHOSTS_KEY, PACMAN_REGROW_KEY, PACMAN_SOUND_KEY, isSoundSetting, usePacman } from "./hooks/usePacman";
@@ -422,6 +425,17 @@ export default function App() {
 	const driveDestinationRef = useRef<() => [number, number] | null>(() => navDestRef.current);
 	const [smoothHud, setSmoothHud] = usePersistentState("brava-smooth-hud", true, isBool);
 	const drives = useDrives(mapRef, mapLoaded, activeProfile.id, gameMode === "ghost", driveLimitRef, driveDestinationRef);
+	const [roadSongs, setRoadSongs] = useState<Heard[] | null>(null);
+	const closeRoadSongs = useCallback(() => setRoadSongs(null), []);
+	const tripsRef = useRef(drives.trips);
+	tripsRef.current = drives.trips;
+	// Picking another Spotify account restarts the music player (and only that) on it.
+	const [accountEpoch, setAccountEpoch] = useState(0);
+	useEffect(() => {
+		const changed = () => setAccountEpoch(n => n + 1);
+		window.addEventListener(ACCOUNT_EVENT, changed);
+		return () => window.removeEventListener(ACCOUNT_EVENT, changed);
+	}, []);
 	const exploreSeedHeat = explore.seedHeat;
 	useEffect(() => {
 		if (!drives.loaded) return;
@@ -940,6 +954,12 @@ export default function App() {
 			if (menuRef.current.open) { menuRef.current.close(); return; }
 			if (isDriving || Date.now() < ignoreClickUntil) return;
 			if (!onUsableMap(event.point)) return;
+			// With the travel heat map showing, a tap on one of its roads asks what has played there.
+			const { x, y } = event.point;
+			if (map.getLayer(HEATMAP_LAYER_ID) && map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers: [HEATMAP_LAYER_ID] }).length) {
+				setRoadSongs(songsAt(readPlays(localStorage), tripsRef.current, [event.lngLat.lng, event.lngLat.lat]));
+				return;
+			}
 			void pickLocation(event.lngLat, event.point);
 		};
 
@@ -1546,7 +1566,8 @@ export default function App() {
 				/>
 
 			</Box>
-			<CarControls navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={!inService && !phoneOpen ? <MessageCard quiet={isDriving} onRead={guidance.readAloud} onOpenList={openPhone} /> : undefined} />
+			<RoadSongs songs={roadSongs} onClose={closeRoadSongs} />
+			<CarControls key={accountEpoch} navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={!inService && !phoneOpen ? <MessageCard quiet={isDriving} onRead={guidance.readAloud} onOpenList={openPhone} /> : undefined} />
 			{/* Clear view hides everything else, so the way back is always here: a quiet button in the corner. */}
 			{clearView && <DriveButton color="inherit" aria-label="Show the controls" onClick={() => setClearView(false)} sx={{ position: "absolute", left: 24, bottom: 24, zIndex: 30, minWidth: 0, width: 72, height: 72, borderRadius: "50%", opacity: 0.6, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.85), border: "1px solid", borderColor: "divider", boxShadow: 6, "&:hover, &:focus-visible": { opacity: 1, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.95) } }}><VisibilityRounded sx={{ fontSize: 36 }} /></DriveButton>}
 		</Box>

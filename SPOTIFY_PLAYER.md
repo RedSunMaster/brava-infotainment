@@ -59,3 +59,19 @@ shows "Playing on Brava" whichever one is playing. The app tells them apart by d
 new songs, playlists and episodes go to it, even if the app's own player is on; the in-app player is used only when no other Brava is found.
 If you run both at once, Spotify on your phone will list two devices called Brava; turn the in-app player off in Settings > Sound > Music player
 to avoid the duplicate.
+
+## More than one account
+
+The account button in the music player (also in the profile menu) lists the accounts on the car. Pick one at any time; each profile
+remembers its last pick. **Add an account with your phone** shows a QR code: sign in on the phone, the relay holds Spotify's reply for a
+few minutes, and the car collects it (`relay/guests.mjs`).
+
+- In the [Spotify dashboard](https://developer.spotify.com/dashboard), add `https://brava.mcnut.net/spotify/callback` to the app's
+  redirect URIs, and add each person's Spotify email to its users (Spotify allows five).
+- Each account needs Premium. spotifyd stays signed in to its own account, so other accounts play through the in-app player:
+  leave it on in Settings > Sound > Music player.
+
+## Passenger DJ
+
+The button beside **Library** in the music player shows a QR code. Passengers search and add songs on their own phones; the car adds
+them with the driver's account. It needs internet, and ends when the driver ends it, the car restarts, or after four hours.
