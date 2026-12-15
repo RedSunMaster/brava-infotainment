@@ -873,8 +873,21 @@ export function useSpotify(): UseSpotifyReturn {
 			if (state) await playerRef.current!.seek(0);
 			else await spotifyFetch("/me/player/seek?position_ms=0", "PUT");
 			setTrack((t) => t && { ...t, progressMs: 0 });
-		} else if (state) await playerRef.current!.previousTrack();
-		else await spotifyFetch("/me/player/previous", "POST");
+		} else if (state) {
+			// The player's own previousTrack can land on the song with no sound while reporting it as playing. Starting the
+			// song above it from the playlist is the same as picking a song, which does play, so that is used when possible.
+			const before = state.track_window?.previous_tracks?.slice(-1)[0];
+			const context: string | undefined = state.context?.uri;
+			const device = ownDeviceRef.current;
+			let started = false;
+			if (before?.uri && context && device) {
+				try {
+					await spotifyFetch(`/me/player/play?device_id=${encodeURIComponent(device)}`, "PUT", { context_uri: context, offset: { uri: before.uri }, position_ms: 0 });
+					started = true;
+				} catch { /* Falls back to the player's own previous. */ }
+			}
+			if (!started) await playerRef.current!.previousTrack();
+		} else await spotifyFetch("/me/player/previous", "POST");
 		// Previous always ends with the song playing.
 		await playAfterSkip({
 			from: restart ? undefined : from,
