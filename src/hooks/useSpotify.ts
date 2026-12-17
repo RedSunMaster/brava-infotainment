@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { masterVolume } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
-import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, restartsSong, playAfterSkip } from "../lib/spotifySelection";
+import { playLikedSelection, loadLikedUris, playSelectedWithShuffle, stepPlayback, transportQueue } from "../lib/spotifySelection";
 import { isLeftover, pastPlayerIds, rememberPlayerId } from "../lib/spotifyLeftover";
 import { jumpMethod, skipsTo, splitQueue, stepToQueued } from "../lib/queueSplit";
 import { activeAccount, claimAccessToken, generateChallenge, generateVerifier, EXPIRY_KEY, SCOPES, SCOPE_KEY, TOKEN_KEY, accounts, saveAccount } from "../lib/spotifyAccount";
@@ -856,53 +856,43 @@ export function useSpotify(): UseSpotifyReturn {
 		await spotifyFetch("/me/player/pause", "PUT");
 	}, [spotifyFetch]);
 
-	const next = useCallback(async () => {
-		if (await localPlayer()) { await playerRef.current!.nextTrack(); setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 250); return; }
-		await spotifyFetch("/me/player/next", "POST");
-		setTimeout(() => {
-			void fetchPlayback().catch(() => setTrack(null));
-		}, 600);
-	}, [spotifyFetch, fetchPlayback]);
-
-	const previous = useCallback(async () => {
-		// As in Spotify itself: part-way into a song this starts it again; right at the start it goes back one.
-		const state = playerRef.current ? await playerRef.current.getCurrentState().catch((): null => null) : null;
-		const restart = restartsSong(state ? state.position : track?.progressMs);
-		const from: string | undefined = state ? state.track_window?.current_track?.id : track?.id;
-		if (restart) {
-			if (state) await playerRef.current!.seek(0);
-			else await spotifyFetch("/me/player/seek?position_ms=0", "PUT");
-			setTrack((t) => t && { ...t, progressMs: 0 });
-		} else if (state) {
-			// The player's own previousTrack can land on the song with no sound while reporting it as playing. Starting the
-			// song above it from the playlist is the same as picking a song, which does play, so that is used when possible.
-			const before = state.track_window?.previous_tracks?.slice(-1)[0];
-			const context: string | undefined = state.context?.uri;
-			const device = ownDeviceRef.current;
-			let started = false;
-			if (before?.uri && context && device) {
-				try {
-					await spotifyFetch(`/me/player/play?device_id=${encodeURIComponent(device)}`, "PUT", { context_uri: context, offset: { uri: before.uri }, position_ms: 0 });
-					started = true;
-				} catch { /* Falls back to the player's own previous. */ }
+	const [enqueueTransport] = useState(transportQueue);
+	const step = useCallback((direction: "next" | "previous") => enqueueTransport(async () => {
+		const player = playerRef.current;
+		const local = player && await player.getCurrentState().catch((): null => null);
+		const remote = local ? null : await spotifyFetch("/me/player");
+		const read = async () => {
+			if (local) {
+				const now = await player.getCurrentState().catch((): null => null);
+				return now && !now.loading ? { id: now.track_window?.current_track?.id, paused: now.paused } : null;
 			}
-			if (!started) await playerRef.current!.previousTrack();
-		} else await spotifyFetch("/me/player/previous", "POST");
-		// Previous always ends with the song playing.
-		await playAfterSkip({
-			from: restart ? undefined : from,
-			read: state
-				? async () => {
-					const now = await playerRef.current?.getCurrentState().catch((): null => null);
-					return now && !now.loading ? { id: now.track_window?.current_track?.id, paused: now.paused } : null;
-				}
-				: async () => { const data = await spotifyFetch("/me/player"); return data?.item ? { id: data.item.id, paused: !data.is_playing } : null; },
-			pause: state ? async () => { await playerRef.current?.pause(); } : () => spotifyFetch("/me/player/pause", "PUT"),
-			resume: state ? async () => { await playerRef.current?.resume(); } : () => spotifyFetch("/me/player/play", "PUT"),
-			wait: () => new Promise<void>(resolve => setTimeout(resolve, state ? 250 : 600)),
+			const data = await spotifyFetch("/me/player");
+			return data?.item ? { id: data.item.id, paused: !data.is_playing } : null;
+		};
+		const wait = () => new Promise<void>(resolve => setTimeout(resolve, local ? (direction === "previous" ? 250 : 100) : 500));
+		cancelAnnounce();
+		await stepPlayback({
+			direction, read, wait,
+			from: local?.track_window?.current_track?.id ?? remote?.item?.id,
+			position: local?.position ?? remote?.progress_ms,
+			restart: async () => {
+				if (local) await player.seek(0);
+				else await spotifyFetch("/me/player/seek?position_ms=0", "PUT");
+				setTrack(t => t && { ...t, progressMs: 0 });
+			},
+			next: local ? () => player.nextTrack() : () => spotifyFetch("/me/player/next", "POST"),
+			previous: () => {
+				// Step through Connect history. Restarting the playlist at a URI loses shuffle,
+				// manually queued tracks and the position of duplicate songs.
+				const device = local && ownDeviceRef.current;
+				return spotifyFetch(`/me/player/previous${device ? "?device_id=" + encodeURIComponent(device) : ""}`, "POST");
+			},
+			resume: local ? () => player.resume() : () => spotifyFetch("/me/player/play", "PUT"),
 		});
-		void fetchPlayback().catch(() => setTrack(null));
-	}, [spotifyFetch, fetchPlayback, track?.progressMs, track?.id]);
+		await fetchPlayback().catch(() => setTrack(null));
+	}), [enqueueTransport, spotifyFetch, fetchPlayback, cancelAnnounce]);
+	const next = useCallback(() => step("next"), [step]);
+	const previous = useCallback(() => step("previous"), [step]);
 
 	const seek = useCallback(async (positionMs: number) => {
 		const max = track?.durationMs ?? positionMs;
@@ -1025,10 +1015,7 @@ export function useSpotify(): UseSpotifyReturn {
 
 	// Jumping ahead is starting the playlist or album at the song (one request) when that keeps the order; otherwise it is pressing
 	// "next", one confirmed press at a time. A run of unconfirmed presses gets merged or doubled by Spotify and lands on the wrong song.
-	const skippingRef = useRef(false);
-	const skipToQueued = useCallback(async (uri: string, shownAt: number) => {
-		if (skippingRef.current) return;
-		skippingRef.current = true;
+	const skipToQueued = useCallback((uri: string, shownAt: number) => enqueueTransport(async () => {
 		try {
 			// Both reads at once: every round trip here is time before the music changes.
 			const [current, playing] = await Promise.all([readQueue(), spotifyFetch("/me/player").catch((): null => null)]);
@@ -1068,11 +1055,10 @@ export function useSpotify(): UseSpotifyReturn {
 				pollMs: local ? 100 : 250,
 			});
 		} finally {
-			skippingRef.current = false;
 			// The tapped song already shows as playing; the queue list catches up in the background.
 			void fetchQueue();
 		}
-	}, [readQueue, spotifyFetch, fetchQueue, startSelection, localPlayer, track?.contextUri, track?.shuffle]);
+	}), [enqueueTransport, readQueue, spotifyFetch, fetchQueue, startSelection, localPlayer, track?.contextUri, track?.shuffle]);
 
 	const addToQueue = useCallback(async (uri: string) => {
 		await spotifyFetch(await onCarDevice(`/me/player/queue?uri=${encodeURIComponent(uri)}`), "POST");

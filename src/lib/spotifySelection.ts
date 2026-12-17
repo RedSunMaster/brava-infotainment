@@ -1,27 +1,32 @@
+/** A transport command can resolve before Spotify publishes the new track. */
+export function transportQueue() {
+ let tail = Promise.resolve();
+ return (command: () => Promise<void>) => {
+  const result = tail.then(command);
+  tail = result.catch((): void => undefined);
+  return result;
+ };
+}
+
 /** "Previous" restarts a song that is more than a few seconds in. */
 export function restartsSong(progressMs: number | undefined): boolean {
  return (progressMs ?? 0) > 3000;
 }
 
-/**
- * Spotify can move to another song and not play it, while still reporting it as playing. So once the new song is loaded it
- * is paused and started again, and then watched until the player agrees that it is playing.
- */
+/** Wait for the new song. Pausing a playing song here can race the resume and leave it silent. */
 export async function playAfterSkip(options: {
  /** The song being left; leave out when staying on the same song, which only needs to be playing. */
  from?: string;
  /** Null when the player cannot say (still loading, or out of reach). */
  read: () => Promise<{ id: string; paused: boolean } | null>;
- pause: () => Promise<unknown>;
  resume: () => Promise<unknown>;
  wait: () => Promise<void>;
 }): Promise<void> {
  if (options.from !== undefined) for (let attempt = 0; attempt < 8; attempt++) {
   await options.wait();
   const state = await options.read();
-  if (!state || state.id === options.from) continue;
-  if (!state.paused) await options.pause();
-  await options.resume();
+  if (!state?.id || state.id === options.from) continue;
+  if (state.paused) await options.resume();
   break;
  }
  for (let attempt = 0; attempt < 4; attempt++) {
@@ -80,5 +85,27 @@ export async function playLikedSelection(selected: string, start: (body: Record<
   // Older Connect players can reject the collection context as an invalid request.
   if ((error as { status?: number })?.status !== 400) throw error;
   await start({ uris: likedPlaybackUris(await loadUris(), selected) }, selected);
+ }
+}
+
+export async function stepPlayback(options: Parameters<typeof playAfterSkip>[0] & {
+ direction: "previous" | "next";
+ position?: number;
+ next: () => Promise<unknown>;
+ previous: () => Promise<unknown>;
+ restart: () => Promise<void>;
+}) {
+ if (options.direction === "previous") {
+  const restart = restartsSong(options.position);
+  if (restart) await options.restart();
+  else await options.previous();
+  await playAfterSkip({ ...options, from: restart ? undefined : options.from });
+  return;
+ }
+ await options.next();
+ for (let attempt = 0; attempt < 8; attempt++) {
+  await options.wait();
+  const now = await options.read();
+  if (now?.id && now.id !== options.from) return;
  }
 }

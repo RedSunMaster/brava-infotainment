@@ -4,7 +4,7 @@ import test from "node:test";
 import ts from "typescript";
 const source = await readFile(new URL("../src/lib/spotifySelection.ts", import.meta.url), "utf8");
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
-const { playLikedSelection, loadLikedUris, likedPlaybackUris, playSelectedWithShuffle, restartsSong, playAfterSkip } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
+const { transportQueue, stepPlayback, playLikedSelection, loadLikedUris, likedPlaybackUris, playSelectedWithShuffle, restartsSong, playAfterSkip } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
 test("a liked-song tap plays its Spotify collection offset without reading the library", async () => {
  const calls = [];
  await playLikedSelection("b", async body => calls.push(body), () => assert.fail("read library"));
@@ -60,10 +60,10 @@ function player(states) {
  const calls = [];
  return { calls, read: async () => states.length > 1 ? states.shift() : states[0], pause: async () => calls.push("pause"), resume: async () => calls.push("resume"), wait: async () => {} };
 }
-test("after going back, the new song is paused and started again once it has loaded", async () => {
+test("going back leaves the new song playing without sending a competing pause", async () => {
  const fake = player([null, { id: "b", paused: false }, { id: "a", paused: false }]);
  await playAfterSkip({ from: "b", ...fake });
- assert.deepEqual(fake.calls, ["pause", "resume"]);
+ assert.deepEqual(fake.calls, []);
 });
 test("a song left paused is started, and one already playing is left alone", async () => {
  const paused = player([{ id: "a", paused: true }, { id: "a", paused: false }]);
@@ -72,4 +72,37 @@ test("a song left paused is started, and one already playing is left alone", asy
  const playing = player([{ id: "a", paused: false }]);
  await playAfterSkip(playing);
  assert.deepEqual(playing.calls, []);
+});
+
+test("rapid forward and back follow the existing queue even when playback updates lag", async () => {
+ const enqueue = transportQueue();
+ const order = ["C", "A", "queued", "B", "A"];
+ let index = 1, pending = 0, delay = 0, paused = false;
+ const heard = [];
+ const press = async delta => {
+  assert.equal(pending, 0, "overlapping skip");
+  pending = delta;
+  delay = 3;
+ };
+ const command = direction => enqueue(async () => {
+  await stepPlayback({
+   direction, position: 0, from: order[index],
+   next: () => press(1), previous: () => press(-1), restart: () => assert.fail(),
+   wait: async () => {
+    if (--delay === 0) { index += pending; pending = 0; heard.push(order[index]); }
+   },
+   read: async () => delay === 1 ? null : { id: order[index], paused },
+   pause: async () => { paused = true; }, resume: async () => { paused = false; },
+  });
+ });
+ await Promise.all(["next", "next", "previous", "previous", "next", "previous", "previous"].map(command));
+ assert.deepEqual(heard, ["queued", "B", "queued", "A", "queued", "A", "C"]);
+ assert.equal(paused, false);
+});
+test("failed command does not block later presses", async () => {
+ const enqueue = transportQueue();
+ await assert.rejects(enqueue(async () => { throw new Error("offline"); }));
+ let ran = false;
+ await enqueue(async () => { ran = true; });
+ assert.ok(ran);
 });
