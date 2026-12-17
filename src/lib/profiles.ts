@@ -59,10 +59,11 @@ function scopedKeys(storage: StorageLike): string[] {
 	return keys;
 }
 
-function stash(storage: StorageLike, id: string): void {
+function stash(storage: StorageLike, id: string): boolean {
 	const snapshot: Record<string, string> = {};
 	for (const key of scopedKeys(storage)) { const value = storage.getItem(key); if (value !== null) snapshot[key] = value; }
-	try { storage.setItem(DATA_PREFIX + id, JSON.stringify(snapshot)); } catch { /* Out of space: the next profile still loads. */ }
+	try { storage.setItem(DATA_PREFIX + id, JSON.stringify(snapshot)); } catch { return false; }
+	return true;
 }
 
 function load(storage: StorageLike, id: string): void {
@@ -104,33 +105,64 @@ export function deleteProfile(storage: StorageLike, id: string): ProfileState {
 	return write(storage, { ...state, profiles: state.profiles.filter(item => item.id !== id) });
 }
 
+// Written last so an interrupted handover cannot expose any remaining owner settings.
+const SERVICE_READY = "brava-service-ready";
+export interface ServiceBackup { state: ProfileState; owner: string }
+
+export function restoreService(storage: StorageLike, backup: ServiceBackup | null): ProfileState {
+	if (!backup) return readProfiles(storage);
+	const { state, owner } = backup;
+	if (state.activeId !== SERVICE_ID || !validSession(state.service) || !state.profiles.some(p => p.id === state.service.returnTo)) throw new Error("Invalid service backup");
+	if (storage.getItem(SERVICE_READY) !== state.service.salt) {
+		for (const key of scopedKeys(storage)) storage.removeItem(key);
+		storage.removeItem(SERVICE_LOG_KEY);
+	}
+	storage.setItem(DATA_PREFIX + state.service.returnTo, owner);
+	storage.setItem(PROFILES_KEY, JSON.stringify(state));
+	storage.setItem(SERVICE_READY, state.service.salt);
+	return state;
+}
+
 /**
  * Hands the car over: keeps the current driver's settings, then switches to an empty Service profile that only `pin` leaves.
  * Does nothing if service mode is already on or the PIN is not four digits.
  */
-export function enterService(storage: StorageLike, pin: string, now: number): ProfileState {
+export function enterService(storage: StorageLike, pin: string, now: number, save?: (backup: ServiceBackup) => void): ProfileState {
 	const state = readProfiles(storage);
 	if (state.service || !validPin(pin)) return state;
-	stash(storage, state.activeId);
+	if (!stash(storage, state.activeId)) throw new Error("Could not save driver settings");
+	const salt = newSalt();
+	const next = { profiles: state.profiles, activeId: SERVICE_ID, service: { pin: hashPin(pin, salt), salt, startedAt: now, returnTo: state.activeId } };
+	storage.setItem(PROFILES_KEY, JSON.stringify(next));
+	try { save?.({ state: next, owner: storage.getItem(DATA_PREFIX + state.activeId)! }); }
+	catch (error) {
+		storage.setItem(PROFILES_KEY, JSON.stringify(state));
+		throw error;
+	}
 	// The mechanic always starts from defaults, never from the last visit's settings.
 	try { storage.removeItem(DATA_PREFIX + SERVICE_ID); } catch { /* Nothing to clear. */ }
 	load(storage, SERVICE_ID);
-	try { storage.setItem(SERVICE_LOG_KEY, JSON.stringify(EMPTY_LOG)); } catch { /* The log starts on the first fix. */ }
-	const salt = newSalt();
-	return write(storage, { profiles: state.profiles, activeId: SERVICE_ID, service: { pin: hashPin(pin, salt), salt, startedAt: now, returnTo: state.activeId } });
+	try { storage.setItem(SERVICE_LOG_KEY, JSON.stringify(EMPTY_LOG)); storage.setItem(SERVICE_READY, salt); } catch { /* The log starts on the first fix. */ }
+	return next;
 }
 
 /**
  * Leaves service mode if `pin` is right: the owner's settings come back, the Service profile's are thrown away, and the
  * visit is returned (and kept as the last one). Null for a wrong PIN, or when service mode is not on.
  */
-export function exitService(storage: StorageLike, pin: string, now: number): { state: ProfileState; visit: ServiceVisit } | null {
+export function exitService(storage: StorageLike, pin: string, now: number, clear?: () => void): { state: ProfileState; visit: ServiceVisit } | null {
 	const state = readProfiles(storage);
 	if (!state.service || hashPin(pin, state.service.salt) !== state.service.pin) return null;
 	const log = readLog(storage.getItem(SERVICE_LOG_KEY));
 	const visit: ServiceVisit = { startedAt: state.service.startedAt, endedAt: now, distanceM: Math.round(log.distanceM), maxSpeedMs: log.maxSpeedMs };
 	const back = state.profiles.some(item => item.id === state.service!.returnTo) ? state.service.returnTo : state.profiles[0].id;
+	const next = { profiles: state.profiles, activeId: back };
+	storage.setItem(PROFILES_KEY, JSON.stringify(next));
+	try { clear?.(); } catch (error) {
+		storage.setItem(PROFILES_KEY, JSON.stringify(state));
+		throw error;
+	}
 	load(storage, back);
-	try { storage.removeItem(DATA_PREFIX + SERVICE_ID); storage.removeItem(SERVICE_LOG_KEY); storage.setItem(SERVICE_LAST_KEY, JSON.stringify(visit)); } catch { /* The visit is still returned. */ }
-	return { state: write(storage, { profiles: state.profiles, activeId: back }), visit };
+	try { storage.removeItem(DATA_PREFIX + SERVICE_ID); storage.removeItem(SERVICE_READY); storage.removeItem(SERVICE_LOG_KEY); storage.setItem(SERVICE_LAST_KEY, JSON.stringify(visit)); } catch { /* The visit is still returned. */ }
+	return { state: next, visit };
 }

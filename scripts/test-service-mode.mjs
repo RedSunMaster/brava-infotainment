@@ -10,7 +10,7 @@ async function compile(name, links = {}) {
 }
 const serviceUrl = await compile("serviceMode");
 const { addFix, EMPTY_LOG, hashPin, visitSummary, readLog, SERVICE_LOG_KEY, SERVICE_LAST_KEY } = await import(serviceUrl);
-const { readProfiles, createProfile, switchProfile, deleteProfile, enterService, exitService, SERVICE_ID } = await import(await compile("profiles", { serviceMode: serviceUrl }));
+const { restoreService, readProfiles, createProfile, switchProfile, deleteProfile, enterService, exitService, SERVICE_ID } = await import(await compile("profiles", { serviceMode: serviceUrl }));
 const { dueList, dueTiles, odometerNow, readBook } = await import(await compile("logbook"));
 
 function memory(initial = {}) {
@@ -100,4 +100,45 @@ test("the car's tiles say what is due, overdue or not set", () => {
 	assert.deepEqual(dueTiles(book, 149_500, today).map(t => [t.title, t.value, t.tone]), [["WOF", "6 days over", "overdue"], ["Rego", "Not set", "unset"], ["Service", "500 km", "soon"]]);
 	assert.equal(dueTiles(book, 151_000, today)[2].value, "1,000 km over");
 	assert.equal(dueTiles({ ...book, reminders: { rego: "2027-06-01" } }, null, today)[1].tone, "ok");
+});
+
+test("a power cut before browser storage flush still requires the PIN days later", () => {
+	const store = memory({ "brava-home": "private" });
+	const owner = readProfiles(store).activeId;
+	const before = Object.fromEntries(store.map);
+	let backup;
+	enterService(store, "4567", 1000, value => { backup = JSON.stringify(value); });
+	for (const data of [before, {}, { ...before, "brava-profiles": store.getItem("brava-profiles") }, Object.fromEntries(store.map)]) {
+		const boot = memory(data);
+		assert.equal(restoreService(boot, JSON.parse(backup)).activeId, SERVICE_ID);
+		assert.equal(boot.getItem("brava-home"), null);
+		const later = 1000 + 3 * 86400000;
+		assert.equal(exitService(boot, "0000", later, () => assert.fail()), null);
+		let cleared = false;
+		assert.equal(exitService(boot, "4567", later, () => { cleared = true; }).state.activeId, owner);
+		assert.ok(cleared);
+		assert.equal(boot.getItem("brava-home"), "private");
+		assert.equal(restoreService(boot, null).activeId, owner);
+	}
+});
+
+test("a failed disk write leaves the current profile intact", () => {
+	const store = memory({ "brava-home": "private" });
+	const fail = () => { throw new Error("disk full"); };
+	assert.throws(() => enterService(store, "4567", 1, fail), /disk full/);
+	assert.equal(readProfiles(store).service, undefined);
+	assert.equal(store.getItem("brava-home"), "private");
+	enterService(store, "4567", 1);
+	assert.throws(() => exitService(store, "4567", 2, fail), /disk full/);
+	assert.equal(readProfiles(store).activeId, SERVICE_ID);
+	assert.equal(store.getItem("brava-home"), null);
+});
+
+test("full browser storage cannot silently enable a temporary service profile", () => {
+	const store = memory({ "brava-home": "private" });
+	const owner = readProfiles(store).activeId;
+	store.setItem = () => { throw new Error("quota"); };
+	assert.throws(() => enterService(store, "4567", 1), /driver settings/);
+	assert.equal(readProfiles(store).activeId, owner);
+	assert.equal(store.getItem("brava-home"), "private");
 });

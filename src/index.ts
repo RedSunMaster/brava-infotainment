@@ -52,6 +52,32 @@ app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.commandLine.appendSwitch("disable-background-timer-throttling");
 
 let mainWindow: BrowserWindow | null = null;
+// A power cut can discard Chromium's pending localStorage writes.
+ipcMain.on("service:checkpoint", (event, action: "read" | "save" | "clear", backup) => {
+	try {
+		if (event.sender !== mainWindow?.webContents) throw new Error("Unexpected sender");
+		const dir = app.getPath("userData");
+		const file = join(dir, "service-session.json");
+		if (action === "read") {
+			event.returnValue = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+			return;
+		}
+		if (action === "save") {
+			const fd = openSync(file + ".tmp", "w", 0o600);
+			try { writeFileSync(fd, JSON.stringify(backup)); fsyncSync(fd); }
+			finally { closeSync(fd); }
+			renameSync(file + ".tmp", file);
+		} else if (action === "clear" && existsSync(file)) unlinkSync(file);
+		if (process.platform !== "win32") {
+			const fd = openSync(dir, "r");
+			try { fsyncSync(fd); } finally { closeSync(fd); }
+		}
+		event.returnValue = true;
+	} catch (error) {
+		console.error("Service checkpoint failed", error);
+		event.returnValue = false;
+	}
+});
 
 function hasArg(name: string) {
 	return process.argv.includes(name);

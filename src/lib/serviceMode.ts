@@ -2,7 +2,7 @@
  * Service mode: for handing the car to a mechanic or a WOF tester. The car switches to an empty "Service" profile (so
  * saved places, favourites, trip history and the explored map are not on show), music and phone notifications are hidden,
  * and settings stay shut until the owner's PIN is typed. Meanwhile the car keeps its own log of how far, how fast and
- * how long it was driven. Everything is kept in local storage, so switching the car off does not unlock it.
+ * how long it was driven. Electron also saves the active session and owner settings to disk before handover.
  */
 export const PIN_LENGTH = 4;
 /** Wrong PINs in a row before the keypad waits. */

@@ -88,10 +88,10 @@ export function ServicePanel({ reminders, isDriving, onStarted }: { reminders: S
 				onComplete={pin => {
 					if (!choosing.first) { setError(null); setChoosing({ first: pin }); return; }
 					if (pin !== choosing.first) { setError("Those did not match. Choose a PIN again."); setChoosing({ first: null }); return; }
+					if (!startService(pin)) { setError("Could not save service mode. Check available storage and try again."); return; }
 					setChoosing(null);
 					setError(null);
 					onStarted();
-					startService(pin);
 				}}
 			/>
 			<DriveButton color="inherit" onClick={() => { setChoosing(null); setError(null); }} sx={{ minHeight: 64, px: 5, fontSize: 22 }}>Cancel</DriveButton>
@@ -173,7 +173,7 @@ export function ServiceBanner({ distanceM, isDriving }: { distanceM: number; isD
 			<Dialog open={open && !isDriving} onClose={() => setOpen(false)} disableEnforceFocus slotProps={{ paper: { sx: { borderRadius: 5, backgroundImage: "none", px: 5, py: 4 } } }}>
 				<PinPad title="Enter your PIN" hint="To leave service mode." error={error} disabled={waiting}
 					onComplete={pin => {
-						if (endService(pin)) return;
+						try { if (endService(pin)) return; } catch { setError("Could not save changes. Try again."); return; }
 						const tries = wrong + 1;
 						setWrong(tries);
 						if (tries % PIN_TRIES === 0) { setWaitUntil(Date.now() + PIN_WAIT_MS); setError(`Wrong PIN. Wait ${PIN_WAIT_MS / 1000} seconds.`); }
