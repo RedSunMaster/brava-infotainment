@@ -85,11 +85,22 @@ function project(coords: Point[], cumulative: number[], pos: Point, segment: num
 	return { segment, t, along: cumulative[segment] + (cumulative[segment + 1] - cumulative[segment]) * t, offsetM: metresBetween(pos, projected) };
 }
 
-function bestIn(coords: Point[], cumulative: number[], pos: Point, from: number, to: number): Located | null {
+/**
+ * Near the last known place, a pass of the route further along (or behind) only wins if it is clearly closer: each metre along
+ * the route away from `hintAlong` counts as this many metres off the line. Where a multi-stop route crosses or runs back over
+ * itself, both passes are under the car, and the nearer one by a metre of GPS noise could be a later leg kilometres ahead.
+ */
+const AHEAD_COST = 0.05;
+const BEHIND_COST = 0.2;
+
+function bestIn(coords: Point[], cumulative: number[], pos: Point, from: number, to: number, hintAlong?: number): Located | null {
 	let best: Located | null = null;
+	let bestScore = Infinity;
 	for (let i = from; i <= to; i++) {
 		const hit = project(coords, cumulative, pos, i);
-		if (!best || hit.offsetM < best.offsetM) best = hit;
+		const jump = hintAlong == null ? 0 : hit.along - hintAlong;
+		const score = hit.offsetM + (jump >= 0 ? jump * AHEAD_COST : -jump * BEHIND_COST);
+		if (score < bestScore) { best = hit; bestScore = score; }
 	}
 	return best;
 }
@@ -99,11 +110,11 @@ function bestIn(coords: Point[], cumulative: number[], pos: Point, from: number,
  * passes the same spot twice (a loop, or out and back) cannot make the position jump to the
  * other pass; only when nothing nearby is close does it search the whole route.
  */
-export function locateOnRoute(coords: Point[], cumulative: number[], pos: Point, hintSegment = 0): Located {
+export function locateOnRoute(coords: Point[], cumulative: number[], pos: Point, hintSegment?: number): Located {
 	const last = coords.length - 2;
 	if (last < 0) return { segment: 0, t: 0, along: 0, offsetM: coords[0] ? metresBetween(pos, coords[0]) : Infinity };
-	const hint = Math.min(Math.max(0, hintSegment), last);
-	const near = bestIn(coords, cumulative, pos, Math.max(0, hint - WINDOW_BACK), Math.min(last, hint + WINDOW_AHEAD));
+	const hint = Math.min(Math.max(0, hintSegment ?? 0), last);
+	const near = bestIn(coords, cumulative, pos, Math.max(0, hint - WINDOW_BACK), Math.min(last, hint + WINDOW_AHEAD), hintSegment == null ? undefined : cumulative[hint]);
 	if (near && near.offsetM <= ACCEPT_M) return near;
 	const all = bestIn(coords, cumulative, pos, 0, last)!;
 	return near && near.offsetM <= all.offsetM ? near : all;

@@ -121,6 +121,26 @@ test("locating a position prefers the pass of the route you are on", () => {
 	assert.equal(locate.nearestVertex(coords, cumulative, here, 8), 10);
 });
 
+test("where a multi-stop route crosses itself, a later leg that is a few metres nearer does not take the car", () => {
+	// East along a road (first leg), then round a 2 km block and north across the first road at its 300 m mark (a later leg).
+	const lat = -43, perMetre = 1 / (111_320 * Math.cos((lat * Math.PI) / 180)), perLat = 1 / 111_320;
+	const east = road(600);
+	const end = east[east.length - 1];
+	const loop = [[end[0], lat - 500 * perLat], [end[0] - 300 * perMetre, lat - 500 * perLat]];
+	const north = Array.from({ length: 51 }, (_, i) => [172 + 300 * perMetre, lat - 500 * perLat + i * 20 * perLat]);
+	const coords = [...east, ...loop, ...north];
+	const cumulative = locate.cumulativeMeters(coords);
+	// GPS puts the car at the crossing, 3 m north of the first road: right on top of the later leg.
+	const here = [172 + 300 * perMetre, lat + 3 * perLat];
+	const located = locate.locateOnRoute(coords, cumulative, here, 14);
+	assert.ok(Math.abs(located.along - 300) < 1, `stays on the first leg (got ${located.along.toFixed(0)} m along)`);
+	// Without a hint (a hazard being placed on the route), the plain nearest pass is still found.
+	assert.ok(locate.locateOnRoute(coords, cumulative, here).offsetM < 0.5);
+	// Once the car really is on the later leg, it is followed there.
+	const later = locate.locateOnRoute(coords, cumulative, [172 + 300 * perMetre, lat - 100 * perLat], east.length + loop.length + 15);
+	assert.ok(later.along > 1500);
+});
+
 test("a position far from the hint is still found by searching the whole route", () => {
 	const coords = road(3000);
 	const cumulative = locate.cumulativeMeters(coords);

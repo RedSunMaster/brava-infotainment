@@ -14,11 +14,16 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
  const coordsRef = useRef<[number, number][]>([]);
  const maneuversRef = useRef<NormalizedManeuver[]>([]);
  const [maneuvers, setManeuvers] = useState<NormalizedManeuver[]>([]);
- const drawn = useRef<{ coords: [number, number][]; congestion?: string[] } | null>(null);
+ const drawn = useRef<{ coords: [number, number][]; congestion?: string[]; shown?: number } | null>(null);
  const alternatives = useRef<[number, number][][]>([]);
  const alternativesDirty = useRef(false);
  const metrics = useRef(routeLineMetrics([]));
  const progress = useRef(0);
+ /** Metres of the line already driven (as last trimmed), so the trim can be worked out again when the line is redrawn shorter or longer. */
+ const trimmedM = useRef(0);
+ /** Where the leg to the next stop ends (a vertex of `coords`): the line beyond it is drawn faint and underneath, so where a multi-stop
+  * route crosses or runs back over itself, the leg being driven is the one on top. */
+ const legEnd = useRef<{ coords: [number, number][]; index: number } | null>(null);
  const conditions = useRef<RouteStretch[]>([]);
  const theme = useTheme();
 
@@ -78,15 +83,22 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   } else (map.getSource("route-alternatives") as mapboxgl.GeoJSONSource).setData(data);
  }
  function drawRoute(coords: [number, number][], congestion?: string[]) {
+  const split = legEnd.current?.coords === coords && legEnd.current.index > 0 && legEnd.current.index < coords.length - 1 ? legEnd.current.index : null;
+  const current = split == null ? coords : coords.slice(0, split + 1);
   if (drawn.current?.coords !== coords) {
    drawn.current = { coords, congestion };
-   metrics.current = routeLineMetrics(coords);
-   progress.current = 0;
+   trimmedM.current = 0;
   }
   else drawn.current.congestion = congestion;
+  if (metrics.current.meters.length !== current.length || drawn.current.shown !== current.length) {
+   drawn.current.shown = current.length;
+   metrics.current = routeLineMetrics(current);
+   progress.current = routeLineProgress(metrics.current, trimmedM.current);
+  }
   const map = mapRef.current;
   if (!map?.isStyleLoaded() || coords.length < 2) return;
-  const data: GeoJSON.Feature<GeoJSON.LineString> = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } };
+  drawLater(map, split == null ? [] : coords.slice(split));
+  const data: GeoJSON.Feature<GeoJSON.LineString> = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: current } };
   if (!map.getSource("route")) map.addSource("route", { type: "geojson", data, lineMetrics: true, tolerance: 0 });
   else (map.getSource("route") as mapboxgl.GeoJSONSource).setData(data);
   const total = metrics.current.meters[metrics.current.meters.length - 1];
@@ -116,6 +128,29 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   else for (const name of Object.keys(paint) as (keyof typeof paint)[]) map.setPaintProperty("route", name, paint[name]);
   if (conditions.current.length) drawConditions(conditions.current);
  }
+ /** The legs after the next stop: narrower and faint, under the leg being driven, so they read as "later" and never cover it. */
+ function drawLater(map: mapboxgl.Map, coords: [number, number][]) {
+  const data: GeoJSON.Feature<GeoJSON.LineString> = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords.length >= 2 ? coords : [] } };
+  const source = map.getSource("route-later") as mapboxgl.GeoJSONSource | undefined;
+  if (source) source.setData(data);
+  else map.addSource("route-later", { type: "geojson", data, tolerance: 0 });
+  const core = gameLookOn() ? "#ff3ea5" : theme.palette.mode === "dark" ? "#3d8bff" : "#0b5ce6";
+  const paint: mapboxgl.LineLayerSpecification["paint"] = {
+   "line-color": alpha(core, 0.5),
+   "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 12, 5, 15, 8, 18, 12],
+   "line-emissive-strength": 1,
+  };
+  const below = map.getLayer("route-casing") ? "route-casing" : map.getLayer("route") ? "route" : undefined;
+  if (!map.getLayer("route-later")) map.addLayer({ id: "route-later", type: "line", source: "route-later", slot: "middle", minzoom: 5, layout: { "line-cap": "round", "line-join": "round" }, paint }, below);
+  else map.setPaintProperty("route-later", "line-color", paint["line-color"]!);
+ }
+ /** Marks where the leg to the next stop ends on `coords` (null: no stop to come), and redraws the line if it is the one on the map. */
+ function setLegEnd(coords: [number, number][] | null, index: number | null) {
+  const next = coords && index != null ? { coords, index } : null;
+  if (legEnd.current?.coords === next?.coords && legEnd.current?.index === next?.index) return;
+  legEnd.current = next;
+  if (drawn.current) drawRoute(drawn.current.coords, drawn.current.congestion);
+ }
  /** Closed and disrupted stretches, painted along the route line itself as a car's own navigation does. */
  function drawConditions(stretches: RouteStretch[]) {
   conditions.current = stretches;
@@ -142,6 +177,8 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   drawn.current = null;
   metrics.current = routeLineMetrics([]);
   progress.current = 0;
+  trimmedM.current = 0;
+  legEnd.current = null;
   setManeuvers([]);
   const map = mapRef.current;
   if (!map) return;
@@ -150,11 +187,14 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   if (map.getLayer("route")) map.removeLayer("route");
   if (map.getLayer("route-casing")) map.removeLayer("route-casing");
   if (map.getSource("route")) map.removeSource("route");
+  if (map.getLayer("route-later")) map.removeLayer("route-later");
+  if (map.getSource("route-later")) map.removeSource("route-later");
  }
  function trimRouteByDistance(distanceM: number) {
   // In whole steps of TRIM_STEP_M, not every frame: each change of a paint property makes Mapbox re-evaluate every layer of the
   // style, which took about 7% of the car computer's time while driving. The trimmed end is under the car, which is longer than a step.
-  const next = routeLineProgress(metrics.current, Math.floor(distanceM / TRIM_STEP_M) * TRIM_STEP_M);
+  trimmedM.current = Math.floor(distanceM / TRIM_STEP_M) * TRIM_STEP_M;
+  const next = routeLineProgress(metrics.current, trimmedM.current);
   if (next === progress.current) return;
   progress.current = next;
   const map = mapRef.current;
@@ -163,5 +203,5 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
  }
  /** The route line on the map now (a preview or the active route), or null. */
  const drawnCoords = (): [number, number][] | null => drawn.current?.coords ?? null;
- return { coordsRef, maneuversRef, maneuvers, fetchRoute, applyRoute, refreshTimings, drawRoute, drawAlternatives, drawConditions, clearRoute, trimRouteByDistance, drawnCoords };
+ return { coordsRef, maneuversRef, maneuvers, fetchRoute, applyRoute, refreshTimings, drawRoute, drawAlternatives, drawConditions, clearRoute, trimRouteByDistance, drawnCoords, setLegEnd };
 }

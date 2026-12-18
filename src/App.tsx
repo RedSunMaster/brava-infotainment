@@ -518,7 +518,15 @@ export default function App() {
 		clearRoute,
 		trimRouteByDistance,
 		drawnCoords,
+		setLegEnd,
 	} = useRoute(mapRef);
+	// On a trip with stops, the line past the next stop is drawn faint and underneath, so where the route crosses or doubles back
+	// over itself it is clear which way to go now. Counted back from the destination, as a reached stop stays in the route.
+	useEffect(() => {
+		const step = navActive && navStops.length ? stopArrivalStep(maneuvers, navStops.length, 0) : undefined;
+		const index = step == null ? undefined : maneuvers[step]?.begin_shape_index;
+		setLegEnd(index == null ? null : coordsRef.current, index ?? null);
+	}, [navActive, navStops, maneuvers]);
 	// Incidents and closures still ahead: painted on the route line, with a small road sign where each begins. Redrawn only when one
 	// is passed, not on every position update.
 	const passedAlerts = useMemo(() => activeRoute
