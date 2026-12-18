@@ -18,10 +18,13 @@ async function finish(code: string, signIn: SignIn): Promise<void> {
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body: new URLSearchParams({ client_id: process.env.SPOTIFY_CLIENT_ID!, grant_type: "authorization_code", code, redirect_uri: signIn.redirect, code_verifier: signIn.verifier }),
 	});
-	const data = await response.json();
-	if (!data.refresh_token) throw new Error();
-	const me = await (await fetch("https://api.spotify.com/v1/me", { headers: { Authorization: `Bearer ${data.access_token}` } })).json();
-	if (!me.id) throw new Error();
+	const data = await response.json().catch(() => ({}));
+	if (!data.refresh_token) throw new Error(`Spotify would not sign in: ${data.error_description || data.error || `HTTP ${response.status}`}.`);
+	const meResponse = await fetch("https://api.spotify.com/v1/me", { headers: { Authorization: `Bearer ${data.access_token}` } });
+	const me = await meResponse.json().catch(() => ({}));
+	// A Spotify app in development mode only lets in the accounts listed under User Management on its dashboard.
+	if (meResponse.status === 403) throw new Error("Spotify has not let this account use Brava yet. Add it under User Management in the Spotify developer dashboard, then try again.");
+	if (!me.id) throw new Error(`Spotify would not say whose account this is: ${me.error?.message || `HTTP ${meResponse.status}`}.`);
 	// Signing in again renews the account already saved rather than adding it twice.
 	const id = accounts().find((item) => item.spotifyId === me.id)?.id ?? randomHex(8);
 	await ipcRenderer.invoke("spotify-refresh-set", data.refresh_token, id);
@@ -69,9 +72,10 @@ export default function SpotifyAccounts({ disabled, onPicked }: { disabled: bool
 				await finish(code, signIn);
 				setSignIn(null);
 				onPicked?.();
-			} catch {
+			} catch (failure) {
+				console.warn("[Spotify] phone sign-in failed:", failure);
 				setSignIn(null);
-				setError("Spotify did not finish signing in. Try again.");
+				setError(failure instanceof Error && failure.message ? failure.message : "Spotify did not finish signing in. Try again.");
 			}
 		};
 		const timer = window.setInterval((): void => void check(), POLL_MS);
