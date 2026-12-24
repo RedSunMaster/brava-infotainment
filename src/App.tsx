@@ -17,7 +17,8 @@ import {
 	type NormalizedRoute,
 	type RoutePreference,
 } from "./lib/routing";
-import { DEV_ORIGIN, RoutingProvider } from "./constants";
+import { RoutingProvider } from "./constants";
+import { readStart } from "./startPosition";
 import { Alert, Box, Typography } from "@mui/material";
 import TripInfoCard from "./components/TripInfoCard";
 import ConfirmNavDialog from "./components/ConfirmNavDialog";
@@ -49,9 +50,9 @@ import { carStats } from "./lib/carStats";
 import { withOpenTrip } from "./lib/drives";
 import { isUsableMapPoint } from "./lib/mapTapZone";
 import { useKeyboardActions } from "./contexts/KeyboardContext";
-import { locateOnRoute, routeCache } from "./lib/routeLocate";
+import { locateOnRoute, routeCache, type RouteBounds } from "./lib/routeLocate";
 import { useDeadReckoning } from "./hooks/useDeadReckoning";
-import type { LastFix } from "./lib/deadReckoning";
+import { STALE_MS, type LastFix } from "./lib/deadReckoning";
 import { LiveSpeedSigns } from "./components/SpeedSigns";
 import { createSpeedSignsFeed } from "./lib/speedSignsFeed";
 import { limitAt, speedSignState } from "./lib/speedSigns";
@@ -294,20 +295,28 @@ export default function App() {
 	const mapContainer = useRef<HTMLDivElement>(null);
 	const [turnsSlot, setTurnsSlot] = useState<HTMLElement | null>(null);
 	const simIndexRef = useRef(0);
-	const lastPosRef = useRef<[number, number]>(DEV_ORIGIN);
-	const lastBearingRef = useRef<number>(0);
+	// Until there is a fix, the car is where it was last time.
+	const [start] = useState(readStart);
+	const lastPosRef = useRef<[number, number]>(start.position);
+	const lastBearingRef = useRef<number>(start.heading);
 	const lastSpeedRef = useRef<number>(0);
 	// Nearest route vertex to a position, searched near the last known place first so a route that
 	// passes the same spot twice cannot make progress (or the speed limit) jump to the other pass.
 	const routeDistances = useRef(routeCache()).current;
 	const routeHintRef = useRef(0);
-	const closestRouteIndex = useCallback((pos: [number, number], coords: [number, number][]): number => {
-		const located = locateOnRoute(coords, routeDistances(coords), pos, routeHintRef.current);
+	const routeHintFor = useRef<[number, number][] | null>(null);
+	const closestRouteIndex = useCallback((pos: [number, number], coords: [number, number][], speed: number, bearing: number): number => {
+		// A new route starts at the car. The place on the old one could be near a leg kilometres into this one.
+		if (routeHintFor.current !== coords) { routeHintFor.current = coords; routeHintRef.current = 0; }
+		const { legEnd, from } = routeBounds();
+		const located = locateOnRoute(coords, routeDistances(coords), pos, from ?? routeHintRef.current, speed, bearing, legEnd);
 		routeHintRef.current = located.segment;
 		return located.t >= 0.5 ? Math.min(coords.length - 1, located.segment + 1) : located.segment;
 	}, [routeDistances]);
 	// The last position that really came from the GPS receiver (not simulated or estimated).
 	const lastFixRef = useRef<LastFix | null>(null);
+	// While the first fix after a gap is dealt with: where on the route the one before the gap was.
+	const beforeGapRef = useRef<{ coords: [number, number][]; segment: number } | null>(null);
 	const navDestRef = useRef<[number, number] | null>(null);
 	const navBuildingRef = useRef<[number, number] | null>(null);
 	// The stops still to come, in order. The ref is for the position and routing callbacks; the state draws them.
@@ -333,6 +342,8 @@ export default function App() {
 	const previewMode =
 		new URLSearchParams(window.location.search).get("preview") ===
 		"car-portrait";
+	// Whether the car on the map is where it is now, not only where it was last time.
+	const positionLiveRef = useRef(previewMode);
 	const [drivingState, setDrivingState] = useState<DrivingState>("unknown");
 	const [routeError, setRouteError] = useState<string | null>(null);
 	const [savedPlaces, setSavedPlaces] = useState(readSavedPlaces);
@@ -395,7 +406,9 @@ export default function App() {
 		resumed?: boolean;
 	} | null>(null);
 
-	const { mapRef, mapLoaded } = useMapbox(mapContainer);
+	const { mapRef, mapLoaded, styleReady } = useMapbox(mapContainer, start);
+	// The car at its last place does not wait for every tile round it: over a slow connection that can take longer than the opening screen.
+	const carReady = mapLoaded || (start.known && styleReady);
 	useSplash(mapLoaded);
 	// Explore mode: fog of war over everywhere this profile has not driven.
 	const { active: activeProfile, profiles, inService } = useProfiles();
@@ -520,6 +533,15 @@ export default function App() {
 		drawnCoords,
 		setLegEnd,
 	} = useRoute(mapRef);
+	const nextStopIndex = useCallback(() => {
+		const step = navStopsRef.current.length ? stopArrivalStep(maneuversRef.current, navStopsRef.current.length, 0) : undefined;
+		return step == null ? undefined : maneuversRef.current[step]?.begin_shape_index;
+	}, []);
+	// The car may have passed the next stop during a gap, so the first fix after one is matched from where it was before, with nothing ruled out.
+	const routeBounds = useCallback((): RouteBounds => {
+		const before = beforeGapRef.current;
+		return before && before.coords === coordsRef.current ? { from: before.segment } : { legEnd: nextStopIndex() };
+	}, [nextStopIndex]);
 	// On a trip with stops, the line past the next stop is drawn faint and underneath, so where the route crosses or doubles back
 	// over itself it is clear which way to go now. Counted back from the destination, as a reached stop stays in the route.
 	useEffect(() => {
@@ -558,18 +580,18 @@ export default function App() {
 		toggleOrientation,
 	} = useCameraMode(mapRef);
 
-	const mapOffset = useMapOcclusion(mapRef, mapLoaded);
+	const mapOffset = useMapOcclusion(mapRef, carReady);
 	// Centres the map (the globe when zoomed out, the car when driving) in the space the bars and docks leave free.
 	const paddingHold = useRef(false);
-	const cameraPadding = useCameraPadding(mapRef, mapLoaded, cameraMode, paddingHold);
+	const cameraPadding = useCameraPadding(mapRef, carReady, cameraMode, paddingHold);
 
 	// ── Puck — render loop drives both model and camera ────────────────────────
-	// smoothLocate is destructured here alongside updatePuck and resetCursor.
 	const lookAheadRef = useRef<{ enabled: boolean; distanceToNextM: number | null; significantTurn?: boolean }>({ enabled: false, distanceToNextM: null });
-	const { updatePuck, resetCursor, smoothLocate, syncPuck, puckPosition } = usePositionPuck(
+	const { updatePuck, startRoute, endRoute, smoothLocate, syncPuck, puckPosition } = usePositionPuck(
 		mapRef,
-		mapLoaded,
-		DEV_ORIGIN,
+		carReady,
+		start.position,
+		start.heading,
 		coordsRef,
 		followingRef,
 		orientationRef,
@@ -579,6 +601,8 @@ export default function App() {
 		lookAheadRef,
 		puckFogRef,
 		pacmanOnRef,
+		positionLiveRef,
+		routeBounds,
 	);
 	fogPuckRef.current = puckPosition;
 
@@ -627,8 +651,7 @@ export default function App() {
 			setActiveRoute(route);
 			simIndexRef.current = 0;
 			resetNavigation();
-			resetCursor();
-			updatePuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
+			startRoute();
 			resumeFollowing();
 		} catch {
 			if (request === routeRequest.current)
@@ -651,6 +674,7 @@ export default function App() {
 		coordsRef,
 		simIndexRef,
 		handleOffRoute,
+		routeBounds,
 	);
 	lookAheadRef.current = { enabled: navActive, distanceToNextM: navActive ? distanceToNextM : null, significantTurn: isSignificantTurn(maneuvers[currentStep + 1]) };
 
@@ -670,7 +694,7 @@ export default function App() {
 			setVehicleSpeedMs(speed);
 			setDrivingState((previous) => nextDrivingState(previous, speed));
 			const routeEnd = coordsRef.current[coordsRef.current.length - 1];
-			if (coordsRef.current.length) setRoutePosition(closestRouteIndex(pos, coordsRef.current));
+			if (coordsRef.current.length) setRoutePosition(closestRouteIndex(pos, coordsRef.current, speed, bearing));
 			setNearRouteEnd(!!routeEnd && distanceKm(pos, routeEnd) < 0.03);
 			updatePuck(pos, bearing, speed);
 			// Not behind navActive: there are no stops otherwise, and the simulator holds this from before navigation began.
@@ -684,15 +708,22 @@ export default function App() {
 	const { status: gpsStatus } = useGps(
 		useCallback(
 			(pos: [number, number], bearing: number, speed: number, time: number | null) => {
-				lastFixRef.current = { pos, time: Date.now(), speed };
+				const before = lastFixRef.current;
+				lastFixRef.current = { pos, time: Date.now(), speed, heading: bearing };
+				positionLiveRef.current = true;
 				serviceLog.record(pos, speed, time ?? Date.now());
 				// Real fixes explore and are recorded as trips; dead reckoning is neither.
 				recordExploreFix(pos, speed, bearing, time);
 				// While guiding, the tracked update does everything below (and the route progress) itself; doing both moved the car
 				// marker and set the same state twice for every fix.
 				if (navActive && !isRerouting) {
-					if (coordsRef.current.length > 0) simIndexRef.current = closestRouteIndex(pos, coordsRef.current);
+					beforeGapRef.current = before?.on && lastFixRef.current.time - before.time > STALE_MS ? before.on : null;
+					if (coordsRef.current.length > 0) {
+						simIndexRef.current = closestRouteIndex(pos, coordsRef.current, speed, bearing);
+						lastFixRef.current.on = { coords: coordsRef.current, segment: routeHintRef.current };
+					}
 					void trackedPositionUpdate(pos, bearing, speed, provider);
+					beforeGapRef.current = null;
 					return;
 				}
 				lastPosRef.current = pos;
@@ -718,6 +749,7 @@ export default function App() {
 				dropReachedStop,
 			],
 		),
+		start.heading,
 	);
 
 	// ── Simulation ─────────────────────────────────────────────────────────────
@@ -732,6 +764,7 @@ export default function App() {
 		coordsRef,
 		lastFixRef,
 		useCallback((pos: [number, number], bearing: number, speed: number) => { void trackedPositionUpdate(pos, bearing, speed, provider, true); }, [trackedPositionUpdate, provider]),
+		nextStopIndex,
 	);
 	useEffect(() => {
 		if (!navActive || !activeRoute || provider !== "mapbox" || !navDestRef.current || pendingDest) return;
@@ -836,8 +869,7 @@ export default function App() {
 		setRoutePosition(0);
 		simIndexRef.current = 0;
 		resetNavigation();
-		resetCursor();
-		updatePuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
+		startRoute();
 		resumeFollowing();
 	}
 	// A quick-stop icon opens the Add stop panel already filtered; tapping the active one closes it again.
@@ -1117,7 +1149,7 @@ export default function App() {
 		setNavToolsOpen(false);
 		setOpenPanel(null);
 		resetNavigation();
-		resetCursor();
+		startRoute();
 		simIndexRef.current = 0;
 		resumeFollowing();
 		if (previewMode && gpsStatus !== "fix") startSimulation(provider);
@@ -1130,7 +1162,7 @@ export default function App() {
 		setPendingDest(null);
 		setRouteBusy(false);
 		if (navActive) {
-			drawRoute(coordsRef.current);
+			drawRoute(coordsRef.current, activeRoute?.congestion);
 			resumeFollowing();
 		} else {
 			clearRoute();
@@ -1174,8 +1206,7 @@ export default function App() {
 			setFasterOffer(null);
 			simIndexRef.current = 0;
 			resetNavigation();
-			resetCursor();
-			updatePuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
+			startRoute();
 			closeStops();
 		} catch {
 			if (request === routeRequest.current) setRouteError("Could not change the stops. Keeping your current route.");
@@ -1192,7 +1223,7 @@ export default function App() {
 		routeRequest.current++;
 		stopSimulation();
 		resetNavigation();
-		resetCursor();
+		endRoute();
 		if (previewMode && gpsStatus !== "fix") {
 			setVehicleSpeedMs(0);
 			setDrivingState("parked");
@@ -1218,7 +1249,7 @@ export default function App() {
 		clearRoute,
 		smoothLocate,
 		resetNavigation,
-		resetCursor,
+		endRoute,
 		resumeFollowing,
 		stopSimulation,
 		previewMode,
@@ -1254,22 +1285,24 @@ export default function App() {
 	// The heading-up / north-up button. Out at the globe it first brings the camera down to the car (turning the view there would snap
 	// the camera to the car at once), and during the flight it waits.
 	function handleViewButton() {
-		if (showcase.approachIfAway(true) || showcase.cameraAway()) return;
+		if (showcase.approachIfAway(true)) { resumeFollowing(); return; }
+		if (showcase.cameraAway()) return;
 		toggleOrientation(lastBearingRef.current, lastPosRef.current, smoothLocate);
 	}
 
 	function handleLocate() {
-		// On the globe, the locate button brings the camera down to the car.
-		if (showcase.approachIfAway(true)) return;
+		// On the globe, or far from the car in an overview, the locate button flies to the car. Either way it follows the car from then on.
+		const flying = showcase.approachIfAway(true);
 		resumeFollowing();
-		smoothLocate();
+		if (!flying) smoothLocate();
 	}
 
 	// The turning globe at start and when idle; down to the car when destinations are used or the car moves.
 	const showcase = useGlobeShowcase({
-		mapRef, mapLoaded,
+		mapRef, mapLoaded: carReady,
 		enabled: globeIdle,
-		hasPosition: previewMode || gpsStatus === "fix",
+		hasPosition: previewMode || start.known || gpsStatus === "fix",
+		startAtCar: start.known,
 		positionRef: lastPosRef, bearingRef: lastBearingRef, mapOffset, cameraTransitionRef,
 		paddingHold, paddingAt: cameraPadding.paddingAt, refreshPadding: cameraPadding.refresh, blendToCar: smoothLocate,
 		wantsLocal: wantsLocation({ driving: isDriving, navigating: navActive, destinationPending: !!pendingDest, searchOpen: openPanel === "search", routing: routeBusy, choosingBuilding: !!selectingBuilding }),

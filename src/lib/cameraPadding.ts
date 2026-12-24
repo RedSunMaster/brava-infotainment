@@ -14,11 +14,16 @@ export function verticalShare(zoom: number): number {
 	return 1 - smoothstep(5, 9, zoom);
 }
 
+/** From this zoom in, nothing here limits the tilt. */
+const FREE_TILT_ZOOM = 8;
+
 /**
- * The most the camera may be tilted at this zoom. The driving view is tilted 45 degrees; a tilted globe leans away and sits off
- * centre, so as you zoom out the tilt is taken back to flat, and the whole Earth comes square on, in the middle of the space.
+ * The most the camera may be tilted at this zoom, or no limit close in. A tilted globe leans away and sits off centre, so as you zoom
+ * out the tilt is taken back to flat, and the whole Earth comes square on, in the middle of the space. Close in the follow camera
+ * decides: it tilts past 45 degrees at speed, and holding it to 45 here had the two of them switching the view back and forth.
  */
 export function maxPitchFor(zoom: number): number {
+	if (zoom >= FREE_TILT_ZOOM) return Infinity;
 	return Math.round(45 * smoothstep(4, 8, zoom) * 10) / 10;
 }
 

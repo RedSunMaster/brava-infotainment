@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { advanceAlongRoute, estimatedDistance, type LastFix, type Point } from "../lib/deadReckoning";
+import { GapEstimator, type LastFix, type Point } from "../lib/deadReckoning";
 
 /**
  * Keeps the car moving along the route when GPS drops out (tunnels, car parks): once no fix has
@@ -12,18 +12,21 @@ export function useDeadReckoning(
 	coordsRef: React.RefObject<Point[]>,
 	lastFixRef: React.RefObject<LastFix | null>,
 	onEstimate: (pos: Point, bearing: number, speed: number) => void,
+	/** The route vertex of the next stop, while there is one. */
+	nextStopIndex?: () => number | undefined,
 ): boolean {
 	const [estimating, setEstimating] = useState(false);
 	const callback = useRef(onEstimate);
 	callback.current = onEstimate;
+	// Outlives a reroute, which switches the estimating off and on again.
+	const gap = useRef<GapEstimator>(null);
+	gap.current ??= new GapEstimator();
 
 	useEffect(() => {
 		if (!enabled) { setEstimating(false); return; }
 		const tick = () => {
 			const fix = lastFixRef.current;
-			const distance = estimatedDistance(Date.now(), fix);
-			const coords = coordsRef.current;
-			const estimate = fix && distance != null && coords.length >= 2 ? advanceAlongRoute(coords, fix.pos, distance) : null;
+			const estimate = gap.current!.estimate(Date.now(), fix, coordsRef.current, nextStopIndex?.());
 			if (!fix || !estimate || estimate.atEnd) { setEstimating(false); return; }
 			setEstimating(true);
 			callback.current(estimate.pos, estimate.bearing, fix.speed);

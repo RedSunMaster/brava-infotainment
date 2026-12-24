@@ -12,6 +12,7 @@ import { startUpdater } from "./updaterMain";
 import { registerAudioIpc } from "./audioMain";
 import { startPhoneLink } from "./phoneLinkMain";
 import { startGps } from "./gpsMain";
+import { registerLastPositionIpc } from "./lastPositionMain";
 import { registerWifiIpc } from "./wifiMain";
 import { registerBluetoothIpc } from "./bluetoothMain";
 import { registerExplorationIpc } from "./explorationMain";
@@ -186,6 +187,7 @@ ipcMain.on("osk-hide", () => {
 	);
 });
 
+registerLastPositionIpc();
 startUpdater(() => mainWindow);
 registerAudioIpc();
 startPhoneLink(() => mainWindow);

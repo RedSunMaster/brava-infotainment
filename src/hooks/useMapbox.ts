@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
-import { DEV_ORIGIN } from "../constants";
+import { ZOOM_LEVEL } from "../constants";
+import type { Start } from "../startPosition";
 import { applyClouds, applyDetail, NIGHT_MAX_ZOOM, applyNight, applyTerrain, applyTraffic, cloudsWanted, detailWanted, nightWanted, setCloudAppearance } from "../lib/mapStyle";
 import cloudsUrl from "../../public/textures/earth-clouds.webp";
 import lightsUrl from "../../public/textures/city-lights.webp";
@@ -9,11 +10,17 @@ import { useThemeMode } from "../ThemeContext";
 import { MapSourceSwitcher, offlineMapReady, offlineMapShown, readMapSourceSetting, rootStyle } from "../lib/mapSource";
 import { offlineBasemap } from "../lib/offlineStyle";
 
-export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
+/** How long after the style is in the rest of the app waits for the first view to be complete. */
+const MAX_LOAD_MS = 15_000;
+
+export function useMapbox(container: React.RefObject<HTMLDivElement | null>, start: Start) {
+	const startRef = useRef(start);
 	const { period } = useThemeMode();
 	const initialPeriod = useRef(period);
 	const mapRef = useRef<mapboxgl.Map | null>(null);
 	const [mapLoaded, setMapLoaded] = useState(false);
+	// Mapbox has started, though the basemap may still be on its way (or never come): enough to show the car.
+	const [styleReady, setStyleReady] = useState(false);
 
 	useEffect(() => {
 		if (!container.current) return;
@@ -25,15 +32,17 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 		mapRef.current = new mapboxgl.Map({
 			container: container.current,
 			style: rootStyle(startOffline, config, startOffline ? offlineBasemap() : undefined),
-			center: DEV_ORIGIN,
-			zoom: 1.5,
-			pitch: 0,
+			center: startRef.current.position,
+			// Down at the car when its last place is known; otherwise the globe, until there is a fix to fly to.
+			...(startRef.current.known ? { zoom: ZOOM_LEVEL, pitch: 45, bearing: startRef.current.heading } : { zoom: 1.5, pitch: 0 }),
 			projection: "globe",
 		});
 
 		// Lets the dev tools (and UI tests) inspect the live map; never exposed in packaged builds.
 		if (process.env.NODE_ENV !== "production") (window as unknown as { __bravaMap?: mapboxgl.Map }).__bravaMap = mapRef.current;
 		const switcher = new MapSourceSwitcher(mapRef.current, startOffline, config, offlineBasemap);
+		mapRef.current.once("styledata", () => setStyleReady(true));
+		let loadLimit: number | undefined;
 		mapRef.current.on("style.load", () => {
 			// Hills come from Mapbox. With no signal the Standard style may have failed to load, and Mapbox then refuses terrain
 			// (the switcher puts it back once Mapbox is reachable).
@@ -43,6 +52,9 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 			// has none, so this keeps trying until Standard is back.
 			const map = mapRef.current!;
 			if (!applyDetail(map, detailWanted())) { const retry = () => { if (applyDetail(map, detailWanted())) map.off("styledata", retry); }; map.on("styledata", retry); }
+			// "load" waits for every tile in view. Following a moving car over a slow connection there is always another one, so do not wait
+			// for ever. Last in here: with no basemap the calls above throw, and then the rest of the app has no map to work on yet.
+			loadLimit ??= window.setTimeout(() => setMapLoaded(true), MAX_LOAD_MS);
 		});
 		// Live: the terminator creeps west a quarter of a degree a minute, so redraw the night side every minute, and straight away when the
 		// screen wakes up or the app comes back to the front (the clock may have jumped).
@@ -68,6 +80,7 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
         return () => {
 			switcher.dispose();
 			window.clearInterval(nightTimer);
+			window.clearTimeout(loadLimit);
 			document.removeEventListener("visibilitychange", onVisible);
 			window.removeEventListener("focus", drawNight);
 			resize.disconnect();
@@ -78,5 +91,5 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>) {
 		};
 	}, []);
 
-	return { mapRef, mapLoaded };
+	return { mapRef, mapLoaded, styleReady };
 }

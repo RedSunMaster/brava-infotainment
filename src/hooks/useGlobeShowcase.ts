@@ -13,10 +13,12 @@ const LEAVE_MS = 6000;
 interface Options {
 	mapRef: React.RefObject<mapboxgl.Map | null>;
 	mapLoaded: boolean;
-	/** The setting: show the turning globe at start and when idle. Off means the camera flies straight to the car at start, as before. */
+	/** The setting: show the turning globe when idle, and at start when there is no last place to show. Off means the camera flies to the car. */
 	enabled: boolean;
 	/** There is a position to fly to (a GPS fix, or the simulated one in a preview). */
 	hasPosition: boolean;
+	/** The map opened down at the car, at its last place: no globe and no flight at start. */
+	startAtCar?: boolean;
 	positionRef: React.RefObject<[number, number]>;
 	bearingRef: React.RefObject<number>;
 	mapOffset: React.RefObject<number>;
@@ -36,7 +38,7 @@ interface Options {
 }
 
 /**
- * The idle globe. At start the Earth turns slowly in space, with its clouds drifting over it. When the driver uses destinations or the
+ * The idle globe. At start, unless the car's last place is known, the Earth turns slowly in space, with its clouds drifting over it. When the driver uses destinations or the
  * car moves, the camera flies down to the car. Once parked and left alone for a few minutes it flies back up and turns again.
  * Touching the map yourself takes over; the usual recentring brings the camera back to the car afterwards.
  */
@@ -196,8 +198,12 @@ export function useGlobeShowcase(options: Options) {
 			driftClouds(map, CLOUD_DRIFT_DEG_PER_S * seconds);
 		}, 100);
 
-		// Start: the turning globe, or (setting off) the flight straight to the car once there is a position.
-		if (latest.current.enabled) startGlobe();
+		// Start: at the car, where it was last time; else the turning globe, or (setting off) the flight to the car once there is a position.
+		if (latest.current.startAtCar) {
+			phase.current = "local";
+			transition(false);
+			latest.current.blendToCar();
+		} else if (latest.current.enabled) startGlobe();
 
 		return () => {
 			generation.current++;
@@ -223,8 +229,9 @@ export function useGlobeShowcase(options: Options) {
 	// Come down to the car when the driver uses destinations or the car moves, and (setting off) straight away at start.
 	useEffect(() => {
 		if (!options.mapLoaded) return;
-		if (options.wantsLocal) controls.current?.approachIfAway();
-		else if (!options.enabled && options.hasPosition && phase.current === "waiting") controls.current?.approach();
+		// The first flight comes first: until it has run the camera is held, and one skipped here (already driving) left it held for good.
+		if (!options.enabled && options.hasPosition && phase.current === "waiting") controls.current?.approach();
+		else if (options.wantsLocal) controls.current?.approachIfAway();
 	}, [options.wantsLocal, options.hasPosition, options.enabled, options.mapLoaded]);
 
 	// Turning the setting off while on the globe: go to the car now.

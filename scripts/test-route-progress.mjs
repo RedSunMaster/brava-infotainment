@@ -9,6 +9,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
+// useRoute listens for the game look changing on the window.
+globalThis.window ??= new EventTarget();
 function load(name, routing = {}, overrides = {}) {
  const path = name.endsWith(".ts") ? name : fileURLToPath(new URL(`../src/hooks/${name}.ts`, import.meta.url));
  const source = readFileSync(path, "utf8");
@@ -133,9 +135,64 @@ test("alternative route restores after a loading delay", () => {
  cleanup.forEach(fn => fn());
 });
 
+// As Mapbox does it: any setData (or a tile still loading) means the style is "not loaded" until the worker answers.
+function busyMap() {
+ const sources = new Map(), layers = new Map();
+ let loading = false;
+ return {
+  layers, settle: () => { loading = false; },
+  isStyleLoaded: () => !loading,
+  getSource: id => sources.get(id), getLayer: id => layers.get(id),
+  addSource: (id, source) => { loading = true; sources.set(id, { ...source, setData(data) { loading = true; this.data = data; } }); },
+  addLayer: layer => layers.set(layer.id, layer),
+  setPaintProperty: (id, key, value) => { layers.get(id).paint[key] = value; },
+  removeLayer: id => layers.delete(id), removeSource: id => sources.delete(id),
+  points: id => sources.get(id)?.data.geometry.coordinates.length,
+  trimmed: () => layers.get("route").paint["line-trim-offset"][1],
+ };
+}
+const trip = Array.from({ length: 101 }, (_, i) => [172 + i * 0.001, -43]);
+
+test("with stops ahead, the driven part is where the car is even when the line was marked while the map was busy", () => {
+ const map = busyMap();
+ const route = mount(() => load("useRoute").useRoute({ current: map }));
+ // As in the app: the route is applied, and the leg to the first stop (a tenth of the trip) is marked straight afterwards.
+ route.applyRoute({ coords: trip, maneuvers: [] });
+ route.setLegEnd(trip, 10);
+ const leg = 10 * 0.001 * 111195 * Math.cos(43 * Math.PI / 180);
+ route.trimRouteByDistance(leg / 2);
+ assert.equal(map.points("route"), 11, "the line on the map is the leg the trim is worked out for");
+ assert.equal(map.points("route-later"), 91);
+ assert.ok(Math.abs(map.trimmed() - 0.5) < 0.01);
+ // Reaching the stop hands over to the next leg, busy or not, with the driven part where it was.
+ route.trimRouteByDistance(leg);
+ route.setLegEnd(trip, 50);
+ assert.equal(map.points("route"), 51);
+ assert.ok(Math.abs(map.trimmed() - 0.2) < 0.01);
+});
+
+test("previewing another stop does not mark the preview as driven, nor does starting it", () => {
+ const map = busyMap();
+ const route = mount(() => load("useRoute").useRoute({ current: map }));
+ route.applyRoute({ coords: trip, maneuvers: [] });
+ route.trimRouteByDistance(4000);
+ assert.ok(map.trimmed() > 0.4);
+ const next = trip.slice(50).map(([lng, lat]) => [lng, lat]);
+ route.drawRoute(next);
+ route.trimRouteByDistance(4000);
+ assert.equal(map.trimmed(), 0, "the distance driven belongs to the old route");
+ route.applyRoute({ coords: next, maneuvers: [] });
+ route.setLegEnd(next, 20);
+ assert.equal(map.trimmed(), 0);
+ // Cancelled instead, the old line comes back with its driven part.
+ route.applyRoute({ coords: trip, maneuvers: [] });
+ route.trimRouteByDistance(4000);
+ assert.ok(map.trimmed() > 0.4);
+});
+
 test("traffic timing refresh preserves progress and rejects mismatched manoeuvres", () => {
  const { useRoute } = load("useRoute");
- const map = { isStyleLoaded: () => false };
+ const map = { isStyleLoaded: () => false, getLayer: () => undefined };
  const route = mount(() => useRoute({ current: map }));
  const step = { type: "turn", begin_shape_index: 0, time: 10, length: 1, instruction: "Turn" };
  route.applyRoute({ coords, maneuvers: [step] });
@@ -172,9 +229,53 @@ test("on-course mid-segment GPS does not reroute; a moving deviation does, with 
  assert.equal(matchingCalls, calls, "off-route detection must not wait for map matching");
 });
 
+test("the wait between reroutes runs from when the new route arrives, not from when it was asked for", async () => {
+ const realNow = Date.now; let now = realNow(); Date.now = () => now;
+ try {
+  let reroutes = 0, arrive;
+  const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) });
+  const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: coords }, { current: 0 }, () => { reroutes++; return new Promise(resolve => { arrive = resolve; }); }));
+  const offRoute = () => nav.onPositionUpdate([172.01, -43.002], 90, 10, "mapbox");
+  await offRoute();
+  assert.equal(reroutes, 1);
+  now += 9000; arrive(); await new Promise(resolve => setImmediate(resolve));
+  now += 1000; await offRoute();
+  assert.equal(reroutes, 1, "a slow request used up the whole wait, so the next fix rerouted again");
+  now += 8000; await offRoute();
+  assert.equal(reroutes, 2);
+ } finally { Date.now = realNow; }
+});
+
+test("a car that turned round asks for a new route while it drives, not while it is parked", async () => {
+ const realNow = Date.now; let now = realNow(); Date.now = () => now;
+ try {
+  let reroutes = 0;
+  const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) });
+  const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: coords }, { current: 0 }, () => { reroutes++; }));
+  for (let i = 0; i < 4; i++) { now += 1000; await nav.onPositionUpdate([172.01 - i * 0.0001, -43], 270, 10, "mapbox"); }
+  assert.equal(reroutes, 1);
+  for (let i = 0; i < 60; i++) { now += 1000; await nav.onPositionUpdate([172.0096, -43], 270, 0, "mapbox"); }
+  assert.equal(reroutes, 1);
+ } finally { Date.now = realNow; }
+});
+
+test("driving past the turning to a stop asks for a new route, although the car is on the later part of this one", async () => {
+ // East, 200 m up a side street to the stop, back down, and on east.
+ const place = (east, north) => [172 + east / (111195 * Math.cos(43 * Math.PI / 180)), -43 + north / 111195];
+ const between = (a, b) => Array.from({ length: 20 }, (_, i) => place(a[0] + (b[0] - a[0]) * i / 20, a[1] + (b[1] - a[1]) * i / 20));
+ const route = [...between([0, 0], [400, 0]), ...between([400, 0], [400, 200]), ...between([400, 200], [400, 0]), ...between([400, 0], [1200, 0]), place(1200, 0)];
+ let reroutes = 0;
+ const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) });
+ const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: route }, { current: 0 }, () => { reroutes++; }, () => ({ legEnd: 40 })));
+ for (let east = 300; east <= 430; east += 14) await nav.onPositionUpdate(place(east, 0), 90, 14, "mapbox");
+ assert.equal(reroutes, 0, "still beside the turning");
+ for (let east = 440; east <= 520; east += 14) await nav.onPositionUpdate(place(east, 0), 90, 14, "mapbox");
+ assert.equal(reroutes, 1);
+});
+
 test("failed route requests preserve the existing route", async () => {
  const { useRoute } = load("useRoute", { getRoute: async () => { throw new Error("offline"); } });
- const route = mount(() => useRoute({ current: { isStyleLoaded: () => false } }));
+ const route = mount(() => useRoute({ current: { isStyleLoaded: () => false, getLayer: () => undefined } }));
  route.applyRoute({ coords, maneuvers: [] });
  await assert.rejects(route.fetchRoute(coords[0], coords[1], "mapbox"), /offline/);
  assert.equal(route.coordsRef.current, coords);

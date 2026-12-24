@@ -56,6 +56,7 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   maneuversRef.current = result.maneuvers;
   setManeuvers(result.maneuvers);
   progress.current = 0;
+  trimmedM.current = 0;
   drawRoute(result.coords, result.congestion);
  }
  function refreshTimings(result: NormalizedRoute) {
@@ -96,7 +97,11 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
    progress.current = routeLineProgress(metrics.current, trimmedM.current);
   }
   const map = mapRef.current;
-  if (!map?.isStyleLoaded() || coords.length < 2) return;
+  if (!map || coords.length < 2) return;
+  // A line already on the map is always updated. Mapbox says the style is not loaded whenever any tile or source is (so for a moment
+  // after every setData, and much of the time while driving), and skipping the update then left the whole trip's line on the map with
+  // the trim worked out for the first leg: half way to the first stop, half of the whole trip looked driven.
+  if (!map.getLayer("route") && !map.isStyleLoaded()) return;
   drawLater(map, split == null ? [] : coords.slice(split));
   const data: GeoJSON.Feature<GeoJSON.LineString> = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: current } };
   if (!map.getSource("route")) map.addSource("route", { type: "geojson", data, lineMetrics: true, tolerance: 0 });
@@ -155,8 +160,8 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
  function drawConditions(stretches: RouteStretch[]) {
   conditions.current = stretches;
   const map = mapRef.current;
-  // They sit on top of the route line, so they wait for it.
-  if (!map?.isStyleLoaded() || !map.getLayer("route")) return;
+  // They sit on top of the route line, so they wait for it. (Not for the whole style: see drawRoute.)
+  if (!map?.getLayer("route")) return;
   const data: GeoJSON.FeatureCollection<GeoJSON.LineString> = { type: "FeatureCollection", features: stretches.filter(item => item.coords.length >= 2).map(item => ({ type: "Feature", properties: { kind: item.kind }, geometry: { type: "LineString", coordinates: item.coords } })) };
   const source = map.getSource("route-conditions") as mapboxgl.GeoJSONSource | undefined;
   if (source) source.setData(data);
@@ -191,6 +196,8 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   if (map.getSource("route-later")) map.removeSource("route-later");
  }
  function trimRouteByDistance(distanceM: number) {
+  // The distance is along the route being driven. While another one is on the map (a stop being previewed) it means nothing there.
+  if (drawn.current?.coords !== coordsRef.current) return;
   // In whole steps of TRIM_STEP_M, not every frame: each change of a paint property makes Mapbox re-evaluate every layer of the
   // style, which took about 7% of the car computer's time while driving. The trimmed end is under the car, which is longer than a step.
   trimmedM.current = Math.floor(distanceM / TRIM_STEP_M) * TRIM_STEP_M;

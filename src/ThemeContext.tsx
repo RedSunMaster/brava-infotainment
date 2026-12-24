@@ -9,7 +9,7 @@ import React, {
 } from "react";
 import { ThemeProvider, CssBaseline, type PaletteMode } from "@mui/material";
 import { getTheme } from "./theme";
-import { DEV_ORIGIN } from "./constants";
+import { readStart } from "./startPosition";
 import {
 	ambientAppearance,
 	parsePreference,
@@ -67,7 +67,7 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
 		setWeatherAppearanceState(value);
 		try { localStorage.setItem("brava.weatherAppearance", value); } catch { /* Keep the current session setting. */ }
 	}, []);
-	const [position, setPosition] = useState<[number, number]>(DEV_ORIGIN);
+	const [position, setPosition] = useState<[number, number]>(() => readStart().position);
 	const [now, setNow] = useState(() => new Date());
 	const [weather, setWeather] = useState<AmbientWeather | null>(null);
 	const previousMode = useRef<PaletteMode>("dark");
@@ -106,7 +106,7 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
 	useEffect(() => {
 		let active = true;
 		let pending: AbortController | null = null;
-		setWeather(null);
+		// The old weather stays until the new arrives (every few kilometres): without it the map flashed to its fair-weather look and back.
 		async function refresh() {
 			pending?.abort();
 			const controller = new AbortController();

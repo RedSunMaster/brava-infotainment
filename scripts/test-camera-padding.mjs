@@ -20,7 +20,9 @@ test("zoomed out the whole view is centred in the free space; driving keeps only
 test("the tilt comes out as the camera climbs, so the Earth is square on", () => {
 	assert.equal(maxPitchFor(1.5), 0);
 	assert.equal(maxPitchFor(4), 0);
-	assert.equal(maxPitchFor(16.5), 45);
+	// Driving, the follow camera tilts to 52 degrees at speed. A limit below that here fights it, frame about.
+	assert.equal(maxPitchFor(16.5), Infinity);
+	assert.equal(maxPitchFor(15.3), Infinity);
 	assert.ok(maxPitchFor(6) > 0 && maxPitchFor(6) < 45);
 	assert.ok(maxPitchFor(5) < maxPitchFor(6) && maxPitchFor(6) < maxPitchFor(7));
 	assert.ok(CLOSE_ZOOM > 5);

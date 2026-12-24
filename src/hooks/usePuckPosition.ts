@@ -10,7 +10,9 @@ import { ZOOM_LEVEL } from "../constants";
 import { createPacman } from "../lib/pacmanModel";
 import { lookAheadCamera, puckModelScale, smoothToward } from "../lib/cameraLookAhead";
 import { puckOffset, puckScreenPoint } from "../lib/cameraPadding";
-import { locateOnRoute, nextOffTrack, pointAtDistance, routeCache, segmentAtDistance, type Located } from "../lib/routeLocate";
+import { routeCache, type RouteBounds } from "../lib/routeLocate";
+import { RouteFollower } from "../lib/routeFollow";
+import { lerpBearing, turnBetween } from "../lib/bearing";
 import { nearestLongitude } from "../lib/showcase";
 import { IDLE_FRAME_MS, repaintSoon } from "../lib/repaint";
 import { RoadFollower } from "../lib/roadFollow";
@@ -43,17 +45,11 @@ function haversineMeters(
 	return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function lerpBearing(current: number, target: number, alpha: number): number {
-	let delta = target - current;
-	if (delta > 180) delta -= 360;
-	if (delta < -180) delta += 360;
-	return current + delta * alpha;
-}
-
 export function usePositionPuck(
 	mapRef: React.RefObject<mapboxgl.Map | null>,
 	mapLoaded: boolean,
 	initialPos: [number, number],
+	initialBearing: number,
 	coordsRef: React.RefObject<[number, number][]>,
 	followingRef: React.RefObject<CameraMode>,
 	orientationRef: React.RefObject<Orientation>,
@@ -66,22 +62,16 @@ export function usePositionPuck(
 	fogOverPuckRef?: React.RefObject<number>,
 	/** True while Pac-Man mode is on: the car is then drawn as Pac-Man instead of the shuttle, and the following camera looks straight down. */
 	pacmanRef?: React.RefObject<boolean>,
+	/** False until there is a real position: the car is only where it was last time, so its pulse is grey. */
+	liveRef?: React.RefObject<boolean>,
+	routeBounds?: () => RouteBounds,
 ) {
 	const speedMsRef = useRef<number>(0);
 	const distancesFor = useRef(routeCache()).current;
-	// Metres along the route of a position, searched near where the puck already is so that a route passing the same spot twice cannot jump it to the other pass.
-	function locateOnCurrentRoute(coords: [number, number][], pos: [number, number]): Located {
-		const cumulative = distancesFor(coords);
-		const hint = distanceCursorRef.current >= 0 ? segmentAtDistance(cumulative, distanceCursorRef.current) : 0;
-		return locateOnRoute(coords, cumulative, pos, hint);
-	}
-	function distanceAlongRouteToPoint(coords: [number, number][], pos: [number, number]): number {
-		return locateOnCurrentRoute(coords, pos).along;
-	}
-	// True while the car is away from the route line (a missed turn, a detour): the puck then goes where the GPS says, facing the GPS heading,
-	// instead of sliding along a line the car is not on.
-	const offTrackRef = useRef(false);
-	const distanceCursorRef = useRef<number>(-1);
+	// Holds the car to the route line. It lets go while the car is away from the line (a missed turn, a detour) or driving back along it:
+	// the puck then goes where the GPS says, instead of sliding along a line the car is not following.
+	const onRoute = useRef<RouteFollower>(null);
+	onRoute.current ??= new RouteFollower();
 	// With no route line to hold the car to (not navigating, or off the route), it is held to the road it is driving on.
 	const roads = useRef<RoadFollower>(null);
 	roads.current ??= new RoadFollower(async (tx, ty) => {
@@ -90,14 +80,14 @@ export function usePositionPuck(
 	});
 
 	const gpsPosRef = useRef<[number, number]>(initialPos);
-	const gpsBearingRef = useRef<number>(0);
+	const gpsBearingRef = useRef<number>(initialBearing);
 	const gpsFixTimeRef = useRef<number>(performance.now());
 	// Speed as the camera sees it: smoothed, so a GPS speed that steps down does not step the zoom.
 	const smoothSpeedRef = useRef<number>(0);
 
-	const targetBearingRef = useRef<number>(0);
+	const targetBearingRef = useRef<number>(initialBearing);
 	const renderPosRef = useRef<[number, number]>(initialPos);
-	const renderBearingRef = useRef<number>(0);
+	const renderBearingRef = useRef<number>(initialBearing);
 
 	const lastFrameTimeRef = useRef<number>(performance.now());
 
@@ -145,14 +135,9 @@ export function usePositionPuck(
 		lastCameraBearingRef.current = bearing;
 		lastFrameTimeRef.current = performance.now();
 
-		const coords = coordsRef.current;
-		distanceCursorRef.current = -1;
-		offTrackRef.current = false;
-		if (coords.length >= 2) {
-			const located = locateOnCurrentRoute(coords, pos);
-			distanceCursorRef.current = located.along;
-			offTrackRef.current = nextOffTrack(false, located.offsetM);
-		}
+		// The car stays on the pass of the route it was on.
+		if (onRoute.current!.along >= 0) onRoute.current!.fix(pos, bearing, speedMs, renderPosRef.current, routeBounds?.());
+		else startRoute();
 		mapRef.current?.triggerRepaint();
 	}
 
@@ -195,6 +180,7 @@ export function usePositionPuck(
 		});
 		const pulseBlue = pulseMat.color.clone();
 		const pulseYellow = new THREE.Color().setRGB(1, 0.8, 0.05, THREE.LinearSRGBColorSpace);
+		const pulseGrey = new THREE.Color(0x94a3b8);
 		const pulseRing = new THREE.Mesh(ringGeo, pulseMat);
 		pulseRing.rotation.x = -Math.PI / 2;
 		scene.add(pulseRing);
@@ -325,8 +311,8 @@ export function usePositionPuck(
 		function stopIdle() { if (idleTimer) { window.clearTimeout(idleTimer); idleTimer = 0; } }
 		function setPulse() {
 			const pt = (Date.now() % 1800) / 1800;
-			// The pulse is blue, or Pac-Man yellow in Pac-Man mode (where blue is the maze's walls).
-			pulseMat.color.copy(pacmanRef?.current ? pulseYellow : pulseBlue);
+			// The pulse is blue, or Pac-Man yellow in Pac-Man mode (where blue is the maze's walls). Grey while there is no fix yet.
+			pulseMat.color.copy(liveRef?.current === false ? pulseGrey : pacmanRef?.current ? pulseYellow : pulseBlue);
 			pulseRing.scale.setScalar(1 + pt * 3);
 			pulseMat.opacity = (1 - pt) * 0.7 * (1 - 0.7 * fogShown);
 		}
@@ -399,21 +385,20 @@ export function usePositionPuck(
 
 			render(_gl, matrix) {
 				const now = performance.now();
-				const dt = Math.min((now - lastFrameTimeRef.current) / 1000, 0.1);
+				const elapsed = (now - lastFrameTimeRef.current) / 1000;
+				const dt = Math.min(elapsed, 0.1);
 				lastFrameTimeRef.current = now;
 				// Whether the camera was moved this frame: if not, and the car is still, the next frame can wait (see the end).
 				let cameraMoved = false;
 				let settling = false;
 
-				const coords = coordsRef.current;
-				const hasRoute = coords.length >= 2 && distanceCursorRef.current >= 0 && !offTrackRef.current;
 				const bearingAlpha = 1 - Math.exp(-BEARING_LERP_SPEED * dt);
 
-				if (hasRoute) {
-					distanceCursorRef.current += speedMsRef.current * dt;
-					const here = pointAtDistance(coords, distancesFor(coords), distanceCursorRef.current);
+				if (onRoute.current!.following) {
+					const here = onRoute.current!.step(elapsed, speedMsRef.current);
 					renderPosRef.current = here.pos;
-					trimRouteByDistance(distanceCursorRef.current);
+					settling = here.settling;
+					trimRouteByDistance(onRoute.current!.along);
 					if (speedMsRef.current > 0.5) {
 						targetBearingRef.current = here.bearing;
 					}
@@ -534,9 +519,7 @@ export function usePositionPuck(
 						lastCameraPosRef.current,
 						targetCenter,
 					);
-					const bearingDelta = Math.abs(
-						((targetBearing - lastCameraBearingRef.current + 540) % 360) - 180,
-					);
+					const bearingDelta = Math.abs(turnBetween(lastCameraBearingRef.current, targetBearing));
 
 					// The offset glides when a panel opens or closes; follow it frame by
 					// frame so the map slides instead of jumping.
@@ -582,9 +565,10 @@ export function usePositionPuck(
 		};
 
 		const addLayer = () => {
-			if (!map.isStyleLoaded()) return;
-			// Only when it was missing: this runs on every style change (the route line is trimmed as the car moves).
-			if (!map.getLayer("puck-layer")) { map.addLayer(dummyLayer); map.triggerRepaint(); }
+			// Only when it was missing: this runs on every style change (the route line is trimmed as the car moves). Not isStyleLoaded:
+			// that waits for every tile in view, and the car does not need them. With no style yet Mapbox refuses, and the next event tries again.
+			if (map.getLayer("puck-layer")) return;
+			try { map.addLayer(dummyLayer); map.triggerRepaint(); } catch { /* Not yet. */ }
 		};
 
 		const onStyleLoad = () => {
@@ -630,50 +614,26 @@ export function usePositionPuck(
 	}, [mapLoaded]);
 
 	function updatePuck(pos: [number, number], bearing: number, speedMs: number) {
-		updateRouteCursor(pos, bearing, speedMs);
-		if (distanceCursorRef.current >= 0 && !offTrackRef.current) roads.current!.clear();
-		else roads.current!.fix(pos, bearing, speedMs, renderPosRef.current, performance.now());
-	}
-
-	function updateRouteCursor(pos: [number, number], bearing: number, speedMs: number) {
 		gpsPosRef.current = pos;
 		gpsBearingRef.current = bearing;
 		speedMsRef.current = speedMs;
 		gpsFixTimeRef.current = performance.now();
-
-		const coords = coordsRef.current;
-
-		if (coords.length < 2) {
-			distanceCursorRef.current = -1;
-			offTrackRef.current = false;
-			return;
-		}
-
-		const located = locateOnCurrentRoute(coords, pos);
-		const actualDist = located.along;
-		offTrackRef.current = nextOffTrack(offTrackRef.current, located.offsetM);
-
-		if (distanceCursorRef.current < 0) {
-			distanceCursorRef.current = actualDist;
-			renderPosRef.current = [...pos] as [number, number];
-			return;
-		}
-		// Off the line the cursor just follows the car, so rejoining the route carries on from where it really is.
-		if (offTrackRef.current) { distanceCursorRef.current = actualDist; return; }
-
-		const error = actualDist - distanceCursorRef.current;
-
-		if (Math.abs(error) > 300) {
-			distanceCursorRef.current = actualDist;
-			renderPosRef.current = [...pos] as [number, number];
-		} else if (Math.abs(error) > 10) {
-			distanceCursorRef.current += error * 0.15;
-		}
+		onRoute.current!.fix(pos, bearing, speedMs, renderPosRef.current, routeBounds?.());
+		if (onRoute.current!.following) roads.current!.clear();
+		else roads.current!.fix(pos, bearing, speedMs, renderPosRef.current, performance.now());
 	}
 
-	function resetCursor() {
-		distanceCursorRef.current = -1;
-		offTrackRef.current = false;
+	/** The route being driven has been replaced (or has just begun): the car carries on from where it is drawn, at the speed it has. */
+	function startRoute() {
+		const coords = coordsRef.current;
+		onRoute.current!.start(coords, distancesFor(coords), renderPosRef.current, renderBearingRef.current, speedMsRef.current, routeBounds?.().legEnd);
+		if (onRoute.current!.following) roads.current!.clear();
+		mapRef.current?.triggerRepaint();
+	}
+
+	/** Navigation has ended. */
+	function endRoute() {
+		onRoute.current!.clear();
 		speedMsRef.current = 0;
 	}
 
@@ -701,5 +661,5 @@ export function usePositionPuck(
 
 	/** Where the car is drawn right now. */
 	const puckPosition = (): [number, number] => renderPosRef.current;
-	return { updatePuck, resetCursor, smoothLocate, syncPuck, puckPosition };
+	return { updatePuck, startRoute, endRoute, smoothLocate, syncPuck, puckPosition };
 }

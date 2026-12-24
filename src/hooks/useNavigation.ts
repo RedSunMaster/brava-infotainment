@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
 import { snapToRoad, NormalizedManeuver } from "../lib/routing";
 import type { RoutingProvider } from "../constants";
-import { locateOnRoute, routeCache } from "../lib/routeLocate";
+import { lastOpenSegment, locateOnRoute, nextWrongWay, routeCache, WRONG_WAY_FIXES, WRONG_WAY_REROUTE_FIXES, type RouteBounds } from "../lib/routeLocate";
 
 const OFF_ROUTE_THRESHOLD_M = 50;
 const OFF_ROUTE_COOLDOWN_MS = 8_000;
@@ -56,7 +56,8 @@ export function useNavigation(
 	maneuversRef: React.RefObject<NormalizedManeuver[]>,
 	coordsRef: React.RefObject<[number, number][]>,
 	simIndexRef: React.RefObject<number>,
-	onOffRoute?: () => void,
+	onOffRoute?: () => void | Promise<void>,
+	routeBounds?: () => RouteBounds,
 ) {
 	const posHistory = useRef<[number, number][]>([]);
 	const gpsTrail = useRef<[number, number][]>([]);
@@ -65,6 +66,7 @@ export function useNavigation(
 	const lastOffRouteTime = useRef<number>(0);
 	// Where on the route the car last was: later searches look near it first, so an out-and-back or looping route cannot jump ahead.
 	const lastSegmentRef = useRef(0);
+	const wrongWayRef = useRef(0);
 	const distancesFor = useRef(routeCache()).current;
 
 	// Always-fresh ref so the callback never goes stale inside onPositionUpdate
@@ -91,7 +93,7 @@ export function useNavigation(
 
 	async function onPositionUpdate(
 		rawPos: [number, number],
-		_forwardBearing: number,
+		bearing: number,
 		speedMs: number,
 		provider: RoutingProvider,
 		/** Already on the route (estimated while GPS is lost): skip the network map-match. */
@@ -104,13 +106,28 @@ export function useNavigation(
 		// Check raw GPS against segments before network matching can delay or hide a deviation.
 		const route = coordsRef.current;
 		if (!route.length) return;
-		if (speedMs > 1 && findClosestRoutePoint(rawPos, route).distanceM > OFF_ROUTE_THRESHOLD_M) {
+		const { legEnd, from } = routeBounds?.() ?? {};
+		const seen = locateOnRoute(route, distancesFor(route), rawPos, from ?? lastSegmentRef.current, speedMs, bearing, legEnd);
+		if (from != null) {
+			// Estimates have moved the last known place on, and positions from before the gap are not to be averaged with this one.
+			lastSegmentRef.current = seen.segment;
+			posHistory.current = [];
+			gpsTrail.current = [];
+		}
+		// Turned round, the car is still right on the line, but it needs a new route all the same.
+		wrongWayRef.current = nextWrongWay(wrongWayRef.current, route, seen, bearing, speedMs);
+		const wrongWay = wrongWayRef.current >= WRONG_WAY_REROUTE_FIXES;
+		// Only the part of the route the car can be on: past a stop it skipped, it is on the later road but still needs a new route.
+		const open = route.slice(0, lastOpenSegment(route, distancesFor(route), rawPos, lastSegmentRef.current, legEnd) + 2);
+		if (speedMs > 1 && (wrongWay || findClosestRoutePoint(rawPos, open).distanceM > OFF_ROUTE_THRESHOLD_M)) {
 			if (now - lastOffRouteTime.current > OFF_ROUTE_COOLDOWN_MS) {
 				lastOffRouteTime.current = now;
-				onOffRouteRef.current?.();
+				// Wait from when the new route arrives, too: over a slow connection the request alone can take as long as the whole wait.
+				void Promise.resolve(onOffRouteRef.current?.()).finally(() => { lastOffRouteTime.current = Date.now(); });
 			}
 			return;
 		}
+		if (wrongWayRef.current >= WRONG_WAY_FIXES) return;
 
 		// A trusted position is already exactly on the route, so averaging it with earlier ones would only make it lag.
 		gpsTrail.current.push(trusted ? rawPos : smoothPosition(rawPos));
@@ -125,7 +142,7 @@ export function useNavigation(
 		// GPS and simulation (sim positions are on the route so distanceM ≈ 0,
 		// meaning off-route never fires during simulation).
 		const cumulative = distancesFor(coords);
-		const located = locateOnRoute(coords, cumulative, snapped, lastSegmentRef.current);
+		const located = locateOnRoute(coords, cumulative, snapped, lastSegmentRef.current, speedMs, bearing, legEnd);
 		lastSegmentRef.current = located.segment;
 		const closestIndex = located.t >= 0.5 ? Math.min(coords.length - 1, located.segment + 1) : located.segment;
 
@@ -168,8 +185,9 @@ export function useNavigation(
 		currentStepRef.current = 0;
 		posHistory.current = [];
 		gpsTrail.current = [];
-		lastOffRouteTime.current = 0;
+		// Not the time of the last reroute: a new line that still starts far from the car would otherwise be replaced again at every fix.
 		lastSegmentRef.current = 0;
+		wrongWayRef.current = 0;
 		setCurrentStep(0);
 		setDistanceToNextM(null); // ← reset
 		setTimeToNextS(null); // ← reset

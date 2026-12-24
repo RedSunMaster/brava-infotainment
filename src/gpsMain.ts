@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { createConnection, type Socket } from "net";
 import type { GpsDebugSnapshot } from "./lib/gpsDebug";
+import { rememberFix } from "./lastPositionMain";
 
 const GPSD_HOST = "localhost";
 const GPSD_PORT = 2947;
@@ -63,7 +64,7 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 		}
 		case "WATCH":
 			break;
-		case "TPV":
+		case "TPV": {
 			debug.tpv = {
 				mode: num(msg.mode) ?? 0,
 				time: str(msg.time),
@@ -80,7 +81,7 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 				device: str(msg.device),
 				receivedAt: Date.now(),
 			};
-			win.webContents.send("gps-update", {
+			const fix = {
 				lat: msg.lat ?? null,
 				lon: msg.lon ?? null,
 				speed: msg.speed ?? 0,
@@ -89,8 +90,11 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 				mode: msg.mode ?? 0,
 				// When the receiver took the fix: fixes can reach the screen in a bunch, and trips are measured by this.
 				time: typeof msg.time === "string" && Number.isFinite(Date.parse(msg.time)) ? Date.parse(msg.time) : null,
-			});
+			};
+			rememberFix(fix);
+			win.webContents.send("gps-update", fix);
 			break;
+		}
 		case "SKY": {
 			// gpsd sends two kinds of SKY each cycle: the satellite list, and a short one with only the DOP values. The short one says
 			// nothing about the satellites, so it must not replace the list (it used to, and the panel showed 0 satellites).
