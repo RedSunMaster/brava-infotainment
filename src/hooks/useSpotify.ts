@@ -1061,9 +1061,19 @@ export function useSpotify(): UseSpotifyReturn {
 	}), [enqueueTransport, readQueue, spotifyFetch, fetchQueue, startSelection, localPlayer, track?.contextUri, track?.shuffle]);
 
 	const addToQueue = useCallback(async (uri: string) => {
-		await spotifyFetch(await onCarDevice(`/me/player/queue?uri=${encodeURIComponent(uri)}`), "POST");
+		try {
+			await spotifyFetch(await onCarDevice(`/me/player/queue?uri=${encodeURIComponent(uri)}`), "POST");
+		} catch (cause) {
+			// Spotify only queues onto a player that is already playing ("no active device"). With nothing playing, play the
+			// song on the car instead: that wakes the car's player, and later songs queue after it.
+			if ((cause as { status?: number })?.status !== 404) throw cause;
+			await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", { uris: [uri] });
+			leftoverRef.current = false;
+			setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 600);
+			return;
+		}
 		storeAdded([...readAdded(), uri].slice(-50));
-	}, [spotifyFetch, onCarDevice]);
+	}, [spotifyFetch, onCarDevice, fetchPlayback]);
 
 	const queueEditingUnavailable = useCallback(async () => {
 		const message = "Spotify does not support editing the queue here. Use Spotify to remove or reorder songs.";
