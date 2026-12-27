@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Box, CircularProgress, Typography } from "@mui/material";
 import SystemUpdateAltRounded from "@mui/icons-material/SystemUpdateAltRounded";
 import PhoneAndroidRounded from "@mui/icons-material/PhoneAndroidRounded";
@@ -26,6 +27,7 @@ function wmoIcon(code: number) {
 	if (code <= 67) return <GrainRounded sx={{ fontSize: 28 }} />;
 	if (code <= 77) return <AcUnitRounded sx={{ fontSize: 28 }} />;
 	if (code <= 82) return <CloudRounded sx={{ fontSize: 28 }} />;
+	if (code <= 86) return <AcUnitRounded sx={{ fontSize: 28 }} />;
 	return <FlashOnRounded sx={{ fontSize: 28 }} />;
 }
 
@@ -36,6 +38,7 @@ function wmoLabel(code: number) {
 	if (code <= 67) return "Rain";
 	if (code <= 77) return "Snow";
 	if (code <= 82) return "Showers";
+	if (code <= 86) return "Snow";
 	return "Storm";
 }
 
@@ -62,6 +65,10 @@ interface Props {
 	estimating?: boolean;
 	/** The app is running as a display preview, not in the car. */
 	previewMode?: boolean;
+	/** The car is moving or a route is running: an update then installs without restarting the app. */
+	driving: boolean;
+	/** Where the line explaining an update goes, clear of the turn card and the buttons. */
+	noteSlot: HTMLElement | null;
 	/** Tapping the driver's icon at the right end opens the profile switcher. */
 	onProfile?: () => void;
 	/** Tapping the phone button opens the list of phone notifications. */
@@ -78,13 +85,24 @@ function Divider() {
  * of the screen. Everything shares one size of text and icon; the only colour is the GPS status, so
  * a problem stands out, and the bar's lower edge picks up that colour too.
  */
-export default function ClockWeatherChip({ gpsStatus, estimating = false, previewMode = false, onProfile, onPhone }: Props) {
+export default function ClockWeatherChip({ gpsStatus, estimating = false, previewMode = false, driving, noteSlot, onProfile, onPhone }: Props) {
 	const phone = usePhoneLink();
 	const { active } = useProfiles();
 	const theme = useTheme();
 	const [time, setTime] = useState(new Date());
 	const { weather } = useThemeMode();
 	const { state: update, apply: applyUpdate, checkNow, checking, lastResult } = useAppUpdate();
+
+	const [confirmUpdate, setConfirmUpdate] = useState(false);
+	useEffect(() => {
+		if (!confirmUpdate) return;
+		const timer = window.setTimeout(() => setConfirmUpdate(false), 8000);
+		return () => window.clearTimeout(timer);
+	}, [confirmUpdate]);
+	const tapUpdate = () => {
+		if (confirmUpdate) applyUpdate(driving);
+		setConfirmUpdate(!confirmUpdate);
+	};
 
 	// The clock only shows minutes, so it only needs to tick when the minute changes.
 	useEffect(() => {
@@ -102,6 +120,7 @@ export default function ClockWeatherChip({ gpsStatus, estimating = false, previe
 			role="status"
 			aria-label={`${clock}${weather ? `, ${weather.temp} degrees, ${wmoLabel(weather.code)}` : ""}, ${simulated ? "preview mode" : gpsDescription(gpsStatus, estimating)}`}
 			sx={{
+				position: "relative",
 				display: "flex",
 				alignItems: "center",
 				justifyContent: "space-between",
@@ -131,19 +150,32 @@ export default function ClockWeatherChip({ gpsStatus, estimating = false, previe
 						<Divider />
 					</>
 				)}
-				{update.phase !== "idle" && (() => {
+				{(update.phase === "available" || update.phase === "failed" || update.phase === "updating" || update.phase === "ready") && (() => {
 					const busy = update.phase === "updating";
 					const failed = update.phase === "failed";
+					const ready = update.phase === "ready";
 					const colour = failed ? theme.palette.error.main : theme.palette.primary.main;
+					const warning = ready ? "Restarts the app now. The screen is blank for a moment."
+						: driving && update.waits ? "Installs while you drive, then waits for you to restart. The map may be slower for a few minutes."
+						: driving ? "Installs while you drive, then restarts the app by itself. The map may be slower for a few minutes."
+						: "Takes a few minutes and restarts the app. Keep the ignition on.";
+					const label = busy ? "Updating the app"
+						: confirmUpdate ? `${ready ? "Confirm restart" : "Confirm update"}. ${warning}`
+						: ready ? "Update installed. Tap to restart into it, or it runs from the next start"
+						: failed ? "Update failed. Tap to try again"
+						: `Update available${update.subject ? `: ${update.subject}` : ""}. Tap to install`;
 					return <>
 						<Box
-							component="button" type="button" disabled={busy} onClick={applyUpdate}
-							aria-label={busy ? "Updating the app" : failed ? "Update failed. Tap to try again" : `Update available${update.subject ? `: ${update.subject}` : ""}. Tap to install and restart`}
-							sx={{ display: "flex", alignItems: "center", gap: 0.75, height: 44, px: 1.25, border: `2px solid ${colour}`, borderRadius: 8, bgcolor: alpha(colour, 0.14), color: colour, cursor: busy ? "default" : "pointer", font: "inherit", "&:focus-visible": { outline: "3px solid", outlineColor: "primary.main" } }}
+							component="button" type="button" disabled={busy} onClick={tapUpdate} aria-label={label}
+							sx={{ display: "flex", alignItems: "center", gap: 0.75, height: 44, px: 1.25, border: `2px solid ${colour}`, borderRadius: 8, bgcolor: confirmUpdate && !busy ? colour : alpha(colour, 0.14), color: confirmUpdate && !busy ? theme.palette.getContrastText(colour) : colour, cursor: busy ? "default" : "pointer", font: "inherit", "&:focus-visible": { outline: "3px solid", outlineColor: "primary.main" } }}
 						>
 							{busy ? <CircularProgress size={24} color="inherit" /> : <SystemUpdateAltRounded sx={{ fontSize: 28 }} />}
-							<Typography sx={{ ...text, color: "inherit" }}>{busy ? "Updating…" : failed ? "Retry update" : "Update"}</Typography>
+							<Typography sx={{ ...text, color: "inherit" }}>{busy ? "Updating…" : confirmUpdate ? (ready ? "Confirm restart" : "Confirm update") : ready ? "Restart to update" : failed ? "Retry update" : "Update"}</Typography>
 						</Box>
+						{noteSlot && (busy ? !driving || !update.waits : confirmUpdate) && createPortal(
+							<Typography role="status" sx={{ px: 2, py: 1.25, fontSize: 24, fontWeight: 600, borderRadius: 3, border: `2px solid ${colour}`, bgcolor: "background.paper", color: "text.primary", boxShadow: 6 }}>
+								{!busy ? warning : update.waits ? "Installing. You can restart into it when it is ready." : "Keep the ignition on. The app restarts when it is ready."}
+							</Typography>, noteSlot)}
 						<Divider />
 					</>;
 				})()}

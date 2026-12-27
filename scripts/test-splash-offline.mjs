@@ -7,12 +7,17 @@ const js = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.C
 test("splash has a deadline when the map never loads", () => {
  const effects = [];
  const timers = [];
+ let gone = false;
  const splash = {querySelector: () => null, classList: {add: () => {}}, remove: () => {}};
  const module = {exports: {}};
- const require = name => name === "react" ? {useEffect: fn => effects.push(fn)} : "loop";
+ const require = name => name === "react" ? {useEffect: fn => effects.push(fn), useState: () => [false, value => {gone = value;}]} : "loop";
  const window = {matchMedia: () => ({matches: true}), setTimeout: (fn, delay) => {timers.push({fn, delay}); return timers.length;}, clearTimeout: () => {}};
  new Function("require", "module", "exports", "window", "document", "performance", js)(require, module, module.exports, window, {getElementById: () => splash}, {now: () => 0});
  module.exports.useSplash(false);
  effects[1]();
  assert.equal(timers[0].delay, 8000);
+ timers[0].fn();
+ assert.equal(gone, false, "still fading: it can hide a countdown and take its taps");
+ timers[1].fn();
+ assert.equal(gone, true);
 });

@@ -1,10 +1,11 @@
 import { app, ipcMain, net } from "electron";
 import { spawn } from "child_process";
-import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "path";
 import { randomUUID } from "crypto";
 import { parsePlaylist, type LocalPlaylist } from "./localMusicMain";
 import { downloaderCommand } from "./downloaderSetupMain";
+import { writeDurable } from "./durableFile";
 // eslint-disable-next-line import/no-unresolved
 import driverSource from "./musicDownloadDriver.py?raw";
 
@@ -22,6 +23,9 @@ const PART_SIZE = 50;
 const MAX_EMPTY_PARTS = 3;
 /** How often a download that lost the network checks whether it is back. */
 const NETWORK_CHECK_MS = 15_000;
+/** Any answer from here, even an error page, means there is internet. It is small, and where the songs are looked up. */
+const INTERNET_CHECK_URL = "https://music.youtube.com/generate_204";
+const INTERNET_CHECK_TIMEOUT_MS = 4_000;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const root = () => join(app.getPath("userData"), "offline-music");
 /** "low" downloads YouTube's 48 kbps audio instead of its 130 kbps audio: about 1.3 MB a song instead of 3.5 MB. */
@@ -66,20 +70,17 @@ async function findInterrupted(): Promise<{ id: string; name: string; source?: S
  }
  return null;
 }
-/**
- * Writes a file so it survives the car being switched off straight after: the data is flushed to disk before the file
- * takes its name. A plain write can leave an empty file behind when the power goes (seen on the car, 2026-12-08).
- */
-async function writeDurable(path: string, data: string) {
- const temporary = `${path}.tmp`;
- const file = await open(temporary, "w");
- try { await file.writeFile(data, "utf8"); await file.sync(); } finally { await file.close(); }
- await rename(temporary, path);
- // The folder's new entry is flushed too where the system allows it (not on Windows).
- try { const folder = await open(dirname(path), "r"); try { await folder.sync(); } finally { await folder.close(); } } catch { /* Best effort. */ }
-}
 const exists = (path: string) => stat(path).then(() => true, () => false);
+const hasContent = (path: string) => stat(path).then(file => file.size > 0, () => false);
 const isOnline = () => { try { return net?.isOnline?.() ?? true; } catch { return true; } };
+/**
+ * Whether the internet can really be reached. isOnline only says a network is joined, and the phone's hotspot stays joined
+ * where the phone has no signal. Asked only after a part went wrong, and while waiting for the network to come back.
+ */
+async function hasInternet(): Promise<boolean> {
+ if (!isOnline()) return false;
+ try { await net.fetch(INTERNET_CHECK_URL, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(INTERNET_CHECK_TIMEOUT_MS) }); return true; } catch { return false; }
+}
 const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); });
 const csvValue = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 function parseSource(value: unknown): Source | undefined {
@@ -133,7 +134,7 @@ export function registerMusicDownloadIpc() {
  ipcMain.handle("music-download:set-quality", async (_event, quality: unknown) => {
   if (quality !== "normal" && quality !== "low") return;
   await mkdir(dirname(qualityFile()), { recursive: true });
-  await writeFile(qualityFile(), JSON.stringify({ quality }), "utf8");
+  await writeDurable(qualityFile(), JSON.stringify({ quality }));
  });
  ipcMain.handle("music-download:library", () => downloadsOnDisk());
  // Every download folder there is, so the library can drop a download whose files are gone.
@@ -162,7 +163,7 @@ export function registerMusicDownloadIpc() {
    try { saved = JSON.parse(await readFile(join(root(), updateId, "job.json"), "utf8")); } catch { throw new Error("Could not read the download to update."); }
    const active: Job = { update: true, source: parseSource(saved.source) ?? parseSource(source), id: updateId, name: typeof saved.name === "string" ? saved.name : name.trim(), state: "running", message: "Checking what changed…" };
    job = active;
-   try { await writeDurable(join(root(), updateId, "update.json"), JSON.stringify({ tracks: list })); }
+   try { await retryAddedSongs(join(root(), updateId)); await writeDurable(join(root(), updateId, "update.json"), JSON.stringify({ tracks: list })); }
    catch { active.state = "failed"; active.message = "Could not save the update."; throw new Error(active.message); }
    void updateInPlace(active, list);
    return active;
@@ -252,11 +253,12 @@ async function runParts(active: Job, dir: string, tracks: DownloadTrack[]): Prom
   if (!result.started) { await fail(active, "Could not start CSVMusic. Install it in Settings > System."); return null; }
   if (active.state !== "running") { if (active.message !== "Download cancelled.") await markStopped(active); return null; }
   const found = (await partSongs(out)).length;
-  // The network dropped (out of range, car switched to another network): wait for it and do this part again. The songs it
-  // saved are kept, so only the rest are downloaded.
-  if (result.code !== 0 && !isOnline()) {
-   active.message = `${label}Waiting for a network connection to continue…`;
-   while (active.state === "running" && !isOnline()) await wait(NETWORK_CHECK_MS);
+  // The internet dropped (out of range, no signal, car switched to another network): wait for it and do this part again.
+  // The songs it saved are kept, so only the rest are downloaded.
+  if (result.code !== 0 && !await hasInternet()) {
+   if (active.state === "running") active.message = `${label}Waiting for an internet connection to continue…`;
+   while (active.state === "running" && !quitting) { await wait(NETWORK_CHECK_MS); if (await hasInternet()) break; }
+   if (quitting) return null;
    index--;
    continue;
   }
@@ -283,6 +285,18 @@ const trackKey = (track: DownloadTrack) => songKey(`${track.artists} - ${track.n
 const fileKey = (song: { path: string }) => songKey(basename(song.path, extname(song.path)));
 /** The song list of a finished download that was updated, kept in the download's folder. It replaces the parts' lists. */
 const ORDER_FILE = "songs.m3u8";
+
+/**
+ * Forgets that earlier updates were done with their new songs, so the ones that could not be saved are tried again. An
+ * update of the same songs uses the same folder, and would skip it. Only for a new update: one the car was switched off
+ * during still skips the parts it finished. The driver skips the songs that were saved.
+ */
+async function retryAddedSongs(dir: string) {
+ for (const added of (await readdir(dir)).filter(name => name.startsWith("added-"))) {
+  const folder = join(dir, added);
+  for (const out of [folder, ...await partFolders(folder)]) await rm(join(out, "part-done"), { force: true });
+ }
+}
 
 /**
  * Brings a finished download up to date with the playlist as it is now, in its own folder: songs already there are kept,
@@ -343,12 +357,21 @@ async function updateInPlace(active: Job, tracks: DownloadTrack[]) {
 /** The songs of a finished download, in order: from its song list when it was updated, otherwise from its parts. */
 async function finishedSongs(dir: string): Promise<LocalPlaylist["tracks"]> {
  try {
-  const listed = parsePlaylist(await readFile(join(dir, ORDER_FILE), "utf8"), join(dir, ORDER_FILE)).tracks;
+  const listed = await withAudio(parsePlaylist(await readFile(join(dir, ORDER_FILE), "utf8"), join(dir, ORDER_FILE)).tracks);
   if (listed.length) return listed;
  } catch { /* Never updated. */ }
  const songs: LocalPlaylist["tracks"] = [];
  for (const out of await partFolders(dir)) songs.push(...await partSongs(out));
  return songs;
+}
+
+/**
+ * Leaves out songs whose file is empty or gone. Songs saved just before the car was switched off could come back empty
+ * (the driver did not flush them until December 2026); left out, the next update downloads them again.
+ */
+async function withAudio(songs: LocalPlaylist["tracks"]): Promise<LocalPlaylist["tracks"]> {
+ const saved = await Promise.all(songs.map(song => hasContent(song.path)));
+ return songs.filter((_song, index) => saved[index]);
 }
 
 /**
@@ -360,10 +383,10 @@ async function partSongs(out: string): Promise<LocalPlaylist["tracks"]> {
   const folder = join(out, "Playlist");
   const names = await readdir(folder);
   const file = names.find(f => f.toLowerCase().endsWith(".m3u8"));
-  const listed = file ? parsePlaylist(await readFile(join(folder, file), "utf8"), join(folder, file)).tracks : [];
+  const listed = file ? await withAudio(parsePlaylist(await readFile(join(folder, file), "utf8"), join(folder, file)).tracks) : [];
   if (listed.length) return listed;
   const songs = names.filter(f => /\.(m4a|mp3)$/i.test(f) && !f.startsWith(".")).sort((a, b) => a.localeCompare(b));
-  return songs.length ? parsePlaylist(songs.join("\n"), join(folder, "Playlist.m3u8")).tracks : [];
+  return songs.length ? await withAudio(parsePlaylist(songs.join("\n"), join(folder, "Playlist.m3u8")).tracks) : [];
  } catch { return []; }
 }
 /**
@@ -378,7 +401,7 @@ export async function songsOnCar(except: string): Promise<string[]> {
    if (entry.name.startsWith(".")) continue;
    const path = join(dir, entry.name);
    if (entry.isDirectory()) await walk(path);
-   else if (/\.(m4a|mp3)$/i.test(entry.name)) found.push(path);
+   else if (/\.(m4a|mp3)$/i.test(entry.name) && await hasContent(path)) found.push(path);
   }
  };
  await walk(root());

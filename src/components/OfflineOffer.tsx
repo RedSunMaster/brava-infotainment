@@ -6,25 +6,33 @@ import type { LocalMusic, LocalTrack } from "../hooks/useLocalMusic";
 import { matchesContext } from "../lib/offlineLibrary";
 import { songKey } from "../lib/localLibrary";
 
-interface Props { local: LocalMusic; localMode: boolean; contextUri?: string | null; trackName?: string; artists?: string; onAccept: (tracks: LocalTrack[], index: number) => Promise<void> }
+interface Props { local: LocalMusic; localMode: boolean; contextUri?: string | null; trackName?: string; artists?: string; playing: boolean; onAccept: (tracks: LocalTrack[], index: number) => Promise<void> }
+
+/** Finding out that there is no internet takes up to a minute and a half, and the player may have stopped by then. */
+const RECENT_MS = 120_000;
 
 /**
  * When the connection drops, offers the downloaded copy of what Spotify was playing; failing that, a download that has the
  * song that was playing, carrying on from it. Never switches by itself.
  */
-export default function OfflineOffer({ local, localMode, contextUri, trackName, artists, onAccept }: Props) {
+export default function OfflineOffer({ local, localMode, contextUri, trackName, artists, playing, onAccept }: Props) {
 	const online = useOnline();
 	const [dismissed, setDismissed] = useState(false);
 	useEffect(() => { if (online) setDismissed(false); }, [online]);
-	// Spotify forgets the track once its requests start failing, so keep the last one seen.
+	// The track goes when Spotify signs out or says nothing is playing, so keep the last one seen.
 	const last = useRef<{ contextUri?: string | null; trackName?: string; artists?: string } | null>(null);
 	if (contextUri || trackName) last.current = { contextUri, trackName, artists };
+	// Only when the music has just gone quiet for it. A song paused an hour ago is not missed in every valley without signal.
+	const playedAt = useRef(-Infinity);
+	useEffect(() => { if (!playing) return; playedAt.current = Infinity; return () => { playedAt.current = Date.now(); }; }, [playing]);
+	const [missed, setMissed] = useState(false);
+	useEffect(() => { setMissed(!online && Date.now() - playedAt.current < RECENT_MS); }, [online, playing]);
 	const finished = local.playlists.filter(p => !p.downloading);
 	// The downloaded file is named "Artist - Title", so the song is found by both; by title alone if Spotify gave no artist.
 	const song = last.current?.trackName ? songKey(last.current.artists ? `${last.current.artists} - ${last.current.trackName}` : last.current.trackName) : "";
 	const indexOf = (tracks: LocalTrack[]) => song ? tracks.findIndex(t => last.current?.artists ? songKey(t.name) === song : songKey(t.name).includes(song)) : -1;
 	const match = finished.find(p => matchesContext(p.source, last.current?.contextUri)) ?? (song ? finished.find(p => indexOf(p.tracks) >= 0) : undefined);
-	if (online || dismissed || localMode || !match) return null;
+	if (online || !missed || dismissed || localMode || !match) return null;
 	const sameList = matchesContext(match.source, last.current?.contextUri);
 	const accept = () => {
 		setDismissed(true);

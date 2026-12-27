@@ -1,4 +1,4 @@
-import { distanceM, type LngLat } from "./exploration";
+import { distanceM, MAX_PLAUSIBLE_MS, type LngLat } from "./exploration";
 
 /**
  * Trip recording. A drive is cut into trips from the stream of position fixes: a trip starts when the
@@ -62,8 +62,6 @@ const OVER_FRACTION = 0.05;
 /** A track point is kept every this far, doubling whenever the track gets too long. */
 const TRACK_SPACING_M = 20;
 const TRACK_MAX_POINTS = 1200;
-/** A jump faster than a car can go is a GPS glitch, not distance driven. */
-const MAX_PLAUSIBLE_MS = 70;
 /** A trip that ends further from where it began than the distance driven allows, or that topped a car's possible speed, was a GPS glitch. */
 const MAX_TRIP_SPEED_MS = 60;
 const STRAIGHT_LINE_SLACK = 1.3;
@@ -333,7 +331,10 @@ function thin(track: number[]): void {
 export const MAX_TRIPS = 1000;
 export const TRACKS_KEPT = 150;
 
-export interface DriveSave { version: 1; trips: Trip[] }
+/** What the trips too old to keep added up to, so the all-time figures do not stand still once old trips are dropped. */
+export interface TripTotals { trips: number; distanceM: number; movingS: number }
+export const NO_TRIPS: TripTotals = { trips: 0, distanceM: 0, movingS: 0 };
+export interface DriveSave { version: 1; trips: Trip[]; earlier?: TripTotals }
 
 const isPoint = (value: unknown): value is LngLat => Array.isArray(value) && value.length === 2 && value.every(n => typeof n === "number" && Number.isFinite(n));
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -355,6 +356,16 @@ export function readTrips(data: unknown): Trip[] {
 	const list = (data as Partial<DriveSave> | null)?.trips;
 	if (!Array.isArray(list)) return [];
 	return list.map(readTrip).filter((trip): trip is Trip => trip !== null).sort((a, b) => a.start - b.start);
+}
+
+export function readEarlier(data: unknown): TripTotals {
+	const saved = (data as Partial<DriveSave> | null)?.earlier;
+	return saved && [saved.trips, saved.distanceM, saved.movingS].every(value => finite(value) && value >= 0) ? { trips: saved.trips, distanceM: saved.distanceM, movingS: saved.movingS } : NO_TRIPS;
+}
+
+/** `earlier` with the trips `trimTrips` is about to drop from this list added. */
+export function addDropped(earlier: TripTotals, trips: readonly Trip[]): TripTotals {
+	return trips.slice(0, -MAX_TRIPS).reduce((sum, trip) => ({ trips: sum.trips + 1, distanceM: sum.distanceM + trip.distanceM, movingS: sum.movingS + trip.movingS }), earlier);
 }
 
 /** Two trips are the same route if they start together, end together, and are about as long. */
@@ -406,14 +417,15 @@ export interface DriveStats {
 
 const average = (values: number[]) => values.length ? Math.round(values.reduce((sum, v) => sum + v, 0) / values.length) : null;
 
-export function driveStats(trips: readonly Trip[], now: number): DriveStats {
+/** `earlier` is what the trips no longer kept add to the number, distance and hours. */
+export function driveStats(trips: readonly Trip[], now: number, earlier: TripTotals = NO_TRIPS): DriveStats {
 	const scores = trips.flatMap(trip => trip.score === null ? [] : [trip.score]);
 	const weekTrips = trips.filter(trip => now - trip.end < 7 * 86_400_000);
 	const weekScores = weekTrips.flatMap(trip => trip.score === null ? [] : [trip.score]);
 	return {
-		trips: trips.length,
-		distanceM: trips.reduce((sum, trip) => sum + trip.distanceM, 0),
-		drivingS: trips.reduce((sum, trip) => sum + trip.movingS, 0),
+		trips: earlier.trips + trips.length,
+		distanceM: trips.reduce((sum, trip) => sum + trip.distanceM, earlier.distanceM),
+		drivingS: trips.reduce((sum, trip) => sum + trip.movingS, earlier.movingS),
 		longestM: trips.reduce((max, trip) => Math.max(max, trip.distanceM), 0),
 		topSpeed: trips.reduce((max, trip) => Math.max(max, trip.maxSpeed), 0),
 		scoredTrips: scores.length,

@@ -10,10 +10,11 @@ const cardSx = { bgcolor: (theme: Theme) => alpha(theme.palette.background.paper
 
 const distance = (km: number) => km >= 1 ? `${km.toFixed(1)} km` : `${Math.round(km * 1000)} m`;
 
+interface NextStopProps { name: string; km: number; seconds: number; total: number; onOpen: () => void; /** Given once the car has been driven past the stop: goes on without it. */ onSkip?: () => void; busy?: boolean }
 /** The stop being driven to, how far it is and when you will be there. Tapping it opens the list of stops. */
-export function NextStopCard({ name, km, seconds, total, onOpen }: { name: string; km: number; seconds: number; total: number; onOpen: () => void }) {
+export function NextStopCard({ name, km, seconds, total, onOpen, onSkip, busy = false }: NextStopProps) {
 	const eta = new Date(Date.now() + seconds * 1000).toLocaleTimeString("en-NZ", { hour: "numeric", minute: "2-digit" });
-	return <DriveButton color="inherit" aria-label={`Next stop: ${shortName(name)}. Change stops`} onClick={onOpen} sx={{ ...cardSx, width: "100%", minHeight: 92, px: 2, py: 1, gap: 1.5, justifyContent: "flex-start", textAlign: "left", "&:hover": { bgcolor: cardSx.bgcolor } }}>
+	const card = <DriveButton color="inherit" aria-label={`Next stop: ${shortName(name)}. Change stops`} onClick={onOpen} sx={{ ...cardSx, width: "100%", minWidth: 0, minHeight: 92, px: 2, py: 1, gap: 1.5, justifyContent: "flex-start", textAlign: "left", "&:hover": { bgcolor: cardSx.bgcolor } }}>
 		<StopBadge mark={1} />
 		<Box sx={{ flex: 1, minWidth: 0 }}>
 			<Typography noWrap sx={{ fontSize: 30, fontWeight: 800, lineHeight: 1.2 }}>{shortName(name)}</Typography>
@@ -21,6 +22,10 @@ export function NextStopCard({ name, km, seconds, total, onOpen }: { name: strin
 		</Box>
 		<SwapVertRounded />
 	</DriveButton>;
+	return onSkip ? <Box sx={{ display: "flex", gap: 1 }}>
+		{card}
+		<DriveButton variant="contained" aria-label={`Skip ${shortName(name)}`} onClick={onSkip} disabled={busy} sx={{ flexShrink: 0, px: 3, borderRadius: 3, boxShadow: 6 }}>Skip stop</DriveButton>
+	</Box> : card;
 }
 
 /** Shown on reaching a stop, until dismissed or the car has driven on. */

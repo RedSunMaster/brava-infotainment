@@ -19,11 +19,17 @@ import { registerExplorationIpc } from "./explorationMain";
 import { registerPacmanIpc } from "./pacmanMain";
 import { registerDrivesIpc } from "./drivesMain";
 import { registerLocalMusicIpc } from "./localMusicMain";
+import { registerLastMusicIpc } from "./lastMusicMain";
 import { registerMusicDownloadIpc } from "./musicDownloadMain";
 import { registerDownloaderSetupIpc } from "./downloaderSetupMain";
 import { registerRemoteDestinationIpc } from "./remoteDestinationMain";
+import { registerTripRouteIpc } from "./tripRouteMain";
 import { registerOfflineMapsIpc } from "./offlineMapsMain";
 import { registerSystemIpc } from "./systemMain";
+import { registerVoiceIpc } from "./voiceMain";
+import { registerProfilesBackupIpc } from "./profilesBackupMain";
+import { registerScreenRecoveryIpc, watchScreen } from "./screenRecoveryMain";
+import { onlyCopy } from "./singleInstance";
 import { setDefaultAutoSelectFamilyAttemptTimeout } from "net";
 
 // Node tries each of a server's addresses for only 250 ms before moving on to the next. From the car, servers in Europe take
@@ -35,11 +41,15 @@ declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
 
 if (require("electron-squirrel-startup")) app.quit();
+// Leaves at once, before anything below touches the data folder.
+if (!onlyCopy()) app.exit(0);
 
 // ── Wayland + Touch flags ─────────────────────────────────────────────────────
 // On the car computer the desktop logs in by itself, so the system keyring stays locked and asks for a password at every start.
 // Chromium's own plain store avoids that; the Spotify token is then kept in a private (0600) file instead.
 if (process.platform === "linux") app.commandLine.appendSwitch("password-store", "basic");
+// Without this Chromium never uses the system voice on Linux, and says nothing about it: anything it was given to say was silence.
+if (process.platform === "linux") app.commandLine.appendSwitch("enable-speech-dispatcher");
 app.commandLine.appendSwitch("touch-events", "enabled");
 app.commandLine.appendSwitch(
 	"enable-features",
@@ -122,8 +132,7 @@ const createWindow = (): void => {
 				...details.responseHeaders,
 				"Content-Security-Policy": [
 					"default-src 'self';" +
-						// cdn.jsdelivr.net serves the ONNX runtime used by the Kokoro voice.
-						"script-src 'self' 'unsafe-eval' 'unsafe-inline' blob: https://cdn.jsdelivr.net https://sdk.scdn.co;" +
+						"script-src 'self' 'unsafe-eval' 'unsafe-inline' blob: https://sdk.scdn.co;" +
 						"worker-src blob: 'self';" +
 						"frame-src https://sdk.scdn.co;" +
 						"media-src 'self' blob: data: https://*;" +
@@ -139,6 +148,15 @@ const createWindow = (): void => {
 	const todArg = process.argv.find((a) => a.startsWith("--tod="));
 	const tod = todArg ? todArg.split("=")[1] : null;
 
+	const win = mainWindow;
+	let shown = 0;
+	/** Shows a page, trying again until it loads, unless another page has been asked for since or the page crashed (see watchScreen). */
+	const show = (url: string) => {
+		const mine = ++shown;
+		win.loadURL(url).catch(() => setTimeout(() => {
+			if (mine === shown && !win.isDestroyed() && !win.webContents.isCrashed()) show(url);
+		}, 300));
+	};
 	const loadURL = () => {
 		const params = new URLSearchParams();
 		if (tod) params.set("tod", tod);
@@ -147,9 +165,16 @@ const createWindow = (): void => {
 		const url = query
 			? `${MAIN_WINDOW_WEBPACK_ENTRY}?${query}`
 			: MAIN_WINDOW_WEBPACK_ENTRY;
-		mainWindow!.loadURL(url).catch(() => setTimeout(loadURL, 300));
+		show(url);
 	};
 
+	// The panel has no way to close a window or go back, so links in the page (the map's credits) lead nowhere. Only reloading works.
+	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+	win.webContents.on("will-navigate", (event) => {
+		const page = (url: string) => url.replace(/[?#].*$/, "");
+		if (page(event.url) !== page(win.webContents.getURL())) event.preventDefault();
+	});
+	watchScreen(win, loadURL, show);
 	loadURL();
 
 	mainWindow.webContents.once("did-finish-load", () => {
@@ -197,11 +222,16 @@ registerExplorationIpc();
 registerPacmanIpc();
 registerDrivesIpc();
 registerLocalMusicIpc();
+registerLastMusicIpc();
 registerMusicDownloadIpc();
 registerDownloaderSetupIpc();
 registerRemoteDestinationIpc();
+registerTripRouteIpc();
 registerOfflineMapsIpc();
 registerSystemIpc();
+registerVoiceIpc(() => mainWindow);
+registerProfilesBackupIpc();
+registerScreenRecoveryIpc();
 
 // ── App lifecycle (quit via renderer) ────────────────────────────────────────
 ipcMain.on("app-quit", () => app.quit());

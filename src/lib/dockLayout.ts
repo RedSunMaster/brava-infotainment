@@ -60,6 +60,19 @@ export const freeCells = (layout: DockLayout, columns = DOCK_COLUMNS): number =>
 /** First cell (1-based) of each tile, packed from the start of the dock. */
 export const startColumns = (layout: DockLayout): number[] => { let at = 1; return layout.map(item => { const start = at; at += item.span; return start; }); };
 
+export interface DockRun { start: number; span: number }
+/** Each unbroken stretch of tiles that `match`, as its first cell (1-based) and length, so one cover can go over neighbours. */
+export function tileRuns(layout: DockLayout, match: (id: WidgetId) => boolean): DockRun[] {
+	const runs: DockRun[] = [];
+	let at = 1;
+	for (const { id, span } of layout) {
+		const last = runs[runs.length - 1];
+		if (match(id)) { if (last && last.start + last.span === at) last.span += span; else runs.push({ start: at, span }); }
+		at += span;
+	}
+	return runs;
+}
+
 const nearestSize = (id: WidgetId, span: unknown): number => {
 	const sizes = WIDGETS[id].sizes;
 	const wanted = typeof span === "number" && Number.isFinite(span) ? span : sizes[0];

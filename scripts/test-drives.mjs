@@ -13,9 +13,9 @@ const explorationUrl = await compile("exploration");
 const drivesUrl = await compile("drives", { exploration: explorationUrl });
 const challengesUrl = await compile("driveChallenges", { drives: drivesUrl });
 const raceUrl = await compile("raceGhost", { exploration: explorationUrl, drives: drivesUrl });
-const { TripRecorder, FixClock, withOpenTrip, BRIDGE_MAX_S, smoothScore, scoreBand, trimTrips, readTrips, driveStats, sameRoute, tripSeconds, STILL_END_S, GAP_END_S, TRACKS_KEPT } = await import(drivesUrl);
+const { TripRecorder, FixClock, withOpenTrip, BRIDGE_MAX_S, smoothScore, scoreBand, trimTrips, readTrips, driveStats, readEarlier, addDropped, NO_TRIPS, MAX_TRIPS, sameRoute, tripSeconds, STILL_END_S, GAP_END_S, TRACKS_KEPT } = await import(drivesUrl);
 const { challengesFor, evaluate, computeStreaks, currentChallenges, doneIds, dayKey, weekKey, addDays } = await import(challengesUrl);
-const { RaceGhost, RaceMatcher, deltaLabel, clock, routeRecords } = await import(raceUrl);
+const { Race, RaceGhost, RaceMatcher, deltaLabel, clock, routeRecords } = await import(raceUrl);
 
 const ORIGIN = [172.60685, -43.45389];
 const M_LNG = 1 / (111_320 * Math.cos((ORIGIN[1] * Math.PI) / 180));
@@ -310,6 +310,46 @@ test("knowing the destination picks the right run sooner", () => {
 	const matcher = new RaceMatcher([there], at(0));
 	assert.equal(matcher.update(at(200), 200, at(4200))?.trip.id, "there");
 	assert.equal(new RaceMatcher([there], at(0)).update(at(200), 200, at(0, 9000)), null, "it ended somewhere else");
+});
+
+/** The same road from home, but only as far as the shop 1200 m along it. */
+const shopTrip = (id, t0) => ({ ...steadyTrip({ t0, speed: 14, seconds: 86 }), id });
+
+test("the route driven most often is raced, not the shortest trip along the same road", () => {
+	const work = [12, 15, 13].map((speed, i) => ghostTrip(`work${speed}`, speed, 1_600_000_000_000 + i * 100_000_000));
+	const matcher = new RaceMatcher([shopTrip("shop", 1_600_900_000_000), ...work], at(0));
+	assert.equal(matcher.update(at(600), 600, null).trip.id, "work15");
+	assert.equal(new RaceMatcher([shopTrip("shop", 1_600_900_000_000), ...work], at(0)).update(at(600), 600, at(1200)).trip.id, "shop", "unless navigation says it is the shop");
+});
+
+test("when the ghost turns off or stops, the drive races another run still on its road", () => {
+	const shops = [0, 1, 2].map(i => shopTrip(`shop${i}`, 1_600_000_000_000 + i * 100_000_000));
+	const race = new Race([...shops, ghostTrip("work", 14, 1_600_900_000_000)], at(0));
+	const raced = [];
+	for (let x = 14, s = 1; x <= 4200; x += 14, s++) {
+		const standing = race.fix(at(x), x, s, null);
+		const id = race.ghost?.trip.id.replace(/\d$/, "") ?? null;
+		assert.equal(!!standing, !!id);
+		if (raced.at(-1) !== id) raced.push(id);
+	}
+	assert.deepEqual(raced, [null, "shop", "work"]);
+	assert.ok(race.ghost.finished(at(4200)));
+	assert.equal(race.fix(at(4200, 900), 5100, 400, null), null, "off every known road there is no race");
+	assert.equal(race.ghost, null);
+});
+
+test("trips too old to keep still count in the all-time distance and hours", () => {
+	const now = 1_700_000_000_000;
+	const list = Array.from({ length: MAX_TRIPS + 200 }, (_, i) => ({ id: `t${i}`, start: now - (MAX_TRIPS + 200 - i) * 600_000, end: now - (MAX_TRIPS + 200 - i) * 600_000 + 120_000, distanceM: 1200, movingS: 100, maxSpeed: 14, from: at(i * 1000), to: at(i * 1000 + 1200), score: 90, hardBrakes: 0, hardAccels: 0, hardCorners: 0, speedingS: 0, limitedS: 0 }));
+	let kept = [], earlier = NO_TRIPS;
+	for (let i = 0; i < list.length; i += 100) { const all = [...kept, ...list.slice(i, i + 100)]; earlier = addDropped(earlier, all); kept = all.slice(-MAX_TRIPS); }
+	assert.equal(kept.length, MAX_TRIPS);
+	const stats = driveStats(kept, now, readEarlier(JSON.parse(JSON.stringify({ version: 1, trips: [], earlier }))));
+	assert.equal(stats.trips, MAX_TRIPS + 200);
+	assert.equal(stats.distanceM, 1_440_000);
+	assert.equal(stats.drivingS, 120_000);
+	assert.deepEqual(readEarlier({ version: 1, trips: [] }), NO_TRIPS, "a save from before this has none");
+	assert.deepEqual(readEarlier({ earlier: { trips: 1, distanceM: "x", movingS: 2 } }), NO_TRIPS);
 });
 
 test("race labels and the records of routes driven more than once", () => {

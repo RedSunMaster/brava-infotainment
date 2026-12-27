@@ -1,3 +1,5 @@
+import { cp } from 'node:fs/promises';
+import path from 'node:path';
 import type { ForgeConfig } from '@electron-forge/shared-types';
 import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
@@ -19,6 +21,17 @@ const config: ForgeConfig = {
     // The app runs on castLabs' Electron (the "+wvcus" builds, with Widevine for Spotify playback). Those builds are not on the standard
     // Electron downloads page, so package from the same place node_modules/electron installs them from (see its install.js).
     download: { mirrorOptions: { mirror: 'https://github.com/castlabs/electron-releases/releases/download/' } },
+  },
+  hooks: {
+    // The natural voice runs in a process of its own with a native library, which cannot be loaded from inside app.asar, so
+    // both go beside it (src/voiceMain.ts starts them from there). Only this computer's build of the library is taken.
+    packageAfterCopy: async (_config, buildPath, _electronVersion, platform, arch) => {
+      const voice = path.resolve(buildPath, '..', 'voice');
+      const copy = (from: string, to: string) => cp(path.resolve(__dirname, from), path.join(voice, to), { recursive: true });
+      await copy('src/voice/voiceProcess.js', 'voiceProcess.js');
+      await copy('node_modules/onnxruntime-common', 'node_modules/onnxruntime-common');
+      for (const part of ['package.json', 'dist', `bin/napi-v3/${platform}/${arch}`]) await copy(`node_modules/onnxruntime-node/${part}`, `node_modules/onnxruntime-node/${part}`);
+    },
   },
   rebuildConfig: {},
   makers: [

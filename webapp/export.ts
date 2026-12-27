@@ -13,6 +13,21 @@ export function rangeOf(range: Range, now: Date): [number, number] {
 	return [0, Infinity];
 }
 
+/** Every trip known of: the history, and the latest ones in case it was sent before they were driven. */
+export function logTrips<T extends LogTrip>(history: readonly T[], latest: readonly T[]): T[] {
+	const recent = new Set(latest.map((trip) => trip.start));
+	return [...latest, ...history.filter((trip) => !recent.has(trip.start))];
+}
+
+/** What to say about a file, so that one missing the start of the time asked for is never taken for the whole of it. `carOldest` is when the oldest trip the car keeps began, if it says. */
+export function exportNote(count: number, from: number, trips: readonly LogTrip[], carOldest: number | null): string {
+	const oldest = trips.reduce((first, trip) => Math.min(first, trip.start), Infinity);
+	const day = (at: number) => new Date(at).toLocaleDateString("en-NZ", { day: "numeric", month: "long", year: "numeric" });
+	const total = count ? `${count} ${count === 1 ? "trip" : "trips"}.` : "No trips in that time.";
+	if (oldest <= from || oldest === Infinity) return total;
+	return `${total} The trip log only goes back to ${day(oldest)}.${carOldest !== null && carOldest < oldest ? ` The car has trips from ${day(carOldest)} that this phone does not.` : ""}`;
+}
+
 /** A name starting like a formula is made plain text, so a spreadsheet does not run it. */
 const cell = (value: string) => {
 	const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;

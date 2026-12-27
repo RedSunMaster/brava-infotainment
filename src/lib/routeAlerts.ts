@@ -4,6 +4,8 @@ export interface RouteAlert { id: string; kind: AlertKind; severity: "error" | "
 interface Input {
 	incidents?: { id: string; description: string; index: number }[];
 	closures?: { start: number; end: number }[];
+	/** The route line, so a closure keeps its id when the route is asked for again from further on. */
+	coords?: [number, number][];
 	/** Mapped speed cameras and hazards on the route; `index` is the route vertex. */
 	hazards?: { id: string; kind: string; label: string; index: number; maxspeed?: string }[];
 	trafficDelaySeconds?: number;
@@ -28,14 +30,14 @@ function shorten(text: string, max = 44): string {
 export const HAZARD_ALERT_M = 1500;
 
 /** Short, glanceable warnings about the rest of the route, most urgent first. */
-export function buildRouteAlerts({ incidents = [], hazards = [], closures = [], trafficDelaySeconds = 0, meters, position, stale = false }: Input): RouteAlert[] {
+export function buildRouteAlerts({ incidents = [], hazards = [], closures = [], coords, trafficDelaySeconds = 0, meters, position, stale = false }: Input): RouteAlert[] {
 	const here = meters[Math.min(position, meters.length - 1)] ?? 0;
 	const ahead = (index: number) => Math.max(0, (meters[Math.min(index, meters.length - 1)] ?? here) - here);
 	const alerts: RouteAlert[] = [];
 
 	const closure = closures.filter(item => item.end >= position).sort((a, b) => a.start - b.start)[0];
 	if (closure) alerts.push({
-		id: `closure:${closure.start}`, kind: "closure", severity: "error",
+		id: `closure:${coords?.[closure.end]?.map(value => value.toFixed(4)).join(",") ?? closure.start}`, kind: "closure", severity: "error",
 		title: "Road closed", detail: closure.start <= position ? "on your route" : formatAhead(ahead(closure.start)), aheadM: ahead(closure.start),
 	});
 
@@ -56,7 +58,8 @@ export function buildRouteAlerts({ incidents = [], hazards = [], closures = [], 
 
 	if (trafficDelaySeconds >= 120) {
 		const minutes = Math.round(trafficDelaySeconds / 60);
-		alerts.push({ id: "delay", kind: "delay", severity: minutes >= 10 ? "error" : "warning", title: `Traffic +${minutes} min`, detail: "slower than usual" });
+		// Its own id once it is a bad one: that is news, even if the small one was dismissed.
+		alerts.push({ id: `delay:${minutes >= 10 ? "error" : "warning"}`, kind: "delay", severity: minutes >= 10 ? "error" : "warning", title: `Traffic +${minutes} min`, detail: "slower than usual" });
 	}
 	if (stale) alerts.push({ id: "stale", kind: "stale", severity: "info", title: "Traffic not updating", detail: "showing earlier conditions" });
 	return alerts;

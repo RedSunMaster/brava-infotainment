@@ -7,6 +7,13 @@ const NUM_ROW = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
 const QWERTY = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"];
 const ASDF = ["a", "s", "d", "f", "g", "h", "j", "k", "l"];
 const ZXCV = ["z", "x", "c", "v", "b", "n", "m"];
+// The ?123 page. With the numbers and . - , / that are always there, this is every printable character on a normal keyboard: a Wi-Fi
+// password can use any of them, and the car has no other keyboard.
+export const SYMBOLS = [
+	["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"],
+	["'", '"', ":", ";", "_", "+", "=", "?", "~"],
+	["[", "]", "{", "}", "<", ">", "\\", "|", "`"],
+];
 
 // ── Mutation helpers ──────────────────────────────────────────────────────────
 
@@ -195,6 +202,8 @@ export default function InAppKeyboard({
 	onClose,
 }: Props) {
 	const [shifted, setShifted] = useState(false);
+	// The ?123 key swaps the letter rows for symbols, and stays there until ABC is pressed (or the keyboard is closed).
+	const [symbols, setSymbols] = useState(false);
 	// ID of the currently pressed key — drives the press flash
 	const [pressedKey, setPressedKey] = useState<string | null>(null);
 
@@ -226,6 +235,25 @@ export default function InAppKeyboard({
 
 	// Shared props every Key needs
 	const kp = { pressedKey, onPressStart, onPressEnd };
+	const symbolKeys = (row: number) => SYMBOLS[row].map((k) => (
+		<Key
+			key={k}
+			id={`s-${k}`}
+			label={k}
+			onPress={() => insertAtCursor(k, targetRef)}
+			{...kp}
+		/>
+	));
+	const shiftKey = (id: string) => (
+		<Key
+			id={id}
+			label="⇧"
+			onPress={() => setShifted((s) => !s)}
+			variant={shifted ? "active" : "special"}
+			flex={1.5}
+			{...kp}
+		/>
+	);
 
 	return ReactDOM.createPortal(
 		<>
@@ -247,6 +275,7 @@ export default function InAppKeyboard({
 			{/* Keyboard panel */}
 			<Box
 				data-map-obstruction
+				data-keyboard
 				onMouseDown={(e) => e.stopPropagation()}
 				onTouchStart={(e) => e.stopPropagation()}
 				onTouchEnd={(e) => e.stopPropagation()}
@@ -293,7 +322,7 @@ export default function InAppKeyboard({
 
 				{/* QWERTY */}
 				<Box sx={{ display: "flex", gap: 0.5 }}>
-					{QWERTY.map((k) => (
+					{symbols ? symbolKeys(0) : QWERTY.map((k) => (
 						<Key
 							key={k}
 							id={`q-${k}`}
@@ -306,7 +335,7 @@ export default function InAppKeyboard({
 
 				{/* ASDF + Enter */}
 				<Box sx={{ display: "flex", gap: 0.5 }}>
-					{ASDF.map((k) => (
+					{symbols ? symbolKeys(1) : ASDF.map((k) => (
 						<Key
 							key={k}
 							id={`a-${k}`}
@@ -327,15 +356,8 @@ export default function InAppKeyboard({
 
 				{/* ZXCV + punctuation */}
 				<Box sx={{ display: "flex", gap: 0.5 }}>
-					<Key
-						id="shift-l"
-						label="⇧"
-						onPress={() => setShifted((s) => !s)}
-						variant={shifted ? "active" : "special"}
-						flex={1.5}
-						{...kp}
-					/>
-					{ZXCV.map((k) => (
+					{!symbols && shiftKey("shift-l")}
+					{symbols ? symbolKeys(2) : ZXCV.map((k) => (
 						<Key
 							key={k}
 							id={`z-${k}`}
@@ -356,25 +378,26 @@ export default function InAppKeyboard({
 						onPress={() => insertAtCursor("-", targetRef)}
 						{...kp}
 					/>
-					<Key
-						id="shift-r"
-						label="⇧"
-						onPress={() => setShifted((s) => !s)}
-						variant={shifted ? "active" : "special"}
-						flex={1.5}
-						{...kp}
-					/>
+					{!symbols && shiftKey("shift-r")}
 				</Box>
 
 				{/* Space + close */}
 				<Box sx={{ display: "flex", gap: 0.5 }}>
-					{/* Close sits on the far side, separated from Space by the comma key. */}
+					{/* Close sits on the far side, separated from Space by the keys between them. */}
 					<Key
 						id="close"
 						label="✕  close"
 						onPress={onClose}
 						variant="special"
 						flex={2}
+						{...kp}
+					/>
+					<Key
+						id="symbols"
+						label={symbols ? "ABC" : "?123"}
+						onPress={() => setSymbols((s) => !s)}
+						variant="special"
+						flex={1.5}
 						{...kp}
 					/>
 					<Key

@@ -35,3 +35,12 @@ test("distance wording", () => {
 	assert.equal(formatAhead(430), "450 m ahead");
 	assert.equal(formatAhead(12400), "12 km ahead");
 });
+test("a warning keeps its id when the route is asked for again from further on, and a bad delay is a new one", () => {
+	const road = Array.from({ length: 101 }, (_, i) => [172.5 + i * 0.001, -43.5]);
+	const id = (coords, closure) => buildRouteAlerts({ meters: meters.slice(0, coords.length), position: 0, coords, closures: [closure] })[0].id;
+	assert.equal(id(road, { start: 40, end: 45 }), id(road.slice(20), { start: 20, end: 25 }));
+	assert.notEqual(id(road, { start: 40, end: 45 }), id(road, { start: 60, end: 65 }));
+	const delay = seconds => buildRouteAlerts({ meters, position: 0, trafficDelaySeconds: seconds })[0].id;
+	assert.equal(delay(180), delay(420));
+	assert.notEqual(delay(420), delay(700));
+});

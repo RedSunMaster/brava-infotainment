@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ipcRenderer } from "electron";
 import mapboxgl from "mapbox-gl";
 import type { LngLat } from "../lib/exploration";
-import { FixClock, TripRecorder, readTrips, withOpenTrip, trimTrips, tripSeconds, BAND_LABEL, scoreBand, type DriveEvent, type DriveSave, type LiveDrive, type Trip } from "../lib/drives";
+import { FixClock, NO_TRIPS, TripRecorder, addDropped, readEarlier, readTrips, withOpenTrip, trimTrips, tripSeconds, BAND_LABEL, scoreBand, type DriveEvent, type DriveSave, type LiveDrive, type Trip, type TripTotals } from "../lib/drives";
 import { computeStreaks, currentChallenges, doneIds } from "../lib/driveChallenges";
-import { RaceGhost, RaceMatcher, clock } from "../lib/raceGhost";
+import { Race, clock } from "../lib/raceGhost";
+import { countTrips } from "../lib/carDistance";
+import { loadNotice } from "../lib/loadNotice";
 import type { DrivesLoad } from "../drivesMain";
 import type { DiscoveryNotice } from "./useExploration";
 
@@ -52,8 +54,13 @@ export function useDrives(
 	const [race, setRace] = useState<RaceStatus | null>(null);
 	const [flash, setFlash] = useState<DriveFlash | null>(null);
 	const [notices, setNotices] = useState<DiscoveryNotice[]>([]);
+	/** Set when the saved file was damaged: one line saying what became of it. */
+	const [loadProblem, setLoadProblem] = useState<string | null>(null);
+	/** What the trips too old to keep added up to. */
+	const [earlier, setEarlier] = useState(NO_TRIPS);
 
 	const tripsRef = useRef<Trip[]>([]);
+	const earlierRef = useRef<TripTotals>(NO_TRIPS);
 	const loadedRef = useRef(false);
 	/** Trips finished before the saved ones were read; added once they are. */
 	const pending = useRef<Trip[]>([]);
@@ -63,9 +70,8 @@ export function useDrives(
 	const lastCheckpoint = useRef(0);
 	/** Whether a trip under way is saved, so there is something to clear once it is filed. */
 	const openSaved = useRef(false);
-	const ghostRef = useRef<RaceGhost | null>(null);
-	const matcherRef = useRef<RaceMatcher | null>(null);
-	/** The trip the matcher and ghost belong to (its start time), so a new trip starts a new search. */
+	const raceRef = useRef<Race | null>(null);
+	/** The trip that race belongs to (its start time), so a new trip starts a new search. */
 	const raceFor = useRef<number | null>(null);
 	const lastPublish = useRef(0);
 	const raceStatus = useRef<RaceStatus | null>(null);
@@ -82,7 +88,7 @@ export function useDrives(
 	const save = useCallback(() => {
 		if (!loadedRef.current || !dirty.current) return;
 		dirty.current = false;
-		const data: DriveSave = { version: 1, trips: tripsRef.current };
+		const data: DriveSave = { version: 1, trips: tripsRef.current, ...(earlierRef.current.trips ? { earlier: earlierRef.current } : {}) };
 		void ipcRenderer.invoke("drives:save", profileId, JSON.stringify(data)).catch(() => { dirty.current = true; });
 	}, [profileId]);
 
@@ -103,20 +109,28 @@ export function useDrives(
 		setRace(status ? { ...status } : null);
 	}, []);
 
+	/** Takes on a list of trips, dropping the oldest once there are too many (what they added up to is kept). */
+	const keepTrips = useCallback((all: Trip[], before: TripTotals): Trip[] => {
+		tripsRef.current = trimTrips(all);
+		earlierRef.current = addDropped(before, all);
+		setTrips(tripsRef.current);
+		setEarlier(earlierRef.current);
+		return tripsRef.current;
+	}, []);
+
 	/** A trip has ended: file it, and say how it went. */
 	const addTrip = useCallback((finished: Trip) => {
 		const now = Date.now();
-		const ghost = ghostRef.current;
+		const ghost = raceRef.current?.ghost;
 		const trip: Trip = ghost && ghost.finished(finished.to) ? { ...finished, race: { ghostId: ghost.trip.id, deltaS: tripSeconds(finished) - tripSeconds(ghost.trip) } } : finished;
-		ghostRef.current = null; matcherRef.current = null; raceFor.current = null; raceStatus.current = null;
+		raceRef.current = null; raceFor.current = null; raceStatus.current = null;
 		if (!loadedRef.current) { pending.current.push(trip); publish(); return; }
 		const before = tripsRef.current;
 		const doneBefore = doneIds(currentChallenges(now, before));
 		const streakBefore = computeStreaks(before, now);
-		const after = trimTrips([...before, trip]);
-		tripsRef.current = after;
+		const after = keepTrips([...before, trip], earlierRef.current);
+		countTrips(localStorage, profileId, before, [trip], after);
 		dirty.current = true;
-		setTrips(after);
 		save();
 		checkpoint();
 
@@ -129,7 +143,7 @@ export function useDrives(
 		if (streakAfter.days > streakBefore.days && streakAfter.days > 1) notify({ kind: "drive", name: `${streakAfter.days} days in a row`, detail: "Driving streak" });
 		if (streakAfter.smooth > streakBefore.smooth && streakAfter.smooth >= 3) notify({ kind: "drive", name: `${streakAfter.smooth} smooth trips in a row`, detail: "Smooth streak" });
 		publish();
-	}, [checkpoint, notify, publish, save]);
+	}, [checkpoint, keepTrips, notify, profileId, publish, save]);
 
 	/** Every real fix, with the time the receiver took it where it says. */
 	const recordFix = useCallback((pos: LngLat, speed: number, bearing: number | null, fixTime: number | null = null) => {
@@ -146,27 +160,17 @@ export function useDrives(
 			// A new trip looks for its ghost from where it started.
 			if (raceFor.current !== drive.startedAt) {
 				raceFor.current = drive.startedAt;
-				ghostRef.current = null;
-				raceStatus.current = null;
 				const origin = recorder.current.origin;
-				matcherRef.current = origin && loadedRef.current ? new RaceMatcher(tripsRef.current, origin) : null;
+				raceRef.current = origin && loadedRef.current ? new Race(tripsRef.current, origin) : null;
 			}
-			const elapsed = (now - drive.startedAt) / 1000;
-			if (!ghostRef.current && matcherRef.current) {
-				const found = matcherRef.current.update(pos, drive.distanceM, destinationSource.current?.() ?? null);
-				if (found) { ghostRef.current = found; matcherRef.current = null; }
-				else if (!matcherRef.current.any) matcherRef.current = null;
-			}
-			const ghost = ghostRef.current;
-			if (ghost) {
-				const compared = ghost.compare(pos, elapsed);
-				if (compared) raceStatus.current = { deltaS: compared.deltaS, progress: ghost.length > 0 ? Math.min(1, compared.along / ghost.length) : 0, ghostSeconds: tripSeconds(ghost.trip), ghostDate: ghost.trip.start };
-				else { ghostRef.current = null; raceStatus.current = null; }
-			}
+			const standing = raceRef.current?.fix(pos, drive.distanceM, (now - drive.startedAt) / 1000, destinationSource.current?.() ?? null);
+			const ghost = raceRef.current?.ghost;
+			raceStatus.current = standing && ghost ? { deltaS: standing.deltaS, progress: ghost.length > 0 ? Math.min(1, standing.along / ghost.length) : 0, ghostSeconds: tripSeconds(ghost.trip), ghostDate: ghost.trip.start } : null;
 		}
 		if (result.event || result.finished || Date.now() - lastPublish.current >= PUBLISH_MS) publish();
-		if (drive && Date.now() - lastCheckpoint.current >= CHECKPOINT_MS) checkpoint();
-	}, [addTrip, checkpoint, destinationSource, limitSource, publish]);
+		// The history too, if saving it failed: until it is saved, the finished trip is only in memory.
+		if (drive && Date.now() - lastCheckpoint.current >= CHECKPOINT_MS) { save(); checkpoint(); }
+	}, [addTrip, checkpoint, destinationSource, limitSource, publish, save]);
 
 	// This profile's trips. If the file exists but cannot be read, nothing is saved over it and loading is tried again.
 	useEffect(() => {
@@ -185,14 +189,16 @@ export function useDrives(
 				}
 				const saved = result.status === "ok" ? readTrips(result.data) : [];
 				// A trip cut off by the car being switched off is filed from its last save (once: it may have ended since).
-				const recovered = withOpenTrip(saved, result.open);
+				const withOpen = withOpenTrip(saved, result.open);
 				openSaved.current = result.open != null;
-				const early = pending.current.splice(0).filter(trip => !recovered.some(other => other.id === trip.id || other.start === trip.start));
-				tripsRef.current = early.length || recovered.length > saved.length ? trimTrips([...recovered, ...early]) : saved;
+				const early = pending.current.splice(0).filter(trip => !withOpen.some(other => other.id === trip.id || other.start === trip.start));
+				const all = [...withOpen, ...early];
+				const kept = keepTrips(all, result.status === "ok" ? readEarlier(result.data) : NO_TRIPS);
+				countTrips(localStorage, profileId, all, [], kept);
 				loadedRef.current = true;
-				dirty.current = early.length > 0 || recovered.length > saved.length;
-				setTrips(tripsRef.current);
+				dirty.current = all.length > saved.length;
 				setLoaded(true);
+				setLoadProblem(loadNotice("trip history", result));
 				save();
 				checkpoint();
 			});
@@ -207,7 +213,8 @@ export function useDrives(
 			closeTrip();
 			loadedRef.current = false;
 			tripsRef.current = [];
-			ghostRef.current = null; matcherRef.current = null; raceFor.current = null; raceStatus.current = null;
+			earlierRef.current = NO_TRIPS;
+			raceRef.current = null; raceFor.current = null; raceStatus.current = null;
 		};
 	}, [profileId]);
 
@@ -220,7 +227,7 @@ export function useDrives(
 		element.style.cssText = "width:30px;height:30px;border-radius:50%;background:rgba(140,190,255,0.55);border:3px solid rgba(255,255,255,0.85);box-shadow:0 0 14px 4px rgba(120,170,255,0.7);pointer-events:none;display:none";
 		const marker = new mapboxgl.Marker({ element, pitchAlignment: "map", rotationAlignment: "map" }).setLngLat([0, 0]).addTo(map);
 		const timer = window.setInterval(() => {
-			const ghost = ghostRef.current;
+			const ghost = raceRef.current?.ghost;
 			const drive = recorder.current.live;
 			if (!ghost || !drive || !showGhostRef.current) { element.style.display = "none"; return; }
 			marker.setLngLat(ghost.positionAt((Date.now() - drive.startedAt) / 1000));
@@ -232,14 +239,13 @@ export function useDrives(
 	/** Clears this profile's trip history (and with it, challenges progress, streaks and ghosts). */
 	const reset = useCallback(() => {
 		if (!loadedRef.current) return;
-		tripsRef.current = [];
+		keepTrips([], NO_TRIPS);
 		dirty.current = true;
-		setTrips([]);
 		save();
-	}, [save]);
+	}, [keepTrips, save]);
 
 	/** The trip under way as it would be filed now, or null: lets the phone see a drive before it ends (it may end by the power going). */
 	const openTrip = useCallback(() => recorder.current.preview(), []);
 
-	return { recordFix, trips, openTrip, loaded, live, race, flash, notices, dismissNotice, reset };
+	return { recordFix, trips, earlier, loadProblem, openTrip, loaded, live, race, flash, notices, dismissNotice, reset };
 }

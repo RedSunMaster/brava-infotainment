@@ -89,10 +89,39 @@ test("alternative routes draw behind the selected route and clear when navigatio
  // Behind the selected route's casing, which itself sits under the route line.
  assert.deepEqual(order.at(-1), ["route-alternatives", "route-casing"]);
  assert.equal(layers.get("route-alternatives").paint["line-color"], "#6b7480");
+ assert.ok(order.findIndex(([id]) => id === "route-alternatives-casing") < order.findIndex(([id]) => id === "route-alternatives"), "its edge is under it");
  assert.deepEqual(sources.get("route-alternatives").data.features[0].geometry.coordinates, alternate);
  route.drawAlternatives([]);
  assert.equal(layers.has("route-alternatives"), false);
+ assert.equal(layers.has("route-alternatives-casing"), false);
+ assert.equal(sources.has("route-alternatives"), false);
  assert.ok(layers.has("route"));
+});
+
+test("on the dark map the other route is a pale line, and a tap on or near it finds it, but not one on the chosen route", () => {
+ const sources = new Map(), layers = new Map();
+ let hits = {};
+ const map = {
+  isStyleLoaded: () => true,
+  getSource: id => sources.get(id), getLayer: id => layers.get(id),
+  addSource: (id, source) => sources.set(id, { ...source, setData(data) { this.data = data; } }),
+  addLayer: layer => layers.set(layer.id, layer),
+  setPaintProperty: (id, key, value) => { layers.get(id).paint[key] = value; },
+  removeLayer: id => layers.delete(id), removeSource: id => sources.delete(id),
+  queryRenderedFeatures: ([[left], [right]], { layers: [id] }) => (right - left) / 2 >= (hits[id] ?? Infinity) ? [{ properties: sources.get(id).data.features?.at(-1).properties ?? {} }] : [],
+ };
+ const { useRoute } = load("useRoute", {}, { "@mui/material": { useTheme: () => ({ palette: { mode: "dark", primary: { main: "#123456" } } }), alpha: require("@mui/material").alpha } });
+ const route = mount(() => useRoute({ current: map }));
+ const one = [[172,-43], [172.01,-43.01], [172.02,-43]], two = [[172,-43], [172.01,-42.99], [172.02,-43]];
+ route.drawRoute(coords);
+ route.drawAlternatives([one, two]);
+ const [red, green, blue] = layers.get("route-alternatives").paint["line-color"].match(/[0-9a-f]{2}/g).map(part => parseInt(part, 16));
+ assert.ok(Math.min(red, green, blue) > 0xa0, "pale enough to follow on a dark map");
+ assert.equal(route.alternativeAt({ x: 500, y: 500 }), null);
+ hits = { "route-alternatives": 30 };
+ assert.equal(route.alternativeAt({ x: 500, y: 500 }), two, "a finger's width off still counts");
+ hits = { "route-alternatives": 5, route: 5 };
+ assert.equal(route.alternativeAt({ x: 500, y: 500 }), null, "where both run together the tap is on the chosen one");
 });
 
 test("style reload restores route and traffic after terrain finishes loading, with listener cleanup", () => {
@@ -213,27 +242,24 @@ test("destination highlight only selects a containing footprint, excluding court
 });
 
 test("on-course mid-segment GPS does not reroute; a moving deviation does, with cooldown", async () => {
- let reroutes = 0, matchingCalls = 0;
- const { useNavigation } = load("useNavigation", { snapToRoad: async trail => { matchingCalls++; return trail.at(-1); } });
+ let reroutes = 0;
+ const { useNavigation } = load("useNavigation");
  const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: coords }, { current: 0 }, () => reroutes++));
  await nav.onPositionUpdate([172.01, -43], 90, 10, "mapbox");
  assert.equal(reroutes, 0);
- assert.equal(matchingCalls, 1);
  await nav.onPositionUpdate([172.01, -43.001], 90, 0, "mapbox");
  assert.equal(reroutes, 0);
  await nav.onPositionUpdate([172.01, -43.001], 90, 10, "mapbox");
  assert.equal(reroutes, 1);
- const calls = matchingCalls;
  await nav.onPositionUpdate([172.01, -43.002], 90, 10, "mapbox");
  assert.equal(reroutes, 1);
- assert.equal(matchingCalls, calls, "off-route detection must not wait for map matching");
 });
 
 test("the wait between reroutes runs from when the new route arrives, not from when it was asked for", async () => {
  const realNow = Date.now; let now = realNow(); Date.now = () => now;
  try {
   let reroutes = 0, arrive;
-  const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) });
+  const { useNavigation } = load("useNavigation");
   const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: coords }, { current: 0 }, () => { reroutes++; return new Promise(resolve => { arrive = resolve; }); }));
   const offRoute = () => nav.onPositionUpdate([172.01, -43.002], 90, 10, "mapbox");
   await offRoute();
@@ -250,7 +276,7 @@ test("a car that turned round asks for a new route while it drives, not while it
  const realNow = Date.now; let now = realNow(); Date.now = () => now;
  try {
   let reroutes = 0;
-  const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) });
+  const { useNavigation } = load("useNavigation");
   const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: coords }, { current: 0 }, () => { reroutes++; }));
   for (let i = 0; i < 4; i++) { now += 1000; await nav.onPositionUpdate([172.01 - i * 0.0001, -43], 270, 10, "mapbox"); }
   assert.equal(reroutes, 1);
@@ -265,7 +291,7 @@ test("driving past the turning to a stop asks for a new route, although the car 
  const between = (a, b) => Array.from({ length: 20 }, (_, i) => place(a[0] + (b[0] - a[0]) * i / 20, a[1] + (b[1] - a[1]) * i / 20));
  const route = [...between([0, 0], [400, 0]), ...between([400, 0], [400, 200]), ...between([400, 200], [400, 0]), ...between([400, 0], [1200, 0]), place(1200, 0)];
  let reroutes = 0;
- const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) });
+ const { useNavigation } = load("useNavigation");
  const nav = mount(() => useNavigation({ current: null }, { current: [] }, { current: route }, { current: 0 }, () => { reroutes++; }, () => ({ legEnd: 40 })));
  for (let east = 300; east <= 430; east += 14) await nav.onPositionUpdate(place(east, 0), 90, 14, "mapbox");
  assert.equal(reroutes, 0, "still beside the turning");
@@ -337,7 +363,7 @@ test("reaching a maneuver publishes the next maneuver's distance, never 0 m next
   { begin_shape_index: 2, instruction: "Turn left onto A Street", length: 0.2, time: 20, type: "turn" },
   { begin_shape_index: 4, instruction: "Turn right onto B Street", length: 0.2, time: 20, type: "turn" },
  ];
- const { useNavigation } = load("useNavigation", { snapToRoad: async trail => trail.at(-1) }, { react });
+ const { useNavigation } = load("useNavigation", {}, { react });
  const nav = useNavigation({ current: null }, { current: maneuvers }, { current: line }, { current: 0 });
  await nav.onPositionUpdate(line[2], 90, 10, "mapbox");
  const last = name => log.filter(([key]) => key === name).at(-1)?.[1];
@@ -353,4 +379,116 @@ test("reaching a maneuver publishes the next maneuver's distance, never 0 m next
  await skipper.onPositionUpdate(line[4], 90, 10, "mapbox");
  assert.equal(last("step"), 2);
  assert.equal(last("instruction"), "Turn right onto B Street");
+});
+
+// ── Guidance from each fix ──────────────────────────────────────────────────
+const EAST_M = 111195 * Math.cos(43 * Math.PI / 180);
+const place = (east, north = 0) => [172 + east / EAST_M, -43 + north / 111195];
+const at = (index, instruction, type = "turn") => ({ begin_shape_index: index, instruction, length: 0.4, time: 30, type });
+/** The hook with the clock in hand, and what it has set last. */
+function navigate(route, maneuvers, { onOffRoute, bounds, routing } = {}) {
+ const realNow = Date.now; let now = realNow(); Date.now = () => now;
+ const names = ["step", "instruction", "distance", "time", "rerouteFailed"], shown = {}, steps = [], listeners = {}, effects = [];
+ let hooks = 0;
+ const react = { useRef: current => ({ current }), useState: initial => { const name = names[hooks++]; shown[name] = initial; return [initial, value => { shown[name] = value; if (name === "step") steps.push(value); }]; }, useEffect: effect => effects.push(effect) };
+ const { useNavigation } = load("useNavigation", routing, { react });
+ const nav = useNavigation({ current: null }, { current: maneuvers }, { current: route }, { current: 0 }, onOffRoute, bounds);
+ const add = globalThis.window.addEventListener; globalThis.window.addEventListener = (name, listener) => { listeners[name] = listener; };
+ effects.forEach(effect => effect()); globalThis.window.addEventListener = add;
+ return { shown, steps, nav, online: () => listeners.online(), wait: ms => { now += ms; }, done: () => { Date.now = realNow; },
+  fix: async (pos, bearing, speed, trusted) => { now += 1000; void nav.onPositionUpdate(pos, bearing, speed, "mapbox", trusted); await new Promise(resolve => setImmediate(resolve)); } };
+}
+
+test("guidance counts down and moves on with every fix although the network never answers, and without running behind the car", async () => {
+ // 400 m east, left, 400 m north. The first leg is one segment, as on a straight road.
+ const drive = navigate([place(0), place(400), place(400, 400)], [at(0, "Head east", "depart"), at(1, "Turn left"), at(2, "Arrive", "arrive")], { routing: { snapToRoad: () => new Promise(() => {}) } });
+ try {
+  for (let east = 0; east < 390; east += 14) {
+   await drive.fix(place(east), 90, 14);
+   assert.ok(Math.abs(drive.shown.distance - (400 - east)) < 1.5, `${drive.shown.distance.toFixed(0)} m shown ${400 - east} m before the turn`);
+   assert.equal(drive.shown.step, 0, "the turn stays up until the car is at it");
+  }
+  await drive.fix(place(400, 6), 0, 8);
+  assert.equal(drive.shown.step, 1);
+  assert.equal(drive.shown.instruction, "Turn left");
+  for (let north = 20; north <= 400; north += 14) await drive.fix(place(400, north), 0, 14);
+  await drive.fix(place(400, 400), 0, 2);
+  assert.equal(drive.shown.step, 2, "and it gets to the end");
+ } finally { drive.done(); }
+});
+
+test("a roundabout stays on the card while the car is in it, and the next turn takes over as it leaves", async () => {
+ const drive = navigate([place(0), place(200), place(600)], [at(0, "Head east", "depart"), at(1, "Take the 2nd exit", "roundabout"), at(2, "Arrive", "arrive")]);
+ try {
+  for (let east = 150; east <= 222; east += 8) await drive.fix(place(east), 90, 8);
+  assert.equal(drive.shown.step, 0);
+  assert.equal(drive.shown.distance, 0);
+  await drive.fix(place(230), 90, 8);
+  assert.equal(drive.shown.step, 1);
+  assert.ok(Math.abs(drive.shown.distance - 370) < 3);
+ } finally { drive.done(); }
+});
+
+test("GPS noise does not move the countdown while standing at the lights, nor make it go up while driving", async () => {
+ const drive = navigate([place(0), place(400), place(400, 400)], [at(0, "Head east", "depart"), at(1, "Turn left"), at(2, "Arrive", "arrive")]);
+ const noise = [4, -7, 9, -3, 6, -9, 2, 8, -5, 0];
+ try {
+  let last = Infinity;
+  for (let i = 0; i < 27; i++) {
+   await drive.fix(place(i * 14 + noise[i % 10], noise[(i + 3) % 10]), 90, 14);
+   assert.ok(drive.shown.distance <= last, "never goes up"); last = drive.shown.distance;
+  }
+  const waiting = drive.shown.distance;
+  assert.ok(waiting > 20 && waiting < 50, `${waiting}`);
+  for (let i = 0; i < 40; i++) await drive.fix(place(26 * 14 + noise[i % 10] * 1.5, noise[(i + 3) % 10]), 90, 0.2);
+  assert.equal(drive.shown.distance, waiting);
+  assert.equal(drive.shown.step, 0);
+ } finally { drive.done(); }
+});
+
+test("one stray fix that fits a later part of the route does not skip the turns before it", async () => {
+ // East, a short way north, and back west 40 m from the way out.
+ const route = [place(0), place(600), place(600, 40), place(0, 40)];
+ const drive = navigate(route, [at(0, "Head east", "depart"), at(1, "Turn left"), at(2, "Turn left again"), at(3, "Arrive", "arrive")]);
+ try {
+  for (let east = 250; east <= 350; east += 2.5) await drive.fix(place(east, east === 300 ? 85 : 0), 90, 2.5);
+  assert.deepEqual(drive.steps, []);
+  assert.ok(Math.abs(drive.shown.distance - 250) < 5);
+ } finally { drive.done(); }
+});
+
+test("a car held up in a tunnel gets back the turn the estimate had driven past", async () => {
+ let from;
+ const drive = navigate([place(0), place(1000), place(1000, 400)], [at(0, "Head east", "depart"), at(1, "Turn left"), at(2, "Arrive", "arrive")], { bounds: () => ({ from }) });
+ try {
+  await drive.fix(place(500), 90, 20);
+  for (let on = 520; on < 1100; on += 20) await drive.fix(on < 1000 ? place(on) : place(1000, on - 1000), on < 1000 ? 90 : 0, 20, true);
+  assert.equal(drive.shown.step, 1);
+  from = 0;
+  await drive.fix(place(800), 90, 5);
+  from = undefined;
+  assert.equal(drive.shown.step, 0);
+  assert.equal(drive.shown.instruction, "Head east");
+  assert.ok(Math.abs(drive.shown.distance - 200) < 2);
+ } finally { drive.done(); }
+});
+
+test("with no signal the tries at a new route get further apart, only the first is news, and coverage coming back tries at once", async () => {
+ let now = 0; const tries = []; let answer = false;
+ const drive = navigate([place(0), place(2000)], [at(0, "Head east", "depart"), at(1, "Arrive", "arrive")], { onOffRoute: async ({ first }) => { tries.push([now, first]); return answer; } });
+ const away = async seconds => { for (let i = 0; i < seconds; i++) { now++; await drive.fix(place(500, 300), 0, 10); } };
+ try {
+  await away(200);
+  assert.deepEqual(tries.map(([, first]) => first), [true, false, false, false, false, false]);
+  assert.deepEqual(tries.slice(1).map(([time], i) => time - tries[i][0]), [9, 21, 41, 61, 61]);
+  assert.equal(drive.shown.rerouteFailed, true);
+  answer = true; tries.length = 0;
+  drive.online(); await away(1);
+  assert.equal(tries.length, 1);
+  assert.equal(drive.shown.rerouteFailed, false);
+  // Back on the route, and off it again: that is news once more.
+  for (let i = 0; i < 10; i++) await drive.fix(place(500 + i * 10), 90, 10);
+  await away(1);
+  assert.equal(tries.at(-1)[1], true);
+ } finally { drive.done(); }
 });

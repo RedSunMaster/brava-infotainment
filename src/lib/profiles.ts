@@ -20,8 +20,11 @@ export const MAX_NAME = 16;
 
 const PROFILES_KEY = "brava-profiles";
 const DATA_PREFIX = "brava-profile-data:";
-/** Settings that describe the car or the Spotify account rather than the driver, so every profile sees the same ones. */
-export const SHARED_KEYS: readonly string[] = [PROFILES_KEY, "brava-spotify-volume", "brava-master-volume", "brava-master-muted", "brava-sound-wiring", "brava-inapp-player", "brava-resume-music", "brava-phone-seen", "brava-phone-music-network"];
+/**
+ * Settings that describe the car, the Spotify account or the country rather than the driver, so every profile sees the same ones.
+ * The suburb outlines alone can be megabytes: a copy for each profile would fill the storage.
+ */
+export const SHARED_KEYS: readonly string[] = [PROFILES_KEY, "brava-spotify-volume", "brava-master-volume", "brava-master-muted", "brava-sound-wiring", "brava-inapp-player", "brava-resume-music", "brava-phone-seen", "brava-phone-music-network", "brava-suburb-outlines", "brava-suburb-misses", "brava-trip-names", "brava-car-distance"];
 const isScoped = (key: string) => (key.startsWith("brava-") || key.startsWith("brava.")) && !SHARED_KEYS.includes(key) && !key.startsWith(DATA_PREFIX) && !key.startsWith("brava-service-");
 
 /** The profile a mechanic gets in service mode. It is not in the list, and starts empty every time. */
@@ -41,15 +44,24 @@ function write(storage: StorageLike, state: ProfileState): ProfileState {
 	return state;
 }
 
-/** The saved profiles. First run makes one "Driver" profile that simply adopts the settings already on this device. */
-export function readProfiles(storage: StorageLike): ProfileState {
+/** The saved profiles, or null if there are none or they cannot be read. */
+function savedProfiles(storage: StorageLike): ProfileState | null {
 	try {
 		const data = JSON.parse(storage.getItem(PROFILES_KEY) ?? "null") as Partial<ProfileState> | null;
 		const profiles = Array.isArray(data?.profiles) ? data.profiles.filter(validProfile).slice(0, MAX_PROFILES) : [];
 		if (profiles.length && data?.activeId === SERVICE_ID && validSession(data.service)) return { profiles, activeId: SERVICE_ID, service: data.service };
 		if (profiles.length) return { profiles, activeId: profiles.some(item => item.id === data?.activeId) ? data!.activeId! : profiles[0].id };
-	} catch { /* Start fresh. */ }
-	const first: Profile = { id: newId(), name: "Driver", avatar: AVATARS[0], color: COLOURS[0] };
+	} catch { /* Damaged. */ }
+	return null;
+}
+
+const plainProfile = (id: string, index: number): Profile => ({ id, name: index ? `Driver ${index + 1}` : "Driver", avatar: AVATARS[index % AVATARS.length], color: COLOURS[index % COLOURS.length] });
+
+/** The saved profiles. First run makes one "Driver" profile that simply adopts the settings already on this device. */
+export function readProfiles(storage: StorageLike): ProfileState {
+	const saved = savedProfiles(storage);
+	if (saved) return saved;
+	const first = plainProfile(newId(), 0);
 	return write(storage, { profiles: [first], activeId: first.id });
 }
 
@@ -69,16 +81,23 @@ function stash(storage: StorageLike, id: string): boolean {
 function load(storage: StorageLike, id: string): void {
 	for (const key of scopedKeys(storage)) storage.removeItem(key);
 	try {
-		const snapshot = JSON.parse(storage.getItem(DATA_PREFIX + id) ?? "{}") as Record<string, unknown>;
+		const saved = storage.getItem(DATA_PREFIX + id);
+		const snapshot = JSON.parse(saved ?? "{}") as Record<string, unknown>;
+		// The snapshot goes first: it is at least as big as the settings in it, so they always fit in its place, and the active
+		// profile's settings are not held twice.
+		if (saved !== null) storage.removeItem(DATA_PREFIX + id);
 		for (const [key, value] of Object.entries(snapshot)) if (isScoped(key) && typeof value === "string") storage.setItem(key, value);
 	} catch { /* A damaged snapshot loads as defaults. */ }
 }
 
-/** Makes `toId` the active profile, keeping the current one's settings for next time. */
+/**
+ * Makes `toId` the active profile, keeping the current one's settings for next time. If there is no room to keep them, nothing
+ * changes: the profile that comes back is still the current one.
+ */
 export function switchProfile(storage: StorageLike, toId: string): ProfileState {
 	const state = readProfiles(storage);
 	if (state.service || toId === state.activeId || !state.profiles.some(item => item.id === toId)) return state;
-	stash(storage, state.activeId);
+	if (!stash(storage, state.activeId)) return state;
 	load(storage, toId);
 	return write(storage, { ...state, activeId: toId });
 }
@@ -103,6 +122,58 @@ export function deleteProfile(storage: StorageLike, id: string): ProfileState {
 	if (id === state.activeId || id === state.service?.returnTo || state.profiles.length < 2 || !state.profiles.some(item => item.id === id)) return state;
 	try { storage.removeItem(DATA_PREFIX + id); } catch { /* The profile is gone from the list either way. */ }
 	return write(storage, { ...state, profiles: state.profiles.filter(item => item.id !== id) });
+}
+
+/** The settings a driver would miss most, copied to a file of their own with the profile list (see profilesBackupMain.ts). */
+const BACKED_UP: readonly string[] = ["brava-saved-places", "brava-favourites"];
+export interface ProfilesBackup { state: ProfileState; data: Record<string, Record<string, string>> }
+
+const pickBackedUp = (read: (key: string) => unknown): Record<string, string> => Object.fromEntries(BACKED_UP.map(key => [key, read(key)]).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+
+/**
+ * Makes the backup's text, as often as it is asked: the other profiles' settings only change with `state`, so they are read once.
+ * That text is null once another profile has taken over the settings in use, and always in service mode, when they are the
+ * mechanic's (the owner's have a file of their own then).
+ */
+export function profilesBackup(storage: StorageLike, state: ProfileState): () => string | null {
+	if (state.service) return () => null;
+	const others: ProfilesBackup["data"] = {};
+	for (const { id } of state.profiles) {
+		if (id === state.activeId) continue;
+		try {
+			const snapshot = JSON.parse(storage.getItem(DATA_PREFIX + id) ?? "{}") as Record<string, unknown>;
+			others[id] = pickBackedUp(key => snapshot[key]);
+		} catch { /* Nothing worth keeping. */ }
+	}
+	return () => {
+		if (savedProfiles(storage)?.activeId !== state.activeId) return null;
+		return JSON.stringify({ state, data: { ...others, [state.activeId]: pickBackedUp(key => storage.getItem(key)) } } satisfies ProfilesBackup);
+	};
+}
+
+/**
+ * If the profile list is gone (a power cut can damage Chromium's storage), brings it back from the backup, or failing that from the
+ * ids that have trips saved: a new id would leave every trip and explored map behind. Settings that did survive are left alone.
+ */
+export function restoreLostProfiles(storage: StorageLike, find: () => { backup: unknown; driveIds: readonly string[] }): void {
+	if (savedProfiles(storage)) return;
+	const { backup, driveIds } = find();
+	const saved = backup as Partial<ProfilesBackup> | null;
+	const listed = Array.isArray(saved?.state?.profiles) ? saved.state.profiles.filter(validProfile).slice(0, MAX_PROFILES) : [];
+	if (!listed.length) {
+		const profiles = driveIds.filter(id => id !== SERVICE_ID).slice(0, MAX_PROFILES).map(plainProfile);
+		if (profiles.length) write(storage, { profiles, activeId: profiles[0].id });
+		return;
+	}
+	const activeId = listed.some(item => item.id === saved!.state!.activeId) ? saved!.state!.activeId : listed[0].id;
+	for (const { id } of listed) {
+		const settings = pickBackedUp(key => saved!.data?.[id]?.[key]);
+		try {
+			if (id !== activeId) { if (storage.getItem(DATA_PREFIX + id) === null) storage.setItem(DATA_PREFIX + id, JSON.stringify(settings)); }
+			else for (const [key, value] of Object.entries(settings)) if (storage.getItem(key) === null) storage.setItem(key, value);
+		} catch { /* The list matters more than any one of these. */ }
+	}
+	write(storage, { profiles: listed, activeId });
 }
 
 // Written last so an interrupted handover cannot expose any remaining owner settings.

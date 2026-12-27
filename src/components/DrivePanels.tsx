@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Box, LinearProgress, Typography } from "@mui/material";
 import DriveButton from "./DriveButton";
 import { Stat } from "./ExplorePanel";
-import { BAND_LABEL, driveStats, scoreBand, tripSeconds, type ScoreBand, type Trip } from "../lib/drives";
+import { BAND_LABEL, driveStats, scoreBand, tripSeconds, type ScoreBand, type Trip, type TripTotals } from "../lib/drives";
 import { computeStreaks, currentChallenges, type ChallengeProgress } from "../lib/driveChallenges";
 import { clock, routeRecords } from "../lib/raceGhost";
 
@@ -10,6 +10,8 @@ const km = (metres: number) => { const value = metres / 1000; return value < 10 
 const duration = (seconds: number) => { const total = Math.round(seconds / 60); return total < 60 ? `${total} min` : `${Math.floor(total / 60)} h ${String(total % 60).padStart(2, "0")} m`; };
 const when = (at: number) => new Date(at).toLocaleString("en-NZ", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const day = (at: number) => new Date(at).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric" });
+/** A streak and the best so far. The best is beside the number, as a tile's label is one line and had no room left for it. */
+const streak = (now: number, best: number) => `${now} · best ${best}`;
 const RECENT = 6;
 const BAND_COLOUR: Record<ScoreBand, string> = { great: "success.main", good: "success.main", fair: "warning.main", rough: "error.main" };
 
@@ -123,16 +125,16 @@ function SmoothSection({ trips, showScore, onShowScoreChange }: { trips: Trip[];
 	);
 }
 
-interface TripsProps { trips: Trip[]; loaded: boolean; onReset: () => void; isDriving: boolean; showScore: boolean; onShowScoreChange: (value: boolean) => void }
+interface TripsProps { trips: Trip[]; /** What the oldest trips, no longer kept, added up to. */ earlier: TripTotals; loaded: boolean; onReset: () => void; isDriving: boolean; showScore: boolean; onShowScoreChange: (value: boolean) => void }
 
 /** Settings → Trips: streaks, the day's and week's challenges, smooth driving, totals, and every trip. */
-export function TripsPanel({ trips, loaded, onReset, isDriving, showScore, onShowScoreChange }: TripsProps) {
+export function TripsPanel({ trips, earlier, loaded, onReset, isDriving, showScore, onShowScoreChange }: TripsProps) {
 	const [open, setOpen] = useState<string | null>(null);
 	const [showAll, setShowAll] = useState(false);
 	const [confirming, setConfirming] = useState(false);
 	useEffect(() => { if (!confirming) return; const timer = window.setTimeout(() => setConfirming(false), 5000); return () => window.clearTimeout(timer); }, [confirming]);
 	const now = Date.now();
-	const stats = useMemo(() => driveStats(trips, now), [trips, now]);
+	const stats = useMemo(() => driveStats(trips, now, earlier), [trips, now, earlier]);
 	const streaks = useMemo(() => computeStreaks(trips, now), [trips, now]);
 	const challenges = useMemo(() => currentChallenges(now, trips), [trips, now]);
 	const newest = useMemo(() => trips.slice().reverse(), [trips]);
@@ -142,9 +144,9 @@ export function TripsPanel({ trips, loaded, onReset, isDriving, showScore, onSho
 			<Box sx={{ display: "grid", gap: 1.25 }}>
 				<Heading title="Streaks" note={streaks.drivenToday ? "You have driven today." : streaks.days > 0 ? "Drive 1 km today to keep your streak." : "Drive 1 km to start a streak."} />
 				<Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 1 }}>
-					<Stat label={`Days in a row · best ${streaks.bestDays}`} value={String(streaks.days)} />
-					<Stat label={`Smooth trips in a row · best ${streaks.bestSmooth}`} value={String(streaks.smooth)} />
-					<Stat label={`Challenge days · best ${streaks.bestChallenges}`} value={String(streaks.challenges)} />
+					<Stat label="Days in a row" value={streak(streaks.days, streaks.bestDays)} />
+					<Stat label="Smooth trips in a row" value={streak(streaks.smooth, streaks.bestSmooth)} />
+					<Stat label="Challenge days" value={streak(streaks.challenges, streaks.bestChallenges)} />
 				</Box>
 			</Box>
 			<Box sx={{ display: "grid", gap: 1.25 }}>
@@ -199,7 +201,7 @@ export function GhostPanel({ trips, playing }: ModeProps) {
 			<Box sx={{ display: "grid", gap: 1.25 }}>
 				<Heading title="Your races" note={`${playing ? "" : "Choose Ghost Race above to see the ghost on the map. "}Your fastest run of a route is its ghost. A route is the same if it starts and ends in the same places.`} />
 				<Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 1 }}>
-					<Stat label="Routes driven twice or more" value={String(records.length)} />
+					<Stat label="Repeated routes" value={String(records.length)} />
 					<Stat label="Ghost races" value={String(raced.length)} />
 					<Stat label="Ghosts beaten" value={String(wins)} />
 				</Box>

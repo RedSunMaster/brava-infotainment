@@ -7,10 +7,20 @@ import { getManeuverIcon } from "../lib/maneuverIcon";
 import type { NormalizedManeuver } from "../lib/routing";
 import { glanceLabel } from "../lib/maneuverText";
 import { usefulLanes } from "../lib/laneGuidance";
+import { followOn } from "../lib/followOn";
 import LaneGuidance from "./LaneGuidance";
 import StopBadge from "./StopBadge";
 import { isArrivalType, shortName } from "../lib/tripStops";
 import ReplayRounded from "@mui/icons-material/ReplayRounded";
+
+/** The first line (distance, lanes, the turn after) and the road name each keep their room, used or not: the buttons under this card must
+ * not move away from a finger on its way to them when lanes or a longer name come up. */
+const DISTANCE_ROW_PX = 66;
+const LABEL_PX = 40;
+const LABEL_LINE = 1.15;
+const LABEL_ROW_PX = LABEL_PX * LABEL_LINE * 2;
+/** Where the turns list and the junction picture go without a `listContainer`: past the trip card's buttons. */
+const LIST_PLACE = { position: "absolute", top: "calc(100% + var(--car-target, 112px) + 30px)", left: 0, right: 0 } as const;
 
 interface Props {
 	/** Says the current instruction again; works even when guidance is muted. */
@@ -71,6 +81,8 @@ export default function NavigationCard({
 
 	if (!current) return null;
 	const CurrentIcon = getManeuverIcon(current);
+	const then = followOn(current.type, current.length * 1000, maneuvers[currentStep + 2]);
+	const ThenIcon = then && getManeuverIcon(then);
 	// The routing service words an intermediate stop as "You have arrived at
 	// your destination"; say what it really is so the trip does not look over.
 	const isIntermediateStop =
@@ -81,9 +93,12 @@ export default function NavigationCard({
 			? "Destination ahead" // The service says "You have arrived" for the last step; it is still ahead until the car gets there.
 			: glanceLabel(current.instruction);
 
+	// Below everything else as well, for the same reason: it comes and goes on the way up to a junction.
+	const junctionPicture = junction && <Box component="img" src={junction.url} alt="Upcoming junction illustration" onError={(event: React.SyntheticEvent<HTMLImageElement>) => { event.currentTarget.style.display = "none"; }} sx={{ display: "block", maxWidth: "100%", maxHeight: 240, mx: "auto", borderRadius: 2, pointerEvents: "none", ...(listContainer ? { order: 3 } : LIST_PLACE) }} />;
+
 	// Below the trip card and every banner, so opening it never covers a control and End stays put.
 	const turnsList = (
-	<Collapse in={expanded} sx={listContainer ? { order: 3 } : { position: "absolute", top: "calc(100% + var(--car-target, 112px) + 30px)", left: 0, right: 0 }}>
+	<Collapse in={expanded} sx={listContainer ? { order: 3 } : LIST_PLACE}>
 		<Box
 			sx={(theme) => ({
 				background: alpha(theme.palette.background.paper, 0.92),
@@ -199,35 +214,45 @@ export default function NavigationCard({
 				</Box>}
 
 				<Box sx={{ flex: 1, minWidth: 0 }}>
-					<Typography
-						sx={{
-							color: theme.palette.text.primary,
-							fontSize: 48,
-							fontWeight: 800,
-							lineHeight: 1.15,
-							wordBreak: "break-word",
-							whiteSpace: "normal",
-						}}
-					>
-						{distanceLabel(distanceToNextM, current.length)}
-					</Typography>
-					{/* Road name only, large enough to read in a glance; the arrow carries the manoeuvre. */}
-					<Typography
-						sx={{
-							color: theme.palette.text.primary,
-							fontSize: 40,
-							fontWeight: 700,
-							lineHeight: 1.15,
-							mt: 0.4,
-							overflow: "hidden",
-							display: "-webkit-box",
-							WebkitLineClamp: 2,
-							WebkitBoxOrient: "vertical",
-						}}
-					>
-						{label}
-					</Typography>
+					<Box sx={{ display: "flex", alignItems: "center", gap: 1.5, height: DISTANCE_ROW_PX }}>
+						<Typography
+							sx={{
+								color: theme.palette.text.primary,
+								fontSize: 48,
+								fontWeight: 800,
+								lineHeight: 1.15,
+								whiteSpace: "nowrap",
+								flexShrink: 0,
+							}}
+						>
+							{distanceLabel(distanceToNextM, current.length)}
+						</Typography>
 						{lanes && <LaneGuidance lanes={lanes} modifier={current.modifier} />}
+						{ThenIcon && (
+							<Box role="img" aria-label={`Then: ${isArrivalType(then.type) ? "arrive" : then.instruction}`} sx={{ ml: "auto", flexShrink: 0, display: "flex", alignItems: "center", gap: 0.75, height: 60, pl: 1.75, pr: 1.25, borderRadius: 2, bgcolor: alpha(theme.palette.primary.main, 0.16), border: `1px solid ${alpha(theme.palette.primary.main, 0.35)}`, color: theme.palette.text.primary }}>
+								<Typography component="span" sx={{ fontSize: 26, fontWeight: 700, lineHeight: 1 }}>Then</Typography>
+								<ThenIcon sx={{ fontSize: 48 }} />
+							</Box>
+						)}
+					</Box>
+					{/* Road name only, large enough to read in a glance; the arrow carries the manoeuvre. */}
+					<Box sx={{ display: "flex", alignItems: "center", height: LABEL_ROW_PX }}>
+						<Typography
+							sx={{
+								color: theme.palette.text.primary,
+								fontSize: LABEL_PX,
+								fontWeight: 700,
+								lineHeight: LABEL_LINE,
+								wordBreak: "break-word",
+								overflow: "hidden",
+								display: "-webkit-box",
+								WebkitLineClamp: 2,
+								WebkitBoxOrient: "vertical",
+							}}
+						>
+							{label}
+						</Typography>
+					</Box>
 					{label !== current.instruction && (
 						<Box component="span" sx={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" }}>
 							{current.instruction}
@@ -259,9 +284,7 @@ export default function NavigationCard({
 					<ExpandMoreRounded sx={{ fontSize: 40 }} />
 				</Box>
 			</Box>
-			{junction && <Box component="img" src={junction.url} alt="Upcoming junction illustration" onError={(event: React.SyntheticEvent<HTMLImageElement>) => { event.currentTarget.style.display = "none"; }} sx={{ display: "block", maxWidth: "100%", maxHeight: 240, mx: "auto", borderRadius: 2 }} />}
-
-			{listContainer ? createPortal(turnsList, listContainer) : turnsList}
+			{listContainer ? createPortal(<>{junctionPicture}{turnsList}</>, listContainer) : <>{junctionPicture}{turnsList}</>}
 		</Box>
 	);
 }

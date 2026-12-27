@@ -1,6 +1,7 @@
-import { getValhallaRoute, getValhallaRoutes, snapToRoadValhalla } from "./valhalla";
-import { getMapboxRoute, getMapboxRoutes, snapToRoadMapbox } from "./mapboxDirections";
-import { worthTryingOffline } from "./offlineMaps";
+import { getValhallaRoute, getValhallaRoutes } from "./valhalla";
+import { getMapboxRoute, getMapboxRoutes } from "./mapboxDirections";
+import { onlyOffline, worthTryingOffline } from "./offlineMaps";
+import { withRoundaboutExits } from "./roundabouts";
 import type { RoutingProvider } from "../constants";
 
 export interface NormalizedManeuver {
@@ -10,6 +11,8 @@ export interface NormalizedManeuver {
 	begin_shape_index: number;
 	type: number | string;
 	modifier?: string;
+	/** For a roundabout: how far round it the exit is, in degrees from the way in, so 180 is straight on and (driving on the left) less is to the left. */
+	exitDegrees?: number;
 	lanes?: { indications: string[]; valid: boolean; active?: boolean; valid_indication?: string }[];
 	junctions?: { distance: number; url: string }[];
 }
@@ -40,13 +43,13 @@ async function withOfflineFallback<T>(online: () => Promise<T>, offline: () => P
 	try { return await online(); } catch (error) {
 		if (!worthTryingOffline(error)) throw error;
 		try { return await offline(); } catch (offlineError) {
-			throw worthTryingOffline(offlineError) ? error : offlineError;
+			throw worthTryingOffline(offlineError) ? error : onlyOffline(offlineError);
 		}
 	}
 }
 
 export async function getRoutes(origin: [number, number], dest: [number, number], provider: RoutingProvider, stops: [number, number][] = [], target?: [number, number], options?: RouteOptions): Promise<NormalizedRoute[]> {
-	const offline = () => getValhallaRoutes(origin, dest, stops, { headingDeg: options?.headingDeg, avoid: options?.avoid, alternates: 2 });
+	const offline = async () => (await getValhallaRoutes(origin, dest, stops, { headingDeg: options?.headingDeg, avoid: options?.avoid, alternates: 2 })).map(withRoundaboutExits);
 	return provider === "mapbox" ? withOfflineFallback(() => getMapboxRoutes(origin, dest, stops, true, target, options), offline) : offline();
 }
 
@@ -58,18 +61,6 @@ export async function getRoute(
 	target?: [number, number],
 	options?: RouteOptions,
 ): Promise<NormalizedRoute> {
-	const offline = () => getValhallaRoute(origin, dest, stops, { headingDeg: options?.headingDeg, avoid: options?.avoid });
+	const offline = async () => withRoundaboutExits(await getValhallaRoute(origin, dest, stops, { headingDeg: options?.headingDeg, avoid: options?.avoid }));
 	return provider === "mapbox" ? withOfflineFallback(() => getMapboxRoute(origin, dest, stops, target, options), offline) : offline();
-}
-
-export async function snapToRoad(
-	trail: [number, number][],
-	provider: RoutingProvider,
-): Promise<[number, number]> {
-	// Each already falls back to the last GPS position when it cannot snap, so offline is tried only for Mapbox's failures to
-	// connect, which it reports the same way: try offline only when Mapbox gave the trail back unchanged.
-	if (provider !== "mapbox") return snapToRoadValhalla(trail);
-	const last = trail[trail.length - 1];
-	const snapped = await snapToRoadMapbox(trail);
-	return snapped === last ? snapToRoadValhalla(trail) : snapped;
 }

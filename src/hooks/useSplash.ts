@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import loopUrl from "../assets/boot/matrice-loop.webm";
 
 /** The opening screen has a minimum display time and a deadline if the map cannot load. */
@@ -10,7 +10,8 @@ const MAX_SPLASH_MS = 8000;
  * Runs the opening screen (the Matrice end frame in index.html, the same picture the boot splash ends on): starts its gentle loop video
  * on top of the still, then fades it out when the map is ready or the deadline is reached.
  */
-export function useSplash(ready: boolean) {
+export function useSplash(ready: boolean): boolean {
+	const [gone, setGone] = useState(() => !document.getElementById("splash"));
 	// The loop's first frame is the still underneath, so it can start whenever the bundle gets here without a visible change. It is only
 	// made visible once it is actually playing; with reduced motion asked for, the still simply stays.
 	useEffect(() => {
@@ -41,8 +42,9 @@ export function useSplash(ready: boolean) {
 		const timers: number[] = [];
 		timers.push(window.setTimeout(() => {
 			splash.classList.add("done");
-			timers.push(window.setTimeout(() => splash.remove(), FADE_MS + 100));
+			timers.push(window.setTimeout(() => { splash.remove(); setGone(true); }, FADE_MS + 100));
 		}, Math.max(0, (ready ? MIN_SPLASH_MS : MAX_SPLASH_MS) - performance.now())));
 		return () => timers.forEach(timer => window.clearTimeout(timer));
 	}, [ready]);
+	return gone;
 }

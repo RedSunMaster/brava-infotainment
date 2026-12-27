@@ -6,7 +6,7 @@ import ts from "typescript";
 const compiled = ts.transpileModule(await readFile(new URL("../src/lib/locationSearch.ts", import.meta.url), "utf8"), {
 	compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2021 },
 }).outputText;
-const { searchUrls, mapboxResults, photonResults, mergeResults, searchLocations, businessResults, resolveLocation, sameBusinessName, spellingVariants } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { searchUrls, mapboxResults, photonResults, mergeResults, searchLocations, businessResults, resolveLocation, sameBusinessName, spellingVariants, fullPlaceDetails } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const position = [172.6, -43.5];
 const result = (name, kind = "supermarket", coords = position) => ({ id: name + kind + coords.join(","), name, address: "Christchurch", kind, coords, source: "photon" });
 
@@ -103,7 +103,7 @@ test("only the selected business is retrieved using its suggestion session", asy
 		const [item] = businessResults([{ mapbox_id: "hornby", name: "Hornby" }], "test-session");
 		globalThis.fetch = async raw => {
 			const url = new URL(raw);
-			if (url.pathname.includes("/places/v1/details/")) return Response.json({ mapbox_id: "hornby", opening_hours: "Mo-Fr 09:00-17:00", photos: [{ url: "https://example.com/shop.jpg" }] });
+			assert.ok(!url.pathname.includes("/places/v1/details/"), "where it is does not wait for its opening hours");
 			assert.equal(url.searchParams.get("session_token"), "test-session");
 			assert.ok(url.pathname.endsWith("/hornby"));
 			return Response.json({ features: [{ geometry: { coordinates: [172.5, -43.5] }, properties: { full_address: "81 Example Street", poi_category: ["gym"], metadata: { phone: "12345", website: "https://example.com", wheelchair_accessible: true } } }] });
@@ -114,8 +114,17 @@ test("only the selected business is retrieved using its suggestion session", asy
 		assert.equal(resolved.details.address, "81 Example Street");
 		assert.equal(resolved.details.phone, "12345");
 		assert.equal(resolved.details.accessibility, "Wheelchair accessible");
-		assert.equal(resolved.details.hours, "Mo-Fr 09:00-17:00");
-		assert.equal(resolved.details.photo, "https://example.com/shop.jpg");
+		// The rest is added afterwards, or not at all.
+		globalThis.fetch = async raw => { assert.ok(new URL(raw).pathname.endsWith("/hornby")); return Response.json({ opening_hours: "Mo-Fr 09:00-17:00", photos: [{ url: "https://example.com/shop.jpg" }] }); };
+		const full = await fullPlaceDetails(resolved.details, "test");
+		assert.equal(full.hours, "Mo-Fr 09:00-17:00");
+		assert.equal(full.photo, "https://example.com/shop.jpg");
+		assert.equal(full.phone, "12345");
+		globalThis.fetch = async () => { throw new Error("offline"); };
+		assert.deepEqual(await fullPlaceDetails(resolved.details, "test"), resolved.details);
+		// A place already found needs no request at all.
+		const known = await resolveLocation({ ...item, coords: [172.5, -43.5], details: { mapboxId: "hornby" } }, "test", new AbortController().signal);
+		assert.deepEqual(known.coords, [172.5, -43.5]);
 	} finally { globalThis.fetch = original; }
 });
 

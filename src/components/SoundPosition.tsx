@@ -1,9 +1,9 @@
-import React, { useEffect, useRef } from "react";
+import React, { useRef } from "react";
 import { Box, Typography } from "@mui/material";
 import { alpha, useTheme, type Theme } from "@mui/material/styles";
 import RestartAltRounded from "@mui/icons-material/RestartAltRounded";
 import DriveButton from "./DriveButton";
-import { useSoundPosition, soundPosition } from "../hooks/useMasterVolume";
+import { useSoundPosition } from "../hooks/useMasterVolume";
 import {
 	SPEAKER_WIRINGS,
 	describePosition,
@@ -30,9 +30,6 @@ export default function SoundPosition() {
 	const theme = useTheme();
 	const { state, mix, system, setWiring, setPosition, reset } = useSoundPosition();
 	const padRef = useRef<HTMLDivElement>(null);
-
-	// Reload this driver's saved sound position if the active profile changed.
-	useEffect(() => soundPosition.reload(), []);
 
 	const canX = state.wiring === "stereo" || state.wiring === "quad";
 	const canY = state.wiring === "front-back" || state.wiring === "quad";

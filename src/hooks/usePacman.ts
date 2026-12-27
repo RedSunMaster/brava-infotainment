@@ -6,7 +6,8 @@ import { DOTS_FROM_ZOOM, DotsLayer } from "../lib/dotsLayer";
 import { FruitBonus, FRUIT_MAX_M, FRUIT_NAMES, fruitSpots } from "../lib/fruit";
 import { RoadGraph } from "../lib/roadGraph";
 import { GHOST_LABEL, GhostPack } from "../lib/ghosts";
-import { Pacman, dotsFromWays, tileBounds, tileKey, tileOf, tilesAround, type Dot, type PacmanSummary, type Regrow } from "../lib/pacman";
+import { Pacman, dotsFromWays, tileBounds, getTiles, tileKey, tileOf, tilesAround, tilesDue, type Dot, type PacmanSummary, type Regrow } from "../lib/pacman";
+import { loadNotice } from "../lib/loadNotice";
 import { PacmanSounds } from "../lib/pacmanSound";
 import type { SoundName } from "../lib/pacmanSynth";
 import { appScale } from "../lib/masterVolume";
@@ -51,7 +52,7 @@ const MAX_DRAWN = 30_000;
 /** The tiles round the car are always loaded (so it can eat), and those the map shows too, at most this many. */
 const CAR_TILES = 1;
 const VIEW_TILES = 12;
-/** After a failed lookup (offline), roads are asked for again after this long. */
+/** A tile whose roads could not be had (offline) is asked for again after this long. */
 const RETRY_MS = 30_000;
 const NEARBY_M = 1_000;
 
@@ -114,10 +115,13 @@ export function usePacman(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoade
 	ghostsRef.current = ghosts;
 	const graphStale = useRef(false);
 	const motion = useRef({ at: 0, speed: 0, bearing: null as number | null });
-	const failedAt = useRef(0);
+	/** The wanted tiles whose roads could not be had, and when each was last tried. */
+	const failed = useRef(new Map<string, number>());
 	const statsTimer = useRef<number | undefined>(undefined);
 	const [stats, setStats] = useState<PacmanStats | null>(null);
 	const [notices, setNotices] = useState<DiscoveryNotice[]>([]);
+	/** Set when the saved file was damaged: one line saying what became of it. */
+	const [loadProblem, setLoadProblem] = useState<string | null>(null);
 
 	const notify = useCallback((item: Omit<DiscoveryNotice, "key">) => {
 		const notice: DiscoveryNotice = { ...item, key: `${item.kind}:${item.name}:${Date.now()}` };
@@ -132,7 +136,7 @@ export function usePacman(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoade
 			if (!game) return;
 			const time = Date.now();
 			const here = lastPos.current;
-			setStats({ ...game.summary(time), nearby: here && game.tileCount ? game.countNear(here, NEARBY_M, time) : null, loading: loadingRoads.current, roadsFailed: Date.now() - failedAt.current < RETRY_MS });
+			setStats({ ...game.summary(time), nearby: here && game.tileCount ? game.countNear(here, NEARBY_M, time) : null, loading: loadingRoads.current, roadsFailed: failed.current.size > 0 });
 		};
 		if (now) { window.clearTimeout(statsTimer.current); run(); }
 		else if (statsTimer.current === undefined) statsTimer.current = window.setTimeout(run, 800);
@@ -165,12 +169,12 @@ export function usePacman(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoade
 	}, [currentView]);
 
 	/**
-	 * Loads the roads the car needs (its own tile and those round it) and those the map is showing, one tile at a time,
-	 * drawing as each arrives. Tiles no longer needed are let go.
+	 * Loads the roads the car needs (its own tile and those round it) and those the map is showing, one tile at a time (those
+	 * already saved on this computer first), drawing as each arrives. Tiles no longer needed are let go.
 	 */
 	const loadTiles = useCallback(async () => {
 		const game = gameRef.current;
-		if (!game || Date.now() - failedAt.current < RETRY_MS) return;
+		if (!game) return;
 		if (loadingRoads.current) { loadAgain.current = true; return; }
 		const wanted: [number, number][] = [];
 		const add = (tx: number, ty: number) => { if (!wanted.some(([x, y]) => x === tx && y === ty)) wanted.push([tx, ty]); };
@@ -187,22 +191,35 @@ export function usePacman(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoade
 			const [tx, ty] = key.split(",").map(Number);
 			if (!wanted.some(([x, y]) => Math.abs(x - tx) <= 1 && Math.abs(y - ty) <= 1)) { game.removeTile(key); if (roadsOfTile.current.delete(key)) graphStale.current = true; }
 		}
+		const missing = wanted.filter(([tx, ty]) => !game.hasTile(tileKey(tx, ty)));
+		const missingKeys = new Set(missing.map(([tx, ty]) => tileKey(tx, ty)));
+		for (const key of failed.current.keys()) if (!missingKeys.has(key)) failed.current.delete(key);
+		const due = tilesDue(missing, failed.current, Date.now(), RETRY_MS);
+		// Nothing to load: just the counts that change by themselves (a run timing out, the dots now nearby).
+		if (!due.length) { refreshStats(); return; }
 		loadingRoads.current = true;
 		refreshStats(true);
 		try {
-			for (const [tx, ty] of wanted) {
-				const key = tileKey(tx, ty);
-				if (gameRef.current !== game || !activeRef.current) break;
-				if (game.hasTile(key)) continue;
-				const tile = await (ipcRenderer.invoke("pacman:roads", tx, ty, process.env.MAPBOX_TOKEN) as Promise<RoadsTile | null>).catch((): null => null);
-				if (gameRef.current !== game) break;
-				if (!tile) { failedAt.current = Date.now(); console.warn("Pac-Man: could not get the roads for this area; trying again shortly."); refreshStats(true); break; }
-				game.addTile(key, dotsFromWays(tile.ways, tileBounds(tx, ty)));
-				roadsOfTile.current.set(key, tile.ways);
-				graphRef.current.addWays(tile.ways);
-				redraw();
-				refreshStats(true);
-			}
+			await getTiles(due,
+				// The last argument asks for a saved copy only, with no waiting on the network.
+				(tx, ty, savedOnly) => (ipcRenderer.invoke("pacman:roads", tx, ty, process.env.MAPBOX_TOKEN, savedOnly) as Promise<RoadsTile | null>).catch((): null => null),
+				([tx, ty], tile) => {
+					if (gameRef.current !== game) return false;
+					const key = tileKey(tx, ty);
+					if (tile) {
+						failed.current.delete(key);
+						game.addTile(key, dotsFromWays(tile.ways, tileBounds(tx, ty)));
+						roadsOfTile.current.set(key, tile.ways);
+						graphRef.current.addWays(tile.ways);
+						redraw();
+					} else {
+						failed.current.set(key, Date.now());
+						console.warn(`Pac-Man: could not get the roads for tile ${key}; trying it again shortly.`);
+					}
+					refreshStats(true);
+					// Once the car or the view has moved on, what is wanted is worked out again before going on to the next tile.
+					return activeRef.current && !loadAgain.current;
+				});
 		} finally {
 			loadingRoads.current = false;
 			refreshStats(true);
@@ -231,6 +248,7 @@ export function usePacman(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoade
 					retry = window.setTimeout(load, 15_000);
 					return;
 				}
+				setLoadProblem(loadNotice("Pac-Man score", result));
 				gameRef.current = Pacman.fromJSON(result.status === "ok" ? result.data : null, regrowRef.current);
 				refreshStats(true);
 				if (activeRef.current) { void loadTiles(); redraw(); }
@@ -431,5 +449,5 @@ export function usePacman(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoade
 
 	const dismissNotice = useCallback((key: string) => setNotices(list => list.filter(item => item.key !== key)), []);
 
-	return { recordFix, stats, notices, dismissNotice, reset };
+	return { recordFix, loadProblem, stats, notices, dismissNotice, reset };
 }

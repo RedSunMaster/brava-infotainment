@@ -41,6 +41,31 @@ def load_have(path):
 	return have
 
 
+def has_audio(path):
+	"""Whether a song is really there. One saved just before the car was switched off could come back as an empty file."""
+	try:
+		return path.is_file() and path.stat().st_size > 0
+	except OSError:
+		return False
+
+
+def flush(path):
+	"""Puts a finished file on the disk before it gets its name, so a power cut cannot leave an empty song under that name."""
+	with open(path, "rb+") as written:
+		os.fsync(written.fileno())
+
+
+def flush_folder(path):
+	"""Puts a folder's list of names on the disk. Windows does not allow it."""
+	if os.name == "nt":
+		return
+	folder = os.open(path, os.O_RDONLY)
+	try:
+		os.fsync(folder)
+	finally:
+		os.close(folder)
+
+
 def main(argv):
 	parser = argparse.ArgumentParser(prog="brava-download")
 	parser.add_argument("--csv", required=True)
@@ -82,13 +107,19 @@ def main(argv):
 	def reuse(track):
 		"""Takes the song from another download on the car, if it is there. True when it was."""
 		found = have.get(song_key(target(track).stem))
-		if not found or not found.is_file():
+		if not found or not has_audio(found):
 			return False
 		try:
+			# An empty file left by a power cut is in the way of the link.
+			target(track).unlink(missing_ok=True)
 			try:
 				os.link(found, target(track))
 			except OSError:
-				shutil.copyfile(found, target(track))
+				with tempfile.TemporaryDirectory(dir=dest, prefix=".brava-") as staging:
+					copy = pathlib.Path(staging) / "copy.m4a"
+					shutil.copyfile(found, copy)
+					flush(copy)
+					os.replace(copy, target(track))
 			return True
 		except OSError as exc:
 			log(f"brava driver could not reuse {found}: {exc}")
@@ -101,7 +132,8 @@ def main(argv):
 
 	def publish():
 		"""Rewrites the part's playlist with the songs saved so far, so Brava can list them while the rest download.
-		Called with the lock held. The file is flushed before it replaces the old one, so a power cut leaves a whole list."""
+		Called with the lock held. The file is flushed before it replaces the old one, so a power cut leaves a whole list, and
+		the folder after it, which keeps the names of the songs saved so far too."""
 		done = [saved[i] for i in sorted(saved)]
 		if not done:
 			return
@@ -110,6 +142,7 @@ def main(argv):
 			with open(temporary, "rb+") as written:
 				os.fsync(written.fileno())
 			os.replace(temporary, dest / f"{sanitize_name(playlist)}.m3u8")
+			flush_folder(dest)
 		except OSError as exc:
 			log(f"brava driver could not write the playlist: {exc}")
 
@@ -174,6 +207,7 @@ def main(argv):
 					log(f"brava driver fast path failed video_id={video_id}: {exc}")
 					audio = download_m4a(video_id, work / "fallback", "song")
 				tag_file(audio, track, track_cover_bytes(track, video_id))
+				flush(audio)
 				os.replace(audio, target(track))
 			with lock:
 				saved[index] = track
@@ -210,7 +244,7 @@ def main(argv):
 	with ThreadPoolExecutor(max_workers=max(1, args.searches)) as searches:
 		for index, track in enumerate(tracks):
 			# Saved by an earlier run that was interrupted.
-			already = target(track).is_file()
+			already = has_audio(target(track))
 			if already or reuse(track):
 				reused += 0 if already else 1
 				saved[index] = track

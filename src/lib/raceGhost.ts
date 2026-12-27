@@ -111,7 +111,7 @@ export class RaceGhost {
 
 /**
  * Narrows the earlier trips that started where this one did down to the ones the drive is following, and then picks the
- * fastest. Feed it each fix until it gives a ghost (or runs out of candidates).
+ * fastest run of the route driven most often (the shortest trip along this road may only be going to the corner shop).
  */
 export class RaceMatcher {
 	private candidates: RaceGhost[];
@@ -131,10 +131,38 @@ export class RaceMatcher {
 			const projection = ghost.project(pos, travelledM < 100);
 			if (projection.offsetM > OFF_ROUTE_M) return false;
 			ghost.accept(projection);
-			return !destination || distanceM(ghost.trip.to, destination) <= DESTINATION_M;
+			return true;
 		});
-		if (travelledM < (destination ? MATCH_AFTER_KNOWN_M : MATCH_AFTER_M) || !this.candidates.length) return null;
-		return this.candidates.reduce((best, ghost) => tripSeconds(ghost.trip) < tripSeconds(best.trip) ? ghost : best);
+		if (travelledM < (destination ? MATCH_AFTER_KNOWN_M : MATCH_AFTER_M)) return null;
+		let best: RaceGhost | null = null, bestRuns = 0;
+		const routes: RaceGhost[][] = [];
+		for (const ghost of this.candidates) {
+			if (destination && distanceM(ghost.trip.to, destination) > DESTINATION_M) continue;
+			const route = routes.find(list => sameRoute(list[0].trip, ghost.trip));
+			if (route) route.push(ghost); else routes.push([ghost]);
+		}
+		for (const route of routes) {
+			const fastest = route.reduce((a, b) => tripSeconds(b.trip) < tripSeconds(a.trip) ? b : a);
+			if (!best || route.length > bestRuns || (route.length === bestRuns && tripSeconds(fastest.trip) < tripSeconds(best.trip))) { best = fastest; bestRuns = route.length; }
+		}
+		return best;
+	}
+}
+
+/** One drive's race: finds its ghost, and another still on this road when the car leaves the road of the one it had. */
+export class Race {
+	ghost: RaceGhost | null = null;
+	private readonly matcher: RaceMatcher;
+	constructor(trips: readonly Trip[], origin: LngLat) { this.matcher = new RaceMatcher(trips, origin); }
+
+	/** Feed it every fix, `elapsed` seconds into the drive. How the car stands against its ghost, or null while there is none. */
+	fix(pos: LngLat, travelledM: number, elapsed: number, destination: LngLat | null): ReturnType<RaceGhost["compare"]> {
+		const next = this.matcher.update(pos, travelledM, destination);
+		this.ghost ??= next;
+		const standing = this.ghost?.compare(pos, elapsed) ?? null;
+		if (standing || !this.ghost) return standing;
+		this.ghost = next;
+		return next?.compare(pos, elapsed) ?? null;
 	}
 }
 

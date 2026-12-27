@@ -28,7 +28,7 @@ export default function DriveHud({ mode, live, race, flash }: Props) {
 				<SpeedRounded sx={{ fontSize: 34, color: band ? BAND_COLOUR[band] : "text.secondary" }} />
 				<Box>
 					<Typography sx={{ fontSize: 30, fontWeight: 800, lineHeight: 1, color: band ? BAND_COLOUR[band] : "text.primary" }}>{live.score === null ? "—" : live.score}</Typography>
-					<Typography sx={{ fontSize: 17, color: flash || live.speeding ? "warning.main" : "text.secondary", lineHeight: 1.2, fontWeight: flash || live.speeding ? 700 : 400 }}>
+					<Typography sx={{ fontSize: 22, color: flash || live.speeding ? "warning.main" : "text.secondary", lineHeight: 1.2, fontWeight: flash || live.speeding ? 700 : 400 }}>
 						{flash ? flashText(flash) : live.speeding ? "Over the limit" : band ? BAND_LABEL[band] : "Warming up"}
 					</Typography>
 				</Box>
@@ -41,7 +41,7 @@ export default function DriveHud({ mode, live, race, flash }: Props) {
 			<FlagRounded sx={{ fontSize: 34, color: race ? (ahead ? "success.main" : "error.main") : "text.secondary" }} />
 			<Box>
 				<Typography sx={{ fontSize: 30, fontWeight: 800, lineHeight: 1, color: race ? (ahead ? "success.main" : "error.main") : "text.primary" }}>{race ? deltaLabel(race.deltaS) : "No ghost"}</Typography>
-				<Typography sx={{ fontSize: 17, color: "text.secondary", lineHeight: 1.2 }}>
+				<Typography sx={{ fontSize: 22, color: "text.secondary", lineHeight: 1.2 }}>
 					{race ? `Best ${clock(race.ghostSeconds)} · ${Math.round(race.progress * 100)}% of the way` : live.distanceM < 500 ? "Looking for a route you know" : "New route: this run sets the time"}
 				</Typography>
 			</Box>

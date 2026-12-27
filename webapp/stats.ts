@@ -3,10 +3,9 @@ import type { CarStats } from "../src/lib/carStats";
 import { dots } from "./dots";
 
 const km = (metres: number) => `${(metres / 1000).toFixed(1)} km`;
-const duration = (seconds: number) => {
-	const minutes = Math.round(seconds / 60);
-	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-};
+/** A total short enough for one line of a tile: "14.7 h", or "121 h" once the part hour no longer matters. */
+const short = (value: number, unit: string) => `${value < 100 ? value.toFixed(1) : Math.round(value).toLocaleString("en-NZ")} ${unit}`;
+const duration = (seconds: number) => seconds < 3570 ? `${Math.round(seconds / 60)} min` : short(seconds / 3600, "h");
 const day = (at: number) => new Date(at).toLocaleDateString("en-NZ", { weekday: "short", day: "numeric", month: "short" });
 const score = (value: number | null) => value === null ? "–" : Math.round(value);
 
@@ -78,7 +77,7 @@ export function statsPage({ driving, streaks, challenges, exploration, pacman }:
 	const { suburbs, milestones } = exploration;
 	return [
 		card("Challenges", ...(goals.length ? goals.map((c) => bar(c.title, c.done ? "Done" : c.display, c.fraction, c.done)) : [empty("None right now.")])),
-		card("All time", tiles([["Trips", driving.trips], ["Distance", km(driving.distanceM)], ["Driving", duration(driving.drivingS)], ["Best score", score(driving.bestScore)], ["Week's score", score(driving.week.averageScore)], ["Best day streak", streaks.bestDays]])),
+		card("All time", tiles([["Trips", driving.trips], ["Distance", short(driving.distanceM / 1000, "km")], ["Driving", duration(driving.drivingS)], ["Best score", score(driving.bestScore)], ["Week's score", score(driving.week.averageScore)], ["Best day streak", streaks.bestDays]])),
 		hero("Uncovered", exploration.areaKm2.toFixed(1), `square kilometres · ${km(exploration.distanceKm * 1000)} recorded`),
 		fog,
 		card("Suburbs", ...(suburbs.length ? suburbs.map((s) => bar(s.name, `${Math.floor(Math.min(1, s.share) * 100)}%`, s.share, s.share >= 1)) : [empty("Drive through a suburb to start filling it in.")])),

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Box, Typography } from "@mui/material";
 import ConstructionRounded from "@mui/icons-material/ConstructionRounded";
 import BlockRounded from "@mui/icons-material/BlockRounded";
@@ -13,12 +13,11 @@ import type { AlertKind, RouteAlert } from "../lib/routeAlerts";
 const ICONS: Record<AlertKind, React.ElementType> = { closure: BlockRounded, incident: ConstructionRounded, camera: CameraAltRounded, hazard: WarningAmberRounded, delay: TrafficRounded, stale: CloudOffRounded };
 const COLOURS = { error: "error.main", warning: "warning.main", info: "text.secondary" } as const;
 
-/** Compact route warnings: one line each, colour-coded, dismissible until something new appears. */
-export default function RouteAlerts({ alerts }: { alerts: RouteAlert[] }) {
- const signature = alerts.map(alert => alert.id).join("|");
- const [dismissed, setDismissed] = useState<string | null>(null);
- useEffect(() => { if (dismissed !== null && dismissed !== signature) setDismissed(null); }, [signature, dismissed]);
- if (!alerts.length || dismissed === signature) return null;
+/**
+ * Compact route warnings: one line each, colour-coded. Which have been dismissed is kept by the app: this comes and goes with every turn.
+ */
+export default function RouteAlerts({ alerts, onDismiss }: { alerts: RouteAlert[]; onDismiss: (id: string) => void }) {
+ if (!alerts.length) return null;
  return <Box role="alert" aria-label="Route warnings" sx={{ bgcolor: "background.paper", border: "1px solid", borderColor: "divider", borderRadius: 3, display: "flex", alignItems: "center", gap: 0.5, pl: 1.5, pr: 0.5, py: 0.5 }}>
   <Box sx={{ flex: 1, minWidth: 0, display: "grid" }}>
    {alerts.map(alert => {
@@ -30,6 +29,6 @@ export default function RouteAlerts({ alerts }: { alerts: RouteAlert[] }) {
     </Box>;
    })}
   </Box>
-  <DriveButton color="inherit" aria-label="Dismiss route warnings" onClick={() => setDismissed(signature)} sx={{ minWidth: 56, minHeight: 56, p: 0 }}><CloseRounded /></DriveButton>
+  <DriveButton color="inherit" aria-label="Dismiss route warnings" onClick={() => alerts.forEach(alert => onDismiss(alert.id))} sx={{ minWidth: 76, minHeight: 76, p: 0 }}><CloseRounded /></DriveButton>
  </Box>;
 }

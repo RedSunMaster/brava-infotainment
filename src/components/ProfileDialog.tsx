@@ -29,8 +29,9 @@ export default function ProfileDialog({ open, onClose, lockSwitch, lockEdit }: P
 	const { showKeyboard, hideKeyboard } = useKeyboard();
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [confirmDelete, setConfirmDelete] = useState(false);
+	const [noRoom, setNoRoom] = useState(false);
 
-	const close = () => { hideKeyboard(); setEditing(null); setConfirmDelete(false); onClose(); };
+	const close = () => { hideKeyboard(); setEditing(null); setConfirmDelete(false); setNoRoom(false); onClose(); };
 	const startEdit = (next: Editing) => { setConfirmDelete(false); setEditing(next); };
 	const save = () => {
 		if (!editing || !editing.name.trim()) return;
@@ -52,6 +53,7 @@ export default function ProfileDialog({ open, onClose, lockSwitch, lockEdit }: P
 
 				{!editing ? <>
 					{lockSwitch && <Typography sx={{ fontSize: 20, color: "text.secondary" }}>{lockEdit ? "Stop driving to change profiles." : "End navigation to switch profiles."}</Typography>}
+					{noRoom && <Typography role="alert" sx={{ fontSize: 22, color: "error.main", fontWeight: 700 }}>Not enough storage to switch profiles. Nothing was changed.</Typography>}
 					<Box sx={{ display: "grid", gap: 1 }}>
 						{profiles.map(profile => {
 							const isActive = profile.id === active.id;
@@ -61,7 +63,7 @@ export default function ProfileDialog({ open, onClose, lockSwitch, lockEdit }: P
 									<Typography noWrap sx={{ fontSize: 26, fontWeight: 700 }}>{profile.name}</Typography>
 									{isActive && <Typography sx={{ fontSize: 18, color: "primary.main", fontWeight: 700 }}>Driving now</Typography>}
 								</Box>
-								{!isActive && <DriveButton variant="contained" disabled={lockSwitch} aria-label={`Switch to ${profile.name}`} onClick={() => { close(); switchTo(profile.id); }} sx={{ minHeight: 64, px: 3 }}>Switch</DriveButton>}
+								{!isActive && <DriveButton variant="contained" disabled={lockSwitch} aria-label={`Switch to ${profile.name}`} onClick={() => { if (switchTo(profile.id)) close(); else setNoRoom(true); }} sx={{ minHeight: 64, px: 3 }}>Switch</DriveButton>}
 								<DriveButton color="inherit" variant="outlined" disabled={lockEdit} aria-label={`Edit ${profile.name}`} onClick={() => startEdit({ id: profile.id, name: profile.name, avatar: profile.avatar, color: profile.color })} sx={{ minWidth: 64, minHeight: 64, p: 0 }}><EditRounded /></DriveButton>
 							</Box>;
 						})}

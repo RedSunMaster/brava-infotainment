@@ -25,6 +25,7 @@ import PassengerDjButton from "./PassengerDj";
 import SpotifyAccountsButton from "./SpotifyAccountsButton";
 import type { PassengerDj } from "../hooks/usePassengerDj";
 import { useKeyboard } from "../contexts/KeyboardContext";
+import { isPassing } from "../lib/spotifyRequests";
 
 interface Props { music: Music; local: LocalMusic; isDriving: boolean; navigating?: boolean; onLibraryChange?: (open: boolean) => void; /** Closes the player; shown as an arrow in the header. */ onClose?: () => void; dj?: PassengerDj }
 function formatTime(ms: number) {
@@ -42,7 +43,7 @@ export default function MusicPlayer({ music, local, isDriving, navigating = fals
  const { hideKeyboard, isVisible: keyboard } = useKeyboard();
  const root = useRef<HTMLDivElement>(null);
  const library = useLibraryHeight(root, libraryOpen, navigating, keyboard);
- useEffect(() => { onLibraryChange?.(libraryOpen); return () => onLibraryChange?.(false); }, [libraryOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+ useEffect(() => { onLibraryChange?.(libraryOpen); return () => onLibraryChange?.(false); }, [libraryOpen]); // Not when the callback changes: that would report the library closed and open again.
  useEffect(() => () => hideKeyboard(), [hideKeyboard]);
  async function run(action: () => Promise<void>) {
   setError(null);
@@ -73,7 +74,7 @@ export default function MusicPlayer({ music, local, isDriving, navigating = fals
    {problem && <Box role="status" sx={{ display: "flex", alignItems: "center", gap: 1, px: 1.5, py: 0.75, borderRadius: 2, bgcolor: "action.hover", border: "1px solid", borderColor: "warning.main" }}>
     <WarningAmberRounded aria-hidden sx={{ color: "warning.main", fontSize: 28, flexShrink: 0 }} />
     <Typography sx={{ flex: 1, minWidth: 0, fontSize: 22 }}>{problem}</Typography>
-    {!isDriving && !isLocal && spotify.isConnected && <DriveButton variant="outlined" onClick={() => void run(spotify.connect)} sx={{ flexShrink: 0, minHeight: 56, px: 2 }}>Reconnect</DriveButton>}
+    {!isDriving && !isLocal && spotify.isConnected && !isPassing(problem) && <DriveButton variant="outlined" onClick={() => void run(spotify.connect)} sx={{ flexShrink: 0, minHeight: 56, px: 2 }}>Reconnect</DriveButton>}
    </Box>}
    {!usable ? <DriveButton variant="contained" disabled={isDriving || spotify.isLoading} onClick={() => void run(spotify.connect)}>{spotify.isLoading ? "Connecting…" : "Connect Spotify"}</DriveButton> : <>
     {track && <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
@@ -90,7 +91,7 @@ export default function MusicPlayer({ music, local, isDriving, navigating = fals
        setSeekingMs(null);
        void run(() => music.seek(ms));
       }}
-      sx={{ flex: 1, height: 10, "& .MuiSlider-thumb": { width: 32, height: 32 } }} />
+      sx={{ flex: 1, height: 10, "& .MuiSlider-thumb": { width: 32, height: 32 }, "& .MuiSlider-rail": { width: "100%", opacity: 0.35 } }} />
      <Typography sx={{ fontSize: 22, color: "text.secondary", minWidth: 56, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{formatTime(track.durationMs)}</Typography>
     </Box>}
     {/* Transport: previous, play/pause and next are the big ones; podcasts/long audio (>=10 min) get -15s / +30s skip buttons. */}

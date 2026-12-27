@@ -1,6 +1,8 @@
 // The phone and car exchanges beyond the destination: node --test scripts/test-relay-extras.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { handle } from "../relay/worker.mjs";
 import { memoryDb } from "../relay/local.mjs";
 import { WATCH_MS } from "../relay/extras.mjs";
@@ -29,6 +31,46 @@ test("documents are validated, and music requests are removed one at a time", as
 	assert.deepEqual((await call(env, "GET", "music-requests")).value.items.map((item) => item.kind), ["liked"]);
 	assert.equal((await call(env, "PUT", "logbook", { entries: "no" })).status, 400);
 	assert.equal((await call(env, "GET", "nothing")).status, 404);
+});
+test("a logbook made from an out of date copy is refused, and one that does not say is taken", async () => {
+	const env = make();
+	const book = (id) => ({ entries: [{ id }], reminders: {} });
+	const ids = async () => (await call(env, "GET", "logbook")).value.entries[0].id;
+	assert.equal((await call(env, "GET", "logbook")).updated, null);
+	assert.equal((await call(env, "PUT", "logbook?basedOn=0", book("a"))).status, 200);
+	const { updated } = await call(env, "GET", "logbook");
+	assert.equal(updated, 1000);
+	for (const basedOn of ["0", "", "999", "x"]) {
+		const reply = await call(env, "PUT", `logbook?basedOn=${basedOn}`, book("b"));
+		assert.deepEqual([reply.status, reply.error], [409, "stale"], basedOn);
+	}
+	assert.equal(await ids(), "a");
+	// Two phones save from the same copy in the same millisecond: only one can win.
+	const both = await Promise.all(["c", "d"].map((id) => call(env, "PUT", `logbook?basedOn=${updated}`, book(id))));
+	assert.deepEqual(both.map((reply) => reply.status).sort(), [200, 409]);
+	assert.equal((await call(env, "GET", "logbook")).updated, both.find((reply) => reply.status === 200).updated);
+	assert.equal((await call(env, "PUT", "logbook", book("e"))).status, 200);
+	assert.equal(await ids(), "e");
+});
+test("the trip history takes all the car keeps, and says when the oldest was", async () => {
+	const env = make();
+	const module = { exports: {} };
+	new Function("module", "exports", "require", ts.transpileModule(readFileSync(new URL("../src/lib/phoneSync.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(module, module.exports, () => ({}));
+	const { sharedHistory } = module.exports;
+	const START = 1700000000000;
+	const trips = Array.from({ length: 1000 }, (_, i) => ({ start: START + i * 3600000, end: START + i * 3600000 + 1800000, distanceM: 123456, movingS: 1700, score: 95, from: [0, 0], to: [0, 0] }));
+	const sent = sharedHistory(trips, () => "A rather long name for a place in New Zealand");
+	assert.equal((await call(env, "PUT", "history", sent)).status, 200);
+	const { value } = await call(env, "GET", "history");
+	assert.deepEqual([value.trips.length, value.oldest, value.trips[999].start], [1000, START, START]);
+	assert.equal(value.trips[0].toName, "A rather long name for a place in New Ze");
+	assert.equal(value.trips[999].toName, null, "names go before trips do");
+	assert.equal(value.trips[999].distanceM, 123456);
+	const short = sharedHistory(trips, () => "Home");
+	assert.ok(short.trips.every((trip) => trip.toName === "Home"));
+	assert.equal((await call(env, "PUT", "history", { trips: [] })).status, 200);
+	assert.deepEqual((await call(env, "GET", "history")).value, { trips: [] });
+	assert.equal((await call(env, "PUT", "history", sharedHistory([], () => null))).status, 200);
 });
 test("a watch link shows only position and arrival, ends on time, and can be stopped", async () => {
 	const env = make();
@@ -75,4 +117,12 @@ test("a notification is encrypted so the subscriber can read it, and sent when t
 	assert.equal(calls.length, 1);
 	const [header, claims, signature] = calls[0].headers.authorization.match(/t=([^,]+)/)[1].split(".");
 	assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, vapid.publicKey, unb64(signature), bytes(`${header}.${claims}`)));
+});
+test("a short map link is followed to Google only, with or without a slash before the question mark", async () => {
+	const short = encodeURIComponent("https://maps.app.goo.gl/abc");
+	const follow = (location) => call(make({ fetch: async () => new Response(null, { status: 302, headers: { location } }) }), "GET", `resolve?url=${short}`);
+	const place = "https://maps.google.com?q=Te+Papa,+Wellington&ftid=0x1:0x2";
+	assert.deepEqual(await follow(place), { status: 200, url: place });
+	assert.equal((await follow("https://www.google.co.nz/maps/place/x")).status, 200);
+	for (const bad of ["https://google.com.evil.example/?q=1", "https://evil.example/?https://google.com/", "http://google.com/maps"]) assert.equal((await follow(bad)).status, 502, bad);
 });

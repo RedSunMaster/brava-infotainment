@@ -20,6 +20,9 @@ function load(relative) {
   if (name.endsWith("KeyboardContext")) return { useKeyboard: () => keyboard, useKeyboardActions: () => keyboard };
   if (name.endsWith("ThemeContext")) return { useThemeMode: () => ({ preference: "auto", setPreference() {}, reason: "Daylight", weatherAppearance: "auto", setWeatherAppearance() {} }) };
   if (name.endsWith("useSpotify")) return { useSpotify: () => ({ isConnected: false, track: null, volume: 50 }) };
+  if (name.endsWith(".css")) return {};
+  // The keyboard draws itself at the end of the page; without a page it is drawn in place.
+  if (name === "react-dom") return { createPortal: children => children };
   if (name.endsWith(".svg")) return () => React.createElement("svg");
   if (name.startsWith(".")) {
    const target = resolve(dirname(path), name);
@@ -43,6 +46,76 @@ test("day and night primary labels and filled buttons retain readable contrast",
   for (const background of [palette.background.default, palette.background.paper]) assert.ok(contrast(palette.primary.main, background) >= 4.5);
   assert.ok(contrast(palette.primary.main, palette.primary.contrastText) >= 4.5);
  }
+});
+test("success, warning and error can be read as text and on filled buttons, day and night", () => {
+ for (const mode of ["light", "dark"]) {
+  const { palette } = getTheme(mode);
+  for (const tone of ["success", "warning", "error"]) {
+   for (const background of [palette.background.default, palette.background.paper, palette.surface.main]) assert.ok(contrast(palette[tone].main, background) >= 4.5, `${mode} ${tone} on ${background}`);
+   // Filled buttons have large bold labels, which need 3:1; in daylight they get the full 4.5.
+   const label = palette[tone].contrastText;
+   if (label.startsWith("#")) assert.ok(contrast(palette[tone].main, label.length === 4 ? label.replace(/[^#]/g, "$&$&") : label) >= (mode === "light" ? 4.5 : 3), `${mode} filled ${tone}`);
+   else assert.ok(contrast(palette[tone].main, "#212121") >= 4.5, `${mode} filled ${tone}`);
+  }
+ }
+});
+test("the typeface the theme asks for is in the app, in every weight used and with macrons", () => {
+ assert.match(getTheme("light").typography.fontFamily, /^"Poppins"/);
+ assert.match(readFileSync(resolve(root, "src/theme.ts"), "utf8"), /import "\.\/index\.css"/);
+ const faces = [...readFileSync(resolve(root, "src/index.css"), "utf8").matchAll(/@font-face \{([^}]*)\}/g)].map(match => match[1]);
+ for (const weight of [400, 500, 600, 700, 800]) {
+  const mine = faces.filter(face => face.includes(`font-weight: ${weight};`));
+  assert.ok(mine.some(face => face.includes("U+20-7E")), "letters " + weight);
+  assert.ok(mine.some(face => face.includes("U+100-107") && face.includes("U+14C-151")), "macrons " + weight);
+ }
+ for (const face of faces) {
+  assert.match(face, /font-family: "Poppins"/);
+  const file = resolve(root, "src", face.match(/url\("([^"]+)"\)/)[1]);
+  assert.equal(readFileSync(file).toString("latin1", 0, 4), "wOF2", file);
+ }
+ assert.ok(existsSync(resolve(root, "public/fonts/OFL.txt")), "the licence goes with the files");
+ assert.match(readFileSync(resolve(root, "webpack.renderer.config.ts"), "utf8"), /woff2/);
+});
+test("the on-screen keyboard can type every character a password can have", () => {
+ const { default: Keyboard, SYMBOLS } = load("src/components/InAppKeyboard.tsx");
+ globalThis.document = {}; // Only read as the place to put it.
+ const html = renderToStaticMarkup(React.createElement(Keyboard, { targetRef: { current: null }, openedAtRef: { current: 0 }, onClose() {} }));
+ delete globalThis.document;
+ const letters = [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map(match => match[1]);
+ assert.ok(letters.includes("?123"), "the way to the symbols");
+ const typed = new Set([...letters, ...letters.map(key => key.toUpperCase()), ...SYMBOLS.flat()]);
+ for (let code = 33; code < 127; code++) assert.ok(typed.has(String.fromCharCode(code)), "cannot type " + String.fromCharCode(code));
+});
+test("settings fills the room down to the music card, or to the keyboard while it is up", () => {
+ const { settingsHeight } = load("src/components/MapControls.tsx");
+ assert.equal(settingsHeight(172, 1672, null), 1488);
+ assert.equal(settingsHeight(172, 1672, 1421), 1237);
+ // A dock in the way of the keyboard, and one with a lot stacked on it.
+ assert.equal(settingsHeight(172, 1300, 1421), 1116);
+ assert.equal(settingsHeight(172, 400, null), 420);
+});
+test("the live score's second line is big enough to read, and the streak tiles are not cut off", () => {
+ const { ThemeProvider } = require("@mui/material/styles");
+ const draw = element => renderToStaticMarkup(React.createElement(ThemeProvider, { theme: getTheme("light") }, element));
+ const Hud = load("src/components/DriveHud.tsx").default;
+ for (const mode of ["smooth", "ghost"]) {
+  const html = draw(React.createElement(Hud, { mode, live: { score: 80, speeding: true, distanceM: 1000 }, race: null, flash: null }));
+  for (const [, size] of html.matchAll(/font-size:(\d+)px/g)) assert.ok(Number(size) >= 22, mode + " " + size);
+ }
+ const { TripsPanel } = load("src/components/DrivePanels.tsx");
+ const trips = draw(React.createElement(TripsPanel, { trips: [], loaded: true, onReset() {}, isDriving: false, showScore: true, onShowScoreChange() {} }));
+ for (const label of ["Days in a row", "Smooth trips in a row", "Challenge days"]) assert.ok(trips.includes(">" + label + "<"), label);
+ assert.ok(trips.includes(">0 · best 0<"));
+});
+test("the sliders and Test buttons in Sound are 76 px targets", () => {
+ const Voice = load("src/components/VoiceVolumes.tsx").default, Tone = load("src/components/ToneEqualizer.tsx").default;
+ for (const element of [React.createElement(Voice, { onTestGuidance() {}, onTestAlert() {}, onTestMessage() {} }), React.createElement(Tone)]) {
+  const html = renderToStaticMarkup(element);
+  const slider = html.match(/<style[^>]*>([^<]*)<\/style><span class="MuiSlider-root/)[1];
+  assert.match(slider, /height:16px;padding-top:30px;padding-bottom:30px;/);
+ }
+ const html = renderToStaticMarkup(React.createElement(Voice, { onTestGuidance() {} }));
+ assert.match(html, /min-height:76px[^<]*<\/style><button[^>]*>Test</);
 });
 test("navigation options retain secondary actions and avoid duplicate recenter", () => {
  const MapControls = load("src/components/MapControls.tsx").default;

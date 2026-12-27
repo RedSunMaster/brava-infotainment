@@ -23,6 +23,11 @@ const debug: GpsDebugSnapshot = {
 	sky: null,
 };
 
+// The last speed gpsd gave, and when. The clock can jump when the car gets the time, so this uses one that cannot.
+let lastSpeed = { ms: 0, at: -Infinity };
+/** Whether the car was moving in the last minute it had a speed for. For refusing what would take the screen away. */
+export function carIsMoving(): boolean { return lastSpeed.ms > 1 && performance.now() - lastSpeed.at < 60_000; }
+
 let shuttingDown = false;
 app.on("before-quit", () => { shuttingDown = true; });
 
@@ -81,6 +86,8 @@ function handleMessage(msg: any, win: BrowserWindow, client: Socket) {
 				device: str(msg.device),
 				receivedAt: Date.now(),
 			};
+			const speed = num(msg.speed);
+			if (speed !== null) lastSpeed = { ms: speed, at: performance.now() };
 			const fix = {
 				lat: msg.lat ?? null,
 				lon: msg.lon ?? null,

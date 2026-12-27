@@ -1,8 +1,8 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { Box, Slider, Typography } from "@mui/material";
 import RestartAltRounded from "@mui/icons-material/RestartAltRounded";
 import DriveButton from "./DriveButton";
-import { toneEq, useToneEq } from "../hooks/useMasterVolume";
+import { useToneEq } from "../hooks/useMasterVolume";
 import {
 	EQ_MAX_DB,
 	EQ_MIN_DB,
@@ -21,9 +21,6 @@ const BANDS: readonly { key: keyof ToneEq; label: string; range: string }[] = [
 /** 3-band Bass / Mid / Treble equalizer for Settings → Sound, backed by PipeWire's biquad filter-chain on Linux. */
 export default function ToneEqualizer() {
 	const { eq, system, setBand, setAll, reset } = useToneEq();
-
-	// Reload this driver's saved tone settings on profile switch.
-	useEffect(() => toneEq.reload(), []);
 
 	const flat = isFlatEq(eq);
 
@@ -74,7 +71,7 @@ export default function ToneEqualizer() {
 									{formatDb(value)}
 								</Typography>
 							</Box>
-							<Box sx={{ px: 1.5 }}>
+							<Box sx={{ px: 3.5 }}>
 								<Slider
 									aria-label={label}
 									value={value}
@@ -84,11 +81,13 @@ export default function ToneEqualizer() {
 									marks={[{ value: 0 }]}
 									onChange={(_, next) => setBand(key, next as number)}
 									sx={{
-										height: 12,
-										py: 2.5,
-										"& .MuiSlider-thumb": { width: 44, height: 44 },
-										"& .MuiSlider-rail": { opacity: 0.35 },
-										"& .MuiSlider-mark": { width: 4, height: 18, borderRadius: 2 },
+										// The padding makes the whole 76 px strip the touch target, not just the bar.
+										height: 16,
+										py: "30px",
+										"& .MuiSlider-thumb": { width: 56, height: 56 },
+										// The theme's rail is 16 px wide, which hid the part of the bar past the thumb.
+										"& .MuiSlider-rail": { width: "100%", opacity: 0.35 },
+										"& .MuiSlider-mark": { width: 4, height: 22, borderRadius: 2 },
 									}}
 								/>
 							</Box>

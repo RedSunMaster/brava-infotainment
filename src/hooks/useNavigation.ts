@@ -1,11 +1,25 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
-import { snapToRoad, NormalizedManeuver } from "../lib/routing";
+import type { NormalizedManeuver } from "../lib/routing";
 import type { RoutingProvider } from "../constants";
-import { lastOpenSegment, locateOnRoute, nextWrongWay, routeCache, WRONG_WAY_FIXES, WRONG_WAY_REROUTE_FIXES, type RouteBounds } from "../lib/routeLocate";
+import { isRoundabout } from "../lib/roundabouts";
+import { lastOpenSegment, locateOnRoute, nextWrongWay, OFF_TRACK_ENTER_M, RouteProgress, routeCache, WRONG_WAY_FIXES, WRONG_WAY_REROUTE_FIXES, type RouteBounds } from "../lib/routeLocate";
 
 const OFF_ROUTE_THRESHOLD_M = 50;
-const OFF_ROUTE_COOLDOWN_MS = 8_000;
+/** How long to wait before asking for a new route again: the first is also the wait after one that worked, the rest after 2, 3 and more failures in a row. */
+const REROUTE_WAITS_MS = [8_000, 20_000, 40_000, 60_000];
+/** This close before a manoeuvre the car has reached it: the instruction changes at the junction, not once past it. */
+const REACHED_M = 5;
+/** ...except a roundabout, which stays up this far into it: the driver is still counting exits. */
+const IN_ROUNDABOUT_M = 25;
+/** The first fix after a gap may put the car back before a manoeuvre the estimate had already driven past, if it is at least this far before it. */
+const OVERSHOT_M = 30;
+
+/** What the app is told when it is asked for a new route. */
+export interface OffRoute {
+	/** The first time since the car left the route. Later ones are retries, or the new route did not fit either: nothing to say aloud again. */
+	first: boolean;
+}
 
 function haversineMeters(
 	[lon1, lat1]: [number, number],
@@ -56,16 +70,18 @@ export function useNavigation(
 	maneuversRef: React.RefObject<NormalizedManeuver[]>,
 	coordsRef: React.RefObject<[number, number][]>,
 	simIndexRef: React.RefObject<number>,
-	onOffRoute?: () => void | Promise<void>,
+	/** Asked for a new route. Answer false (or reject) when none could be had: the next try then waits longer. */
+	onOffRoute?: (event: OffRoute) => void | boolean | Promise<void | boolean>,
 	routeBounds?: () => RouteBounds,
 ) {
-	const posHistory = useRef<[number, number][]>([]);
-	const gpsTrail = useRef<[number, number][]>([]);
-	const lastUpdateTime = useRef<number>(Date.now());
 	const currentStepRef = useRef(0);
 	const lastOffRouteTime = useRef<number>(0);
+	const failedReroutes = useRef(0);
+	/** Off the route, from the first request for a new one until the car is seen on a route again. */
+	const awayRef = useRef(false);
 	// Where on the route the car last was: later searches look near it first, so an out-and-back or looping route cannot jump ahead.
 	const lastSegmentRef = useRef(0);
+	const progress = useRef(new RouteProgress()).current;
 	const wrongWayRef = useRef(0);
 	const distancesFor = useRef(routeCache()).current;
 
@@ -77,18 +93,31 @@ export function useNavigation(
 	const [instruction, setInstruction] = useState("Set a destination to begin");
 	const [distanceToNextM, setDistanceToNextM] = useState<number | null>(null); // ← new
 	const [timeToNextS, setTimeToNextS] = useState<number | null>(null); // ← new
+	const [rerouteFailed, setRerouteFailed] = useState(false);
 
-	function smoothPosition(pos: [number, number]): [number, number] {
-		posHistory.current.push(pos);
-		if (posHistory.current.length > 5) posHistory.current.shift();
-		const avg = posHistory.current.reduce(
-			(acc, p) => [acc[0] + p[0], acc[1] + p[1]],
-			[0, 0],
-		);
-		return [
-			avg[0] / posHistory.current.length,
-			avg[1] / posHistory.current.length,
-		];
+	/** Counts the tries at a new route that failed in a row; `rerouteFailed` shows it on screen. */
+	function countFailures(count: number) {
+		if (failedReroutes.current === count) return;
+		failedReroutes.current = count;
+		setRerouteFailed(count > 0);
+	}
+
+	// Back in coverage: ask again at the next fix, instead of sitting out the rest of the wait.
+	useEffect(() => {
+		const retry = () => { if (failedReroutes.current > 0) lastOffRouteTime.current = 0; };
+		window.addEventListener("online", retry);
+		return () => window.removeEventListener("online", retry);
+	}, []);
+
+	async function requestReroute() {
+		lastOffRouteTime.current = Date.now();
+		const first = !awayRef.current;
+		awayRef.current = true;
+		let found: void | boolean = false;
+		try { found = await onOffRouteRef.current?.({ first }); } catch { /* Counted as a failure below. */ }
+		countFailures(found === false ? failedReroutes.current + 1 : 0);
+		// Wait from when the new route arrives, too: over a slow connection the request alone can take as long as the whole wait.
+		lastOffRouteTime.current = Date.now();
 	}
 
 	async function onPositionUpdate(
@@ -96,72 +125,69 @@ export function useNavigation(
 		bearing: number,
 		speedMs: number,
 		provider: RoutingProvider,
-		/** Already on the route (estimated while GPS is lost): skip the network map-match. */
+		/** Exactly on the route already (simulated, or estimated while GPS is lost), so there is no noise to take out. */
 		trusted = false,
 	) {
-		// ✅ Stamp time before the async gap — reflects actual GPS interval
+		// Everything here comes from the position and the route line alone. Asking the network where the car is once a second meant
+		// guidance stood still whenever the answer took longer than the next fix.
 		const now = Date.now();
-		lastUpdateTime.current = now;
-
-		// Check raw GPS against segments before network matching can delay or hide a deviation.
 		const route = coordsRef.current;
 		if (!route.length) return;
+		const cumulative = distancesFor(route);
 		const { legEnd, from } = routeBounds?.() ?? {};
-		const seen = locateOnRoute(route, distancesFor(route), rawPos, from ?? lastSegmentRef.current, speedMs, bearing, legEnd);
-		if (from != null) {
-			// Estimates have moved the last known place on, and positions from before the gap are not to be averaged with this one.
-			lastSegmentRef.current = seen.segment;
-			posHistory.current = [];
-			gpsTrail.current = [];
-		}
+		const seen = locateOnRoute(route, cumulative, rawPos, from ?? lastSegmentRef.current, speedMs, bearing, legEnd);
+		// Estimates have moved the last known place on.
+		if (from != null) lastSegmentRef.current = seen.segment;
 		// Turned round, the car is still right on the line, but it needs a new route all the same.
 		wrongWayRef.current = nextWrongWay(wrongWayRef.current, route, seen, bearing, speedMs);
 		const wrongWay = wrongWayRef.current >= WRONG_WAY_REROUTE_FIXES;
 		// Only the part of the route the car can be on: past a stop it skipped, it is on the later road but still needs a new route.
-		const open = route.slice(0, lastOpenSegment(route, distancesFor(route), rawPos, lastSegmentRef.current, legEnd) + 2);
-		if (speedMs > 1 && (wrongWay || findClosestRoutePoint(rawPos, open).distanceM > OFF_ROUTE_THRESHOLD_M)) {
-			if (now - lastOffRouteTime.current > OFF_ROUTE_COOLDOWN_MS) {
-				lastOffRouteTime.current = now;
-				// Wait from when the new route arrives, too: over a slow connection the request alone can take as long as the whole wait.
-				void Promise.resolve(onOffRouteRef.current?.()).finally(() => { lastOffRouteTime.current = Date.now(); });
+		const open = route.slice(0, lastOpenSegment(route, cumulative, rawPos, lastSegmentRef.current, legEnd) + 2);
+		if (speedMs > 1) {
+			const offsetM = findClosestRoutePoint(rawPos, open).distanceM;
+			if (wrongWay || offsetM > OFF_ROUTE_THRESHOLD_M) {
+				progress.lose();
+				const wait = REROUTE_WAITS_MS[Math.min(Math.max(0, failedReroutes.current - 1), REROUTE_WAITS_MS.length - 1)];
+				if (now - lastOffRouteTime.current > wait) void requestReroute();
+				return;
 			}
-			return;
+			// Well back on the route, not hovering at the edge of it. (An estimate is always on the route, so it says nothing about this.)
+			if (!trusted && wrongWayRef.current === 0 && offsetM <= OFF_TRACK_ENTER_M) {
+				awayRef.current = false;
+				countFailures(0);
+			}
 		}
-		if (wrongWayRef.current >= WRONG_WAY_FIXES) return;
+		if (wrongWayRef.current >= WRONG_WAY_FIXES) { progress.lose(); return; }
 
-		// A trusted position is already exactly on the route, so averaging it with earlier ones would only make it lag.
-		gpsTrail.current.push(trusted ? rawPos : smoothPosition(rawPos));
-		if (gpsTrail.current.length > 8) gpsTrail.current.shift();
-
-		const snapped = trusted ? gpsTrail.current[gpsTrail.current.length - 1] : await snapToRoad(gpsTrail.current, provider);
-		const coords = coordsRef.current;
-		if (coords.length === 0 || coords !== route || lastUpdateTime.current !== now) return;
-
-		// Find the closest point on the planned route to the current position.
-		// This replaces the old simIndexRef-based check and works for both real
-		// GPS and simulation (sim positions are on the route so distanceM ≈ 0,
-		// meaning off-route never fires during simulation).
-		const cumulative = distancesFor(coords);
-		const located = locateOnRoute(coords, cumulative, snapped, lastSegmentRef.current, speedMs, bearing, legEnd);
-		lastSegmentRef.current = located.segment;
-		const closestIndex = located.t >= 0.5 ? Math.min(coords.length - 1, located.segment + 1) : located.segment;
+		const along = trusted || from != null ? progress.place(seen.along, now) : progress.fix(seen.along, speedMs, now);
+		// A place that is still in doubt must not become where the next search starts.
+		if (!progress.doubted) lastSegmentRef.current = seen.segment;
+		const closestIndex = seen.t >= 0.5 ? Math.min(route.length - 1, seen.segment + 1) : seen.segment;
+		const startOf = (index: number) => cumulative[Math.min(maneuversRef.current[index].begin_shape_index, route.length - 1)];
 
 		// Advance past every maneuver we have reached first, so the distance and time below
 		// describe the maneuver that is now ahead. Measuring first and advancing afterwards
 		// published the finished maneuver's 0 m against the next instruction for a moment,
 		// which flashed "0 m" on screen and made the voice announce it, then announce it again.
+		// By distance, not by the nearest vertex: on a straight road that is reached half a segment, sometimes hundreds of metres, too early.
+		const reached = (index: number) => {
+			if (!isRoundabout(maneuversRef.current[index].type)) return along >= startOf(index) - REACHED_M;
+			const after = maneuversRef.current[index + 1] ? startOf(index + 1) : cumulative[route.length - 1];
+			return along >= startOf(index) + Math.min(IN_ROUNDABOUT_M, (after - startOf(index)) / 2);
+		};
 		let step = currentStepRef.current;
-		while (maneuversRef.current[step + 1] && closestIndex >= maneuversRef.current[step + 1].begin_shape_index) step++;
-		const advanced = step !== currentStepRef.current;
+		// The estimate during a gap can run ahead of a car that slowed down: bring back the turn it still has to make. At no other time does guidance go back.
+		if (from != null) while (step > 0 && maneuversRef.current[step] && along < startOf(step) - OVERSHOT_M) step--;
+		while (maneuversRef.current[step + 1] && reached(step + 1)) step++;
+		const changed = step !== currentStepRef.current;
 		currentStepRef.current = step;
 
 		// ── Remaining distance + time to next maneuver ────────────────────────────
 		const currentManeuver = maneuversRef.current[step];
 		const nextManeuver = maneuversRef.current[step + 1];
-		const endIndex = nextManeuver?.begin_shape_index ?? coords.length - 1;
 
 		// Measured from the exact spot on the road, not the nearest vertex, so the countdown runs smoothly.
-		const remainingM = Math.max(0, cumulative[Math.min(endIndex, coords.length - 1)] - located.along);
+		const remainingM = Math.max(0, (nextManeuver ? startOf(step + 1) : cumulative[route.length - 1]) - along);
 		setDistanceToNextM(remainingM);
 
 		// Time estimate: use live speed when moving, fall back to step's avg pace
@@ -175,7 +201,7 @@ export function useNavigation(
 		// Keep simIndexRef in sync so trimRoute always trims the right segment.
 		simIndexRef.current = closestIndex;
 
-		if (advanced) {
+		if (changed) {
 			setCurrentStep(step);
 			setInstruction(maneuversRef.current[step]?.instruction ?? "Arrived!");
 		}
@@ -183,11 +209,11 @@ export function useNavigation(
 
 	function resetNavigation() {
 		currentStepRef.current = 0;
-		posHistory.current = [];
-		gpsTrail.current = [];
+		progress.lose();
 		// Not the time of the last reroute: a new line that still starts far from the car would otherwise be replaced again at every fix.
 		lastSegmentRef.current = 0;
 		wrongWayRef.current = 0;
+		countFailures(0);
 		setCurrentStep(0);
 		setDistanceToNextM(null); // ← reset
 		setTimeToNextS(null); // ← reset
@@ -202,5 +228,7 @@ export function useNavigation(
 		resetNavigation,
 		distanceToNextM, // ← new
 		timeToNextS, // ← new
+		/** The car is off the route and the last try at a new one failed; false again once one arrives or the car is back on the route. */
+		rerouteFailed,
 	};
 }

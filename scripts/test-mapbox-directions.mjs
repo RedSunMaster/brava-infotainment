@@ -118,3 +118,14 @@ test("a closure in touching pieces and an incident spanning two legs are each li
  assert.deepEqual(route.closures, [{ start: 0, end: 3 }]);
  assert.deepEqual(route.incidents, [{ id: "works", description: "Road works", index: 0, end: 2 }]);
 });
+
+test("a roundabout takes its exit angle from the banner of the step before it, and other turns have none", async () => {
+ const a = [172,-43], b = [172.001,-43], c = [172.002,-43], d = [172.003,-43];
+ const lead = step([a,b], 20), ring = step([b,c], 20), last = step([c,d], 20);
+ lead.bannerInstructions = [{ distanceAlongGeometry: 300, primary: { type: "roundabout", modifier: "straight", degrees: 183 } }];
+ ring.maneuver = { instruction: "At the roundabout, take the 2nd exit onto New Brighton Road.", type: "roundabout", modifier: "slight left" };
+ ring.bannerInstructions = [{ distanceAlongGeometry: 100, primary: { type: "turn", modifier: "right" } }];
+ const { api } = fixture({ routes: [{ legs: [{ steps: [lead, ring, last] }] }] });
+ const { maneuvers } = await api.getMapboxRoute(a, d);
+ assert.deepEqual(maneuvers.map(step => step.exitDegrees), [undefined, 183, undefined]);
+});

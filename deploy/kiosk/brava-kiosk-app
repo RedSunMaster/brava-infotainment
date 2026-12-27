@@ -1,8 +1,47 @@
 #!/bin/sh
-# Runs the app under the kiosk compositor and starts it again if it exits.
+# Runs the app under the kiosk compositor and starts it again if it exits. A build that will not start is swapped for the one before it,
+# which the updater keeps as out/previous, so a bad update cannot leave the car without a screen.
+# The updater keeps the installed copy of this file (~/.local/bin) up to date.
 export ELECTRON_OZONE_PLATFORM_HINT=wayland
-APP=/home/brava/brava-build/out/brava-infotainment-linux-x64/brava-infotainment
+OUT="${BRAVA_OUT:-/home/brava/brava-build/out}"
+LIVE="$OUT/brava-infotainment-linux-x64"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/brava-update"
+
+whole() { [ -x "$1/brava-infotainment" ] && [ -s "$1/resources/app.asar" ]; }
+uptime_s() { cut -d. -f1 /proc/uptime; }
+can_go_back() { good="$(readlink "$OUT/previous")" && [ "$(readlink "$LIVE")" != "$good" ] && whole "$OUT/$good"; }
+go_back() {
+	can_go_back || return
+	echo "brava-kiosk-app: going back to $good"
+	# So the app can say that this update did not work.
+	mkdir -p "$STATE" && cat "$LIVE/BUILT_COMMIT" >"$STATE/failed" 2>/dev/null
+	# A build made by hand is a real folder, which a link cannot replace.
+	[ -d "$LIVE" ] && [ ! -L "$LIVE" ] && mv "$LIVE" "$OUT/builds/broken-$$"
+	rm -f "${LIVE:?}.new"
+	ln -s "$good" "$LIVE.new" && mv -fT "$LIVE.new" "$LIVE"
+	sync
+}
+
+quick=0
 while true; do
-	"$APP" --ozone-platform=wayland
+	whole "$LIVE" || go_back
+	build="$(readlink -f "$LIVE")"
+	begun="$(uptime_s)"
+	hung=
+	"$LIVE/brava-infotainment" --ozone-platform=wayland &
+	app=$!
+	# A new build is on trial until the app has had its screen up (updaterMain.ts then writes STARTED_OK).
+	while [ -e "$build/BUILT_COMMIT" ] && [ ! -e "$build/STARTED_OK" ] && kill -0 "$app" 2>/dev/null && can_go_back; do
+		if [ $(($(uptime_s) - begun)) -ge "${BRAVA_TRIAL_S:-120}" ]; then
+			hung=1
+			kill "$app"; sleep 3; kill -9 "$app" 2>/dev/null
+			break
+		fi
+		sleep 1
+	done
+	wait "$app"
+	code=$?
+	if [ "$code" -ne 0 ] && [ $(($(uptime_s) - begun)) -lt 10 ]; then quick=$((quick + 1)); else quick=0; fi
+	if [ -n "$hung" ] || [ "$quick" -ge 3 ]; then go_back; quick=0; fi
 	sleep 1
 done

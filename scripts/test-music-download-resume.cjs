@@ -1,4 +1,4 @@
-// A download the car was switched off during carries on from the part it was on, and one that lost the network waits for it.
+// A download the car was switched off during carries on from the part it was on, and one that lost the internet waits for it.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -9,9 +9,21 @@ const ts = require("typescript");
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "brava-music-resume-"));
 const filename = path.resolve("src/musicDownloadMain.ts");
 const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+/** The real durableFile.ts, which saves the module's files. */
+const durable = (() => {
+ const loaded = new Module(path.resolve("src/durableFile.ts"), module);
+ loaded._compile(ts.transpileModule(fs.readFileSync("src/durableFile.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, loaded.id);
+ return loaded.exports;
+})();
 let online = true;
+/** Whether the internet answers. The hotspot's Wi-Fi stays joined (online) where the phone has no signal. */
+let internet = true;
+let probes = [];
 let spawned = [];
 const child = () => spawned[spawned.length - 1];
+// The 15 seconds between looks for the network pass at once.
+const realSetTimeout = setTimeout;
+global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 15_000 ? 5 : ms, ...rest);
 /** Loads the module afresh, as a restart of the app does. */
 function start() {
  const handlers = {}, appEvents = {};
@@ -20,8 +32,9 @@ function start() {
  loaded.paths = module.paths;
  const originalRequire = loaded.require.bind(loaded);
  loaded.require = name => {
-  if (name === "electron") return { app: { getPath: () => testDir, on: (event, fn) => { appEvents[event] = fn; } }, net: { isOnline: () => online }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
+  if (name === "electron") return { app: { getPath: () => testDir, on: (event, fn) => { appEvents[event] = fn; } }, net: { isOnline: () => online, fetch: async (url, options) => { probes.push({ url, options }); if (!internet) throw new Error("net::ERR_INTERNET_DISCONNECTED"); return { ok: false, status: 404 }; } }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
   if (name === "child_process") return { spawn: (_python, args) => { const c = new EventEmitter(); c.args = args; c.kill = () => { c.killed = true; setImmediate(() => c.emit("close", null)); }; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); spawned.push(c); return c; } };
+  if (name === "./durableFile") return durable;
   if (name === "./musicDownloadDriver.py?raw") return { __esModule: true, default: "# Brava driver" };
   if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
   if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
@@ -29,12 +42,13 @@ function start() {
  };
  loaded._compile(code, filename);
  loaded.exports.registerMusicDownloadIpc();
- return { handlers, appEvents };
+ return { handlers, appEvents, songsOnCar: loaded.exports.songsOnCar };
 }
 const waitFor = async (check, what) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error("Timed out waiting for " + what); };
 const finishPart = (part, exit = 0) => {
  const out = child().args[child().args.indexOf("--out") + 1];
  fs.mkdirSync(path.join(out, "Playlist"), { recursive: true });
+ fs.writeFileSync(path.join(out, "Playlist", `p${part}.mp3`), "audio");
  fs.writeFileSync(path.join(out, "Playlist", "Playlist.m3u8"), `#EXTM3U\np${part}.mp3\n`);
  child().emit("close", exit);
 };
@@ -105,8 +119,9 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  await waitFor(() => spawned.length === 1, "the second download");
  online = false;
  finishPart(1, 2);
- await waitFor(() => second.message.includes("Waiting for a network"), "the waiting message");
+ await waitFor(() => second.message.includes("Waiting for an internet connection"), "the waiting message");
  assert.equal(second.state, "running");
+ assert.equal(probes.length, 0, "with no network joined there is nothing to ask the internet for");
  assert.ok(!fs.existsSync(path.join(testDir, "offline-music", second.id, "part-001", "part-done")));
  // Cancelled downloads stay cancelled after a restart.
  await app.handlers["music-download:cancel"]();
@@ -118,6 +133,41 @@ const many = Array.from({ length: 120 }, (_, i) => track(i));
  app = start();
  assert.equal(await app.handlers["music-download:status"](), null);
  assert.equal(spawned.length, 0);
+ probes = [];
+
+ // A mobile dead spot: the hotspot's Wi-Fi is still joined, but nothing answers. The part waits, then is done again.
+ const third = await app.handlers["music-download:start"]({}, "Dead spot", many.slice(0, 60));
+ await waitFor(() => spawned.length === 1, "the third download");
+ const deadPart = child().args[child().args.indexOf("--out") + 1];
+ internet = false;
+ child().emit("close", 1);
+ await waitFor(() => third.message.includes("Waiting for an internet connection"), "the wait in the dead spot");
+ await waitFor(() => probes.length >= 3, "the internet to be looked for again");
+ assert.ok(probes.every(p => p.options.method === "HEAD" && p.options.signal instanceof AbortSignal), "each look is small and has a time limit");
+ assert.equal(third.state, "running");
+ assert.equal(spawned.length, 1, "nothing is downloaded while there is no internet");
+ assert.ok(!fs.existsSync(path.join(deadPart, "part-done")), "the part is not counted as done");
+ internet = true;
+ await waitFor(() => spawned.length === 2, "the part to be done again");
+ assert.equal(child().args[child().args.indexOf("--out") + 1], deadPart);
+ // It went well, so the internet is not looked for; a part that fails with the internet there is over.
+ probes = [];
+ finishPart(1);
+ await waitFor(() => spawned.length === 3, "the last part");
+ assert.equal(probes.length, 0);
+ finishPart(2, 2);
+ await waitFor(() => third.state !== "running", "the third download to finish");
+ assert.equal(probes.length, 1);
+ assert.equal(third.state, "partial");
+
+ // Songs left empty by a power cut are not counted as saved, listed, or offered to other downloads.
+ const emptied = path.join(deadPart, "Playlist", "p1.mp3");
+ fs.writeFileSync(emptied, "");
+ disk = await app.handlers["music-download:library"]();
+ assert.deepEqual(disk.find(d => d.id === third.id).tracks.map(t => t.name), ["p2.mp3"]);
+ const offered = await app.songsOnCar("");
+ assert.ok(!offered.includes(emptied));
+ assert.ok(offered.includes(path.join(path.dirname(deadPart), "part-002", "Playlist", "p2.mp3")));
  console.log("Resuming downloads passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
  if (!path.resolve(testDir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error("Unexpected test directory");

@@ -1,11 +1,10 @@
 import { toSpeech } from "./spokenText";
 import { spokenDistance } from "./spokenDistance";
 import type { Lane } from "./laneGuidance";
+import { followOn } from "./followOn";
 
 /** Below this the instruction is spoken on its own, with no "In … metres". */
 export const NEAR_METRES = 80;
-/** A second turn this close after the first is mentioned with it ("Then, turn right"). */
-export const THEN_WITHIN_M = 250;
 /** A lane cue is only useful with room left to change lanes. */
 export const LANE_CUE_MIN_M = 120;
 /** ...and not so early that it is forgotten before it matters. */
@@ -60,18 +59,14 @@ export function lanePhrase(step: GuidanceStep): string | null {
 	return null;
 }
 
-// Manoeuvres with nothing to say when chained ("Then, continue").
-const MINOR = new Set(["continue", "new name", "notification", "depart"]);
-
 function shorten(instruction: string): string {
 	const text = toSpeech(instruction).replace(/\s+(onto|on|toward|towards|for)\s+.+$/i, "").replace(/\.$/, "");
 	return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-/** "Then, turn right." for a manoeuvre that follows closely, or null when there is nothing worth adding. */
-export function thenPhrase(next: GuidanceStep): string | null {
+/** "Then, turn right." for a manoeuvre that follows closely. */
+function thenPhrase(next: GuidanceStep): string {
 	if (isArrival(next)) return `Then, ${arrivalPhrase(next, true).replace(/^Your/, "your")}`;
-	if (MINOR.has(String(next.type)) || !next.instruction) return null;
 	return `Then, ${shorten(next.instruction)}.`;
 }
 
@@ -92,10 +87,7 @@ export function announcementParts(steps: GuidanceStep[], index: number, stage: S
 		if (lane) parts.push(lane);
 	}
 	parts.push(arrival ? arrivalPhrase(step, far) : toSpeech(step.instruction));
-	const next = steps[index + 1];
-	if (next && !arrival && step.lengthM <= THEN_WITHIN_M) {
-		const then = thenPhrase(next);
-		if (then) parts.push(then);
-	}
+	const next = followOn(step.type, step.lengthM, steps[index + 1]);
+	if (next) parts.push(thenPhrase(next));
 	return parts;
 }

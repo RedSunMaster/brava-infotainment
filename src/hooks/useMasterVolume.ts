@@ -116,8 +116,20 @@ function start() {
 	void reconcile();
 }
 
+/**
+ * Takes up the active driver's position, tone and voice levels. Switching profile swaps what is in storage and remounts the app, but
+ * these stores outlive the remount: without this the last driver's sound stays, and the next change writes it over the new driver's.
+ */
+function loadDriverSound() {
+	soundPosition.reload();
+	toneEq.reload();
+	voiceLevels.reload();
+}
+
+/** The dock always uses this, so it runs again on every profile switch. */
 export function useMasterVolume() {
-	useEffect(start, []);
+	// Start first: it is what passes a changed tone or position on to the output.
+	useEffect(() => { start(); loadDriverSound(); }, []);
 	const state = useSyncExternalStore(masterVolume.subscribe, masterVolume.get, masterVolume.get);
 	return { ...state, setLevel: (level: number) => masterVolume.setLevel(level), setMuted: (muted: boolean) => masterVolume.setMuted(muted), toggleMute: () => masterVolume.toggleMute() };
 }

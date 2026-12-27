@@ -23,6 +23,13 @@ export class VoiceQueue<T> {
 		return true;
 	}
 
+	/** Takes waiting jobs out, returning them. */
+	remove(matches: (item: T) => boolean): T[] {
+		const out = this.jobs.filter(entry => matches(entry.item)).map(entry => entry.item);
+		this.jobs = this.jobs.filter(entry => !matches(entry.item));
+		return out;
+	}
+
 	next(): T | undefined {
 		if (!this.jobs.length) return undefined;
 		let best = 0;

@@ -8,11 +8,13 @@ const point = (lat: string, lng: string): [number, number] | null => {
 	const a = Number(lat), b = Number(lng);
 	return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 ? [b, a] : null;
 };
+/** Whether something typed or pasted holds a link to read, rather than being words to search for. */
+export const hasLink = (text: string) => /https?:\/\/\S|geo:-?\d/.test(text);
 const NUMBER = "(-?\\d{1,3}\\.\\d+)";
 // In order of trust: the pin itself, then the point asked for, then only where the map happened to be looking.
 const PATTERNS = [
 	`!3d${NUMBER}!4d${NUMBER}`,
-	`[?&](?:q|query|ll|destination|daddr)=${NUMBER},\\+?${NUMBER}`,
+	`[?&](?:q|query|ll|destination|daddr|coordinate)=${NUMBER},\\+?${NUMBER}`,
 	`^geo:${NUMBER},${NUMBER}`,
 	`/(?:place|search|dir)/${NUMBER},\\+?${NUMBER}`,
 	`@${NUMBER},${NUMBER}`,

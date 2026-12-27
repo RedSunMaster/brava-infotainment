@@ -38,11 +38,13 @@ interface Shared {
 	card: string | null;
 	/** How many alerting notifications arrived while the card was already up, not counting the one on it. */
 	waiting: number;
+	/** The notification on the card whose ready-made replies are showing. */
+	replyingTo: string | null;
 	reply: ReplyState | null;
 	/** Each app's icon from the phone, as an image address, by package name. */
 	icons: Record<string, string>;
 }
-let shared: Shared = { link: { connected: false, device: null, transport: null, lastSeen: null }, card: null, waiting: 0, reply: null, icons: {} };
+let shared: Shared = { link: { connected: false, device: null, transport: null, lastSeen: null }, card: null, waiting: 0, replyingTo: null, reply: null, icons: {} };
 /** A phone with hundreds of apps cannot grow this without limit. */
 const MAX_ICONS = 150;
 const listeners = new Set<() => void>();
@@ -66,8 +68,11 @@ function settle(key: string) {
 
 function closeCard() {
 	if (shared.card) settle(shared.card);
-	update({ card: null, waiting: 0, reply: shared.reply?.status === "sending" ? shared.reply : null });
+	update({ card: null, waiting: 0, replyingTo: null, reply: shared.reply?.status === "sending" ? shared.reply : null });
 }
+
+/** Puts the ready-made replies away without sending one. */
+function stopReplying() { if (shared.replyingTo) update({ replyingTo: null }); }
 
 function finishReply(key: string, ok: boolean) {
 	if (shared.reply?.key !== key || shared.reply.status !== "sending") return;
@@ -78,7 +83,7 @@ function finishReply(key: string, ok: boolean) {
 	update({ reply: { ...shared.reply, status: "sent" } });
 	setTimeout(() => {
 		if (shared.reply?.key !== key || shared.reply.status !== "sent") return;
-		update({ reply: null, ...(shared.card === key ? { card: null, waiting: 0 } : {}) });
+		update({ reply: null, ...(shared.card === key ? { card: null, waiting: 0, replyingTo: null } : {}) });
 	}, SENT_MS);
 }
 
@@ -101,15 +106,16 @@ function start() {
 			if (!stored || !alertDue(stored, now)) return;
 			if (phoneSettings.get().toasts) {
 				if (shared.card && shared.card !== stored.key) update({ waiting: shared.waiting + 1 });
-				// A reply being chosen or sent keeps its card; the new one waits in the list and on the count.
-				if (!shared.reply || shared.reply.key === stored.key) update({ card: stored.key });
+				// A reply being chosen or sent keeps its card, so the buttons do not change under a finger; the new one waits in the list and on the count.
+				const replying = shared.card !== null && (shared.replyingTo === shared.card || shared.reply?.key === shared.card);
+				if (!replying) update({ card: stored.key, replyingTo: null });
 			}
 			const level = voiceLevels.get().chime;
 			if (chimeDue({ muted: phoneSettings.get().chimeMuted, level, ducked: audioDucking.ducked, time: stored.time, now, lastChime })) { lastChime = now; playChime(level); }
 		} else if (message.t === "gone") {
 			heardNotSettled.delete(message.key);
 			phoneNotifications.remove(message.key);
-			if (shared.card === message.key && shared.reply?.key !== message.key) update({ card: null, waiting: 0 });
+			if (shared.card === message.key && shared.reply?.key !== message.key) update({ card: null, waiting: 0, replyingTo: null });
 		} else if (message.t === "icon") {
 			const url = `data:image/png;base64,${message.png}`;
 			if (shared.icons[message.app] === url || (!(message.app in shared.icons) && Object.keys(shared.icons).length >= MAX_ICONS)) return;
@@ -137,6 +143,8 @@ export function usePhoneLink() {
 		/** The notification waiting on the card above the music, and how many more came in behind it. */
 		card,
 		waiting: state.waiting,
+		/** The notification whose ready-made replies are showing on the card. */
+		replyingTo: state.replyingTo,
 		reply: state.reply,
 		/** The icon of an app (by package name), if the phone has sent it. */
 		icons: state.icons,
@@ -146,7 +154,10 @@ export function usePhoneLink() {
 		/** Puts the card away. Heard ones are marked read on the phone; the rest stay unread for later. */
 		closeCard,
 		/** Shows a notification on the card (from the list). */
-		showOnCard(key: string) { update({ card: key, waiting: 0 }); },
+		showOnCard(key: string) { update({ card: key, waiting: 0, replyingTo: null }); },
+		/** Shows the ready-made replies on the card, which then keeps its place until one is sent or the driver backs out. */
+		startReplying(key: string) { if (shared.card === key) update({ replyingTo: key }); },
+		stopReplying,
 		/** Marks every heard one read on the phone, such as when the list is closed. Not the one on the card, which is still being dealt with. */
 		settleAll() { [...heardNotSettled].filter((key) => key !== shared.card).forEach(settle); },
 		/** Sends a reply through the chat app on the phone. The card shows how it went. */
@@ -164,14 +175,14 @@ export function usePhoneLink() {
 		dismiss(key: string) {
 			heardNotSettled.delete(key);
 			phoneNotifications.remove(key);
-			if (shared.card === key) update({ card: null, waiting: 0 });
+			if (shared.card === key) update({ card: null, waiting: 0, replyingTo: null });
 			bridge()?.dismiss(key);
 		},
 		clearAll() {
 			heardNotSettled.clear();
 			phoneNotifications.get().items.forEach((item) => bridge()?.dismiss(item.key));
 			phoneNotifications.clear();
-			update({ card: null, waiting: 0 });
+			update({ card: null, waiting: 0, replyingTo: null });
 		},
 		setToasts: phoneSettings.setToasts,
 		setShowText: phoneSettings.setShowText,

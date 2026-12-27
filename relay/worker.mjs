@@ -16,13 +16,14 @@
  *   GET    /stats                { "stats": {...} | null, "updated": ms | null }
  *   PUT    /location             { "lat", "lng", "heading" } where the car is, replacing the last one
  *   GET    /location             { "location": {...} | null, "updated": ms | null }
- *   DELETE /car                  removes everything kept for this code (the car does this when unpairing)
+ *   DELETE /car                  removes everything kept for this code (the car does this when unpairing), and ends the code:
+ *                                any later request with it is answered 410 { "error": "unpaired" }
  *   PUT    /fog                  { "data" } the explored map, gzipped and in base64, replacing the last one
  *   GET    /fog                  { "fog": {...} | null, "updated": ms | null }
  *   GET    /config               { "mapboxToken" } for the web app; no code needed
  */
-import { extras, news, notify, point, readDoc, resolve, shared, writeDoc } from "./extras.mjs";
-import { summarise, sweep } from "./notices.mjs";
+import { docStatement, extras, news, notify, point, readDoc, resolve, shared, writeDoc } from "./extras.mjs";
+import { droveOn, summarise, sweep } from "./notices.mjs";
 import { clearGuests, guests } from "./guests.mjs";
 
 export const MAX_STATS = 40000;
@@ -31,6 +32,8 @@ export const MAX_FOG = 1500000;
 // Long enough to plan a drive the day or the week before.
 export const EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_STOPS = 8;
+/** The `docs` row left behind for a code the car has ended. */
+const UNPAIRED = "unpaired";
 const CODE = /^[0-9A-HJKMNP-TV-Z]{16}$/;
 
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -72,7 +75,10 @@ async function latest(request, env, car, now, later, name, read, max = MAX_STATS
 		const before = await env.DB.prepare(`SELECT body, updated FROM ${name} WHERE car = ?`).bind(car).first();
 		await env.DB.prepare(`INSERT OR REPLACE INTO ${name} (car, body, updated) VALUES (?, ?, ?)`).bind(car, JSON.stringify(value), now).run();
 		const message = news(name, before && { value: JSON.parse(before.body), updated: before.updated }, value, now);
-		if (message) later(notify(env, car, message, now));
+		if (message) later((async () => {
+			if (name === "location" && await droveOn(env, car, before, value, now)) return;
+			await notify(env, car, message, now);
+		})());
 		if (name === "stats") later(summarise(env, car, value, now));
 		return reply({});
 	}
@@ -93,9 +99,16 @@ export async function handle(request, env, now = Date.now(), later = (work) => v
 	if (!car) return reply({ error: "bad pairing code" }, 401);
 	if (url.pathname === "/car") {
 		if (request.method !== "DELETE") return reply({ error: "method not allowed" }, 405);
-		for (const table of ["destinations", "stats", "location", "fog", "docs", "watches"]) await env.DB.prepare(`DELETE FROM ${table} WHERE car = ?`).bind(car).run();
+		// All of it or none (a batch is one transaction): once the code has ended the car forgets it, and nobody could remove the rest.
+		await env.DB.batch([
+			docStatement(env, car, UNPAIRED, {}, now),
+			...["destinations", "stats", "location", "fog", "watches"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE car = ?`).bind(car)),
+			env.DB.prepare("DELETE FROM docs WHERE car = ? AND kind <> ?").bind(car, UNPAIRED),
+		]);
 		return reply({});
 	}
+	// Otherwise a phone still on the old code would go on sending to a car that no longer listens.
+	if (await readDoc(env, car, UNPAIRED)) return reply({ error: "unpaired" }, 410);
 	if (url.pathname === "/stats") return latest(request, env, car, now, later, "stats", (body) => body);
 	if (url.pathname === "/fog") return latest(request, env, car, now, later, "fog", readFog, MAX_FOG);
 	if (url.pathname === "/location") return latest(request, env, car, now, later, "location", readLocation);

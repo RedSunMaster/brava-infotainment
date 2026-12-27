@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import mapboxgl from "mapbox-gl";
 import { alpha, type Theme } from "@mui/material/styles";
 import { useMapOcclusion } from "./hooks/useMapOcclusion";
 import { useMapbox } from "./hooks/useMapbox";
 import { useDestinationHighlight } from "./hooks/useDestinationHighlight";
 import { useRoute } from "./hooks/useRoute";
-import { useNavigation } from "./hooks/useNavigation";
+import { useNavigation, type OffRoute } from "./hooks/useNavigation";
 import { useSimulation } from "./hooks/useSimulation";
 import { useCameraMode } from "./hooks/useCameraMode";
 import NavigationCard from "./components/NavigationCard";
@@ -17,9 +17,13 @@ import {
 	type NormalizedRoute,
 	type RoutePreference,
 } from "./lib/routing";
+import { getMapboxRoutes } from "./lib/mapboxDirections";
+import { LatestRequest } from "./lib/latestRequest";
+import { isSameRoad, trafficIsOld, withLiveTraffic } from "./lib/routeRefresh";
 import { RoutingProvider } from "./constants";
 import { readStart } from "./startPosition";
 import { Alert, Box, Typography } from "@mui/material";
+import QuietNotice from "./components/QuietNotice";
 import TripInfoCard from "./components/TripInfoCard";
 import ConfirmNavDialog from "./components/ConfirmNavDialog";
 import RouteAlerts from "./components/RouteAlerts";
@@ -27,8 +31,8 @@ import QuickStops from "./components/QuickStops";
 import StopsEditor from "./components/StopsEditor";
 import { NextStopCard, ReachedStopCard } from "./components/NextStopCard";
 import { useStopPins } from "./hooks/useStopPins";
-import { reachedStop, shortName, stopArrivalStep, stopAtStep, type TripStop } from "./lib/tripStops";
-import { remainingTrip } from "./lib/tripMetrics";
+import { drivenPast, followStop, leftRoute, metresToStop, reachedStop, routeStillFits, shortName, stopArrivalStep, stopAtStep, withoutReached, type StopApproach, type TripStop } from "./lib/tripStops";
+import { detourLabel, remainingTrip } from "./lib/tripMetrics";
 import FasterRouteOffer from "./components/FasterRouteOffer";
 import { describeSaving, findFasterRoute, remainingSeconds, routeSeconds, type FasterRoute } from "./lib/fasterRoute";
 import { useTrafficLayer } from "./hooks/useTrafficLayer";
@@ -40,7 +44,8 @@ import { usePositionPuck } from "./hooks/usePuckPosition";
 import CarControls from "./components/CarControls";
 import { useMapStyle } from "./hooks/useMapStyle";
 import { useGps } from "./hooks/useGps";
-import { useRemoteDestination } from "./hooks/useRemoteDestination";
+import { useRemoteDestination, type RemoteDestination } from "./hooks/useRemoteDestination";
+import SentPlaceCard from "./components/SentPlaceCard";
 import { useStatsSync } from "./hooks/useStatsSync";
 import { useTripNames } from "./hooks/useTripNames";
 import { useLocationSync } from "./hooks/useLocationSync";
@@ -96,14 +101,15 @@ import DiscoveryNotices from "./components/DiscoveryNotices";
 import ExplorePanel from "./components/ExplorePanel";
 
 import { usePersistentState, isBool } from "./lib/usePersistentState";
-import { formatPhotonReverse } from "./lib/offlineMaps";
-import { distanceKm, placeDetails, fetchPlaceDetails, sameBusinessName, type PlaceDetails } from "./lib/locationSearch";
-import { forgetTrip, readTrip, saveTrip } from "./lib/savedTrip";
+import { formatPhotonReverse, noRoadThere } from "./lib/offlineMaps";
+import { distanceKm, fullPlaceDetails, placeDetails, sameBusinessName, type PlaceDetails } from "./lib/locationSearch";
+import { forgetTrip, readRouteFile, saveRouteFile, saveTrip, tripAtStart, type SavedTrip } from "./lib/savedTrip";
+import { packRoute, parseRoute, pickUpRoute, type SavedRoute } from "./lib/savedRoute";
+import CloseRounded from "@mui/icons-material/CloseRounded";
 import FlagRounded from "@mui/icons-material/FlagRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import { useSpokenNavigation, type GuidanceStep } from "./hooks/useSpokenNavigation";
-import { kokoroVoice } from "./lib/kokoroVoice";
 import {
 	nextDrivingState,
 	interactionLocked,
@@ -125,6 +131,44 @@ interface ClickDestination {
 }
 
 type PendingNavAction = "destination" | "stop";
+
+/** A place chosen and the route to it, waiting for Go or Add stop. */
+interface PendingDest {
+	coords: [number, number];
+	buildingCoords: [number, number];
+	placeName: string;
+	details?: PlaceDetails;
+	duration: string;
+	distance: string;
+	action: PendingNavAction;
+	route: NormalizedRoute;
+	routes: NormalizedRoute[];
+	stops: TripStop[];
+	/** The last of `stops`: those this would add to the trip under way. */
+	added: TripStop[];
+	/** The id of a destination sent from the phone. */
+	sent?: string;
+	/** Where the car was when the route was asked for, and where it ends. */
+	from: [number, number];
+	end: [number, number];
+	/** What was left of the trip at `from`, to say how much longer a stop makes it. */
+	left?: { km: number; seconds: number };
+	/** Sent from the phone, or resumed after a restart: starts by itself unless cancelled. */
+	autoStart?: boolean;
+	/** The trip that was under way when the car was switched off. */
+	resumed?: boolean;
+}
+
+interface SearchOptions {
+	autoStart?: boolean;
+	via?: TripStop[];
+	resumed?: boolean;
+	sent?: string;
+	/** In the background: nothing on screen says it is running, and it holds nothing else up. */
+	quiet?: boolean;
+	/** The place's name and details, when they are still being looked up. Must not reject. */
+	about?: Promise<{ placeName?: string; details?: PlaceDetails }>;
+}
 
 function mapFeatureName(feature: mapboxgl.MapboxGeoJSONFeature): string | null {
 	const props = feature.properties ?? {};
@@ -223,27 +267,16 @@ async function reverseGeocodeDestination(
 		const data = await res.json();
 		const feature = name ? data.features?.find((item: any) => item.properties?.feature_type === "poi" && typeof item.properties?.name === "string" && sameBusinessName(item.properties.name, name)) : data.features?.[0];
 		if (!feature) return { coords, placeName: name ?? "Dropped pin" };
-		let details = placeDetails(feature.properties);
-		if (feature.properties?.feature_type === "poi" && details.mapboxId) {
-			try { const rich = await fetchPlaceDetails(details.mapboxId, token, new AbortController().signal); details = { ...details, ...Object.fromEntries(Object.entries(rich).filter(([, value]) => value != null)) }; } catch { /* Keep the basic search data. */ }
-		}
+		const { mapboxId, ...details } = placeDetails(feature.properties);
 		return {
 			coords,
 			placeName: feature?.properties?.name ?? "Dropped pin",
-			details,
+			// Only a business has opening hours and so on to ask for.
+			details: feature.properties?.feature_type === "poi" ? { ...details, mapboxId } : details,
 		};
 	} catch {
 		return offlineReverseGeocode(coords, name);
 	}
-}
-
-/** How much longer the trip gets when a stop is added, versus what is left of the current route. */
-function detourLabel(next: NormalizedManeuver[], remaining: NormalizedManeuver[]) {
-	const total = (steps: NormalizedManeuver[], key: "time" | "length") => steps.reduce((sum, step) => sum + (step[key] ?? 0), 0);
-	const minutes = Math.round((total(next, "time") - total(remaining, "time")) / 60);
-	const km = total(next, "length") - total(remaining, "length");
-	if (minutes <= 0) return km < 0.3 ? "No detour" : `+${km.toFixed(1)} km`;
-	return `+${minutes} min detour`;
 }
 
 /** Seconds until you reach the place being previewed: the whole trip, or just up to a newly added stop. */
@@ -291,9 +324,9 @@ function roadSignElement(kind: "closure" | "incident"): HTMLDivElement {
 
 export default function App() {
 	const { period, weather, weatherAppearance, updatePosition } = useThemeMode();
-	const kokoroStatus = useSyncExternalStore(kokoroVoice.subscribe, () => kokoroVoice.status);
 	const mapContainer = useRef<HTMLDivElement>(null);
 	const [turnsSlot, setTurnsSlot] = useState<HTMLElement | null>(null);
+	const [updateNoteSlot, setUpdateNoteSlot] = useState<HTMLElement | null>(null);
 	const simIndexRef = useRef(0);
 	// Until there is a fix, the car is where it was last time.
 	const [start] = useState(readStart);
@@ -325,10 +358,11 @@ export default function App() {
 	const setStops = useCallback((stops: TripStop[]) => { navStopsRef.current = stops; setNavStops(stops); }, []);
 	// The stop just reached, shown until dismissed or the car has driven on from where it got there.
 	const [reached, setReached] = useState<{ stop: TripStop; at: [number, number] } | null>(null);
+	// How the car has gone by the next stop, and that stop once it has been driven past.
+	const approachRef = useRef<StopApproach | null>(null);
+	const [passedStop, setPassedStop] = useState<TripStop | null>(null);
 	// Every place still to go to while the order is being changed, destination last; null when the list is shut.
 	const [stopDraft, setStopDraft] = useState<TripStop[] | null>(null);
-	const applyingStopsRef = useRef(false);
-	const destinationClickInFlightRef = useRef(false);
 	const [provider, setProvider] = useState<RoutingProvider>("mapbox");
 	const [openPanel, setOpenPanel] = useState<"search" | "settings" | "media" | "climate" | null>(null);
 	const [stopCategory, setStopCategory] = useState<string | null>(null);
@@ -376,40 +410,34 @@ export default function App() {
 	const [nearRouteEnd, setNearRouteEnd] = useState(false);
 	const [routeBusy, setRouteBusy] = useState(false);
 	const [selectingBuilding, setSelectingBuilding] = useState<[number, number] | null>(null);
-	const routeRequest = useRef(0);
 	const [isRerouting, setIsRerouting] = useState(false);
+	const [changingStops, setChangingStops] = useState(false);
+	// Routes being worked out, each kind on its own: a place someone chose, a change to the trip's stops, and a new route after leaving the old one.
+	const [previews] = useState(() => new LatestRequest(busy => { setRouteBusy(busy); if (!busy) setSelectingBuilding(null); }));
+	const [stopChanges] = useState(() => new LatestRequest(setChangingStops));
+	const [reroutes] = useState(() => new LatestRequest(setIsRerouting));
 	const [vehicleSpeedMs, setVehicleSpeedMs] = useState(0);
 	const [activeRoute, setActiveRoute] = useState<NormalizedRoute | null>(null);
 	const [routePosition, setRoutePosition] = useState(0);
 	const activeRouteRef = useRef<NormalizedRoute | null>(null);
 	activeRouteRef.current = activeRoute;
 	const [trafficStale, setTrafficStale] = useState(false);
-	const trafficMisses = useRef(0);
+	const trafficAt = useRef(0);
+	// Warnings the driver has put away, for the rest of the trip.
+	const [dismissedAlerts, setDismissedAlerts] = useState<ReadonlySet<string>>(new Set());
 	const [routePreferences, setRoutePreferences] = useState<RoutePreference[]>(() => {
 		try { const saved = JSON.parse(localStorage.getItem("brava-route-preferences") ?? "[]"); return Array.isArray(saved) ? saved.filter(value => ["toll", "ferry", "unpaved"].includes(value)) : []; } catch { return []; }
 	});
 	useEffect(() => { try { localStorage.setItem("brava-route-preferences", JSON.stringify(routePreferences)); } catch { /* Keep preferences for this session. */ } }, [routePreferences]);
-	const [pendingDest, setPendingDest] = useState<{
-		coords: [number, number];
-		buildingCoords: [number, number];
-		placeName: string;
-		details?: PlaceDetails;
-		duration: string;
-		distance: string;
-		action: PendingNavAction;
-		route: NormalizedRoute;
-		routes: NormalizedRoute[];
-		stops: TripStop[];
-		/** Sent from the phone, or resumed after a restart: starts by itself unless cancelled. */
-		autoStart?: boolean;
-		/** The trip that was under way when the car was switched off. */
-		resumed?: boolean;
-	} | null>(null);
+	const [pendingDest, setPendingDest] = useState<PendingDest | null>(null);
+	// Read when a route arrives, which can be before the screen has caught up.
+	const pendingDestRef = useRef<PendingDest | null>(null);
+	const showPreview = (next: PendingDest | null) => { pendingDestRef.current = next; setPendingDest(next); };
 
 	const { mapRef, mapLoaded, styleReady } = useMapbox(mapContainer, start);
 	// The car at its last place does not wait for every tile round it: over a slow connection that can take longer than the opening screen.
 	const carReady = mapLoaded || (start.known && styleReady);
-	useSplash(mapLoaded);
+	const splashGone = useSplash(mapLoaded);
 	// Explore mode: fog of war over everywhere this profile has not driven.
 	const { active: activeProfile, profiles, inService } = useProfiles();
 	// Service mode: an empty profile for the garage, with the distance it is driven logged from real fixes.
@@ -457,13 +485,13 @@ export default function App() {
 	const exploreFix = explore.recordFix, pacmanFix = pacman.recordFix, driveFix = drives.recordFix;
 	/** Real fixes also feed the speed-limit lookup used when no route gives the limit (set up with the speed signs below). */
 	const freeLimitFixRef = useRef<(pos: [number, number]) => void>(() => undefined);
-	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null, time: number | null = null) => { exploreFix(pos); pacmanFix(pos); driveFix(pos, speed, bearing, time); freeLimitFixRef.current(pos); }, [exploreFix, pacmanFix, driveFix]);
+	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null, time: number | null = null) => { exploreFix(pos, time ?? undefined); pacmanFix(pos); driveFix(pos, speed, bearing, time); freeLimitFixRef.current(pos); }, [exploreFix, pacmanFix, driveFix]);
 	const [showTraffic, setShowTraffic] = useState(() => { try { return localStorage.getItem("brava-show-traffic") !== "off"; } catch { return true; } });
 	useEffect(() => { try { localStorage.setItem("brava-show-traffic", showTraffic ? "on" : "off"); } catch { /* Keep the choice for this session. */ } }, [showTraffic]);
 	useTrafficLayer(mapRef, mapLoaded, showTraffic, navActive || !!pendingDest);
 	const routeMeters = useMemo(() => routeLineMetrics(activeRoute?.coords ?? []).meters, [activeRoute?.coords]);
 	const routeHazards = useRouteHazards(activeRoute?.coords, hazardAlerts);
-	const routeAlerts = useMemo(() => activeRoute ? buildRouteAlerts({ incidents: activeRoute.incidents, closures: activeRoute.closures, hazards: routeHazards, trafficDelaySeconds: activeRoute.trafficDelaySeconds, meters: routeMeters, position: routePosition, stale: trafficStale }) : [], [activeRoute, routeMeters, routePosition, trafficStale, routeHazards]);
+	const routeAlerts = useMemo(() => activeRoute ? buildRouteAlerts({ incidents: activeRoute.incidents, closures: activeRoute.closures, hazards: routeHazards, trafficDelaySeconds: activeRoute.trafficDelaySeconds, meters: routeMeters, position: routePosition, stale: trafficStale, coords: activeRoute.coords }).filter(alert => !dismissedAlerts.has(alert.id)) : [], [activeRoute, routeMeters, routePosition, trafficStale, routeHazards, dismissedAlerts]);
 	// Hazard pins are made once per route and removed as the car passes them, not rebuilt on every position update.
 	const hazardPins = useRef(new Map<string, mapboxgl.Marker>());
 	useEffect(() => {
@@ -528,6 +556,7 @@ export default function App() {
 		drawRoute,
 		drawConditions,
 		drawAlternatives,
+		alternativeAt,
 		clearRoute,
 		trimRouteByDistance,
 		drawnCoords,
@@ -610,6 +639,11 @@ export default function App() {
 		syncPuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
 	}, gameMode === "pacman");
 
+	/** Keeps the trip as it now is, to carry on with after the car has been switched off. */
+	function keepTrip() {
+		if (navDestRef.current) saveTrip({ coords: navDestRef.current, buildingCoords: navBuildingRef.current ?? navDestRef.current, name: navDestNameRef.current ?? "your destination", stops: navStopsRef.current });
+	}
+
 	// A stop the car has reached is done: a reroute afterwards must not send it back to it.
 	const finishNextStop = useCallback((pos: [number, number]) => {
 		const [done, ...rest] = navStopsRef.current;
@@ -617,8 +651,9 @@ export default function App() {
 		setStops(rest);
 		setReached({ stop: done, at: pos });
 		setStopDraft(draft => draft && draft.filter(place => place !== done));
-		const trip = readTrip();
-		if (trip) saveTrip({ ...trip, stops: rest });
+		keepTrip();
+		// "Stop" is one sent from the phone with no name of its own.
+		if (done.name !== "Stop") recordFrequentPlace(done.name, done.coords, done.building);
 	}, [setStops]);
 	const dropReachedStop = useCallback((pos: [number, number]) => {
 		setReached(previous => previous && distanceKm(pos, previous.at) > 0.2 ? null : previous);
@@ -626,40 +661,63 @@ export default function App() {
 		if (!next) return;
 		const arrival = stopArrivalStep(maneuversRef.current, navStopsRef.current.length, 0);
 		const kerb = arrival == null ? undefined : coordsRef.current[maneuversRef.current[arrival].begin_shape_index];
-		if (reachedStop(pos, next, lastSpeedRef.current, kerb)) finishNextStop(pos);
+		if (reachedStop(pos, next, lastSpeedRef.current, kerb)) { finishNextStop(pos); return; }
+		approachRef.current = followStop(approachRef.current, next, metresToStop(pos, next, kerb));
+		setPassedStop(drivenPast(approachRef.current) ? next : null);
 	}, [finishNextStop]);
 
 	// ── Reroute ────────────────────────────────────────────────────────────────
-	const handleOffRoute = useCallback(async () => {
-		if (!navDestRef.current || isRerouting || applyingStopsRef.current) return;
-		const request = ++routeRequest.current;
-		setIsRerouting(true);
+	/** A route from where the car is now to `end`, by way of `stops`. Throws when there is none. */
+	async function routeFromHere(end: [number, number], stops: TripStop[], building?: [number, number]): Promise<NormalizedRoute> {
+		const route = await getRoute(lastPosRef.current, end, provider, stops.map(stop => stop.coords), building, fromHere());
+		if (route.coords.length < 2 || !route.maneuvers.length) throw new Error("No drivable route was found.");
+		return route;
+	}
+	/** What a request for a route from here says about the car. Heading only when moving: a receiver's heading at a standstill is the last one it had, which may be stale. */
+	const fromHere = () => ({ avoid: routePreferences, speedMs: lastSpeedRef.current, headingDeg: lastSpeedRef.current > 2 ? lastBearingRef.current : undefined });
+
+	/**
+	 * Guides along this route from here. Every new route comes through this, so nothing meant for the old one is left behind: an answer
+	 * still on its way was for the trip as it was, and an offer of a faster road or a complaint about the last request is out of date.
+	 */
+	function startOnRoute(route: NormalizedRoute, keepView = false) {
+		reroutes.cancel();
+		applyRoute(route);
+		if (navDestRef.current) saveRouteFile(packRoute(route, navDestRef.current, navStopsRef.current.map(stop => stop.coords)));
+		setActiveRoute(route);
+		setRoutePosition(0);
+		setNearRouteEnd(false);
+		setFasterOffer(null);
+		setRouteError(null);
+		setTrafficStale(false);
+		trafficAt.current = Date.now();
+		simIndexRef.current = 0;
+		resetNavigation();
+		startRoute();
+		// A stop being looked at stays on the map until it is added or not.
+		const preview = pendingDestRef.current;
+		if (preview) drawRoute(preview.route.coords, preview.route.congestion);
+		else if (!keepView) resumeFollowing();
+	}
+
+	const announceRef = useRef<(text: string) => void>(() => {});
+	const handleOffRoute = useCallback(async ({ first }: OffRoute): Promise<boolean | void> => {
+		if (approachRef.current) approachRef.current = leftRoute(approachRef.current);
+		if (!navDestRef.current || reroutes.busy || stopChanges.busy) return;
+		const request = reroutes.start();
+		if (first) announceRef.current("Rerouting.");
 		try {
-			const route = await getRoute(
-				lastPosRef.current,
-				navDestRef.current,
-				provider,
-				navStopsRef.current.map(stop => stop.coords),
-				navBuildingRef.current ?? undefined,
-				// Heading only when moving: a receiver's heading at a standstill is the last one it had, which may be stale.
-				{ avoid: routePreferences, speedMs: lastSpeedRef.current, headingDeg: lastSpeedRef.current > 2 ? lastBearingRef.current : undefined },
-			);
-			if (request !== routeRequest.current || !navDestRef.current) return;
-			if (route.coords.length < 2 || !route.maneuvers.length)
-				throw new Error("No drivable route was found.");
-			applyRoute(route);
-			setActiveRoute(route);
-			simIndexRef.current = 0;
-			resetNavigation();
-			startRoute();
-			resumeFollowing();
+			const route = await routeFromHere(navDestRef.current, navStopsRef.current, navBuildingRef.current ?? undefined);
+			if (!request.current() || !navDestRef.current) return;
+			startOnRoute(route);
+			return true;
 		} catch {
-			if (request === routeRequest.current)
-				setRouteError("Could not update the route. Keeping your current route.");
+			// Replaced by another route, or the trip has ended: not a failure.
+			if (request.current()) return false;
 		} finally {
-			setIsRerouting(false);
+			request.done();
 		}
-	}, [applyRoute, isRerouting, provider, routePreferences]);
+	}, [applyRoute, provider, routePreferences]);
 
 	const {
 		currentStep,
@@ -668,6 +726,7 @@ export default function App() {
 		resetNavigation,
 		distanceToNextM,
 		timeToNextS,
+		rerouteFailed,
 	} = useNavigation(
 		mapRef,
 		maneuversRef,
@@ -766,24 +825,42 @@ export default function App() {
 		useCallback((pos: [number, number], bearing: number, speed: number) => { void trackedPositionUpdate(pos, bearing, speed, provider, true); }, [trackedPositionUpdate, provider]),
 		nextStopIndex,
 	);
+	// Where guidance has got to, for the callbacks that ask for routes.
+	const guidanceNow = useRef({ maneuvers, currentStep, timeToNextS, distanceToNextM, routePosition });
+	guidanceNow.current = { maneuvers, currentStep, timeToNextS, distanceToNextM, routePosition };
+	// ── Live traffic ───────────────────────────────────────────────────────────
+	// Asked for from where the car is, by the stops still to come, so it still fits once a stop is behind. Straight from Mapbox: the
+	// offline router has no traffic to give. A route worked out offline is swapped for a live one as soon as there is an answer.
 	useEffect(() => {
-		if (!navActive || !activeRoute || provider !== "mapbox" || !navDestRef.current || pendingDest) return;
+		if (!navActive || !activeRoute || provider !== "mapbox" || pendingDest) return;
 		let cancelled = false;
-		const timer = window.setInterval(async () => {
-			try {
-				const routes = await getRoutes(activeRoute.coords[0], navDestRef.current!, provider, navStopsRef.current.map(stop => stop.coords), navBuildingRef.current ?? undefined, { avoid: routePreferences });
-				const match = routes.find(route => route.coords.length === activeRoute.coords.length && route.coords.every((coord, index) => coord[0] === activeRoute.coords[index][0] && coord[1] === activeRoute.coords[index][1]));
-				if (cancelled) return;
-				// A different road for the same trip is not a failure: the service answered, it just chose another way.
-				if (!match) return;
-				if (!refreshTimings(match)) { trafficMisses.current++; if (trafficMisses.current >= 2) setTrafficStale(true); return; }
-				trafficMisses.current = 0;
-				setTrafficStale(false);
-				setActiveRoute({ ...match, coords: activeRoute.coords });
-				drawRoute(activeRoute.coords, match.congestion);
-			} catch { if (!cancelled) { trafficMisses.current++; if (trafficMisses.current >= 2) setTrafficStale(true); } }
-		}, 120000);
-		return () => { cancelled = true; window.clearInterval(timer); };
+		const check = async () => {
+			if (!navDestRef.current || reroutes.busy || stopChanges.busy) return;
+			const driven = routeHintFor.current === activeRoute.coords ? routeHintRef.current : 0;
+			const ahead = [lastPosRef.current, ...activeRoute.coords.slice(driven + 1)];
+			let routes: NormalizedRoute[] = [];
+			try { routes = await getMapboxRoutes(lastPosRef.current, navDestRef.current, navStopsRef.current.map(stop => stop.coords), true, navBuildingRef.current ?? undefined, fromHere()); } catch { /* The age of the last answer says how it is going. */ }
+			// The route may have been replaced before this effect has heard of it.
+			if (cancelled || coordsRef.current !== activeRoute.coords || reroutes.busy || stopChanges.busy) return;
+			const same = routes.find(route => isSameRoad(route.coords, ahead));
+			if (activeRoute.offline) {
+				// Not on top of a turn, which would be announced again.
+				const live = same ?? routes[0];
+				if (live?.maneuvers.length && live.coords.length > 1 && (guidanceNow.current.distanceToNextM ?? Infinity) > 300) startOnRoute(live, true);
+				return;
+			}
+			if (same) {
+				const updated = withLiveTraffic({ ...activeRoute, maneuvers: guidanceNow.current.maneuvers }, same);
+				refreshTimings(updated);
+				trafficAt.current = Date.now();
+				setActiveRoute(updated);
+				drawRoute(updated.coords, updated.congestion);
+			}
+			setTrafficStale(trafficIsOld(trafficAt.current, Date.now()));
+		};
+		const timer = window.setInterval(check, activeRoute.offline ? 30000 : 120000);
+		if (activeRoute.offline) window.addEventListener("online", check);
+		return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("online", check); };
 	}, [navActive, activeRoute, provider, pendingDest, routePreferences]);
 	// The manoeuvre ahead and the ones after it, with what the voice needs to word them well.
 	const guidanceSteps = useMemo<GuidanceStep[]>(() => maneuvers.slice(currentStep + 1, currentStep + 8).map((step, offset) => ({
@@ -796,6 +873,10 @@ export default function App() {
 		final: currentStep + 1 + offset === maneuvers.length - 1,
 	})), [maneuvers, currentStep]);
 	const guidance = useSpokenNavigation(guidanceSteps, distanceToNextM, navActive, vehicleSpeedMs);
+	announceRef.current = guidance.announce;
+	// A save damaged by a power cut: said once, until tapped away.
+	const [seenProblems, setSeenProblems] = useState<readonly string[]>([]);
+	const loadProblems = [drives.loadProblem, explore.loadProblem, pacman.loadProblem].filter((text): text is string => !!text && !seenProblems.includes(text));
 	// Guidance driving past a stop's arrival counts as reaching it, however far from the road the place itself is.
 	useEffect(() => {
 		if (!navActive || !navStopsRef.current.length) return;
@@ -805,9 +886,8 @@ export default function App() {
 	useEffect(() => {
 		if (reached) guidance.reachedStop(`You have reached your stop, ${shortName(reached.stop.name)}.`);
 	}, [reached?.stop]); // eslint-disable-line
-	// Spoken notices about the road ahead, each said once: a rerouting, then closures and incidents as they come within range.
+	// Spoken notices about the road ahead, each said once: closures and incidents as they come within range.
 	const announcedAlerts = useRef(new Set<string>());
-	useEffect(() => { if (isRerouting) guidance.announce("Rerouting."); }, [isRerouting]); // eslint-disable-line
 	useEffect(() => {
 		if (!navActive) { announcedAlerts.current.clear(); return; }
 		const alert = routeAlerts.find(item => (item.kind === "closure" || item.kind === "incident" || item.kind === "camera" || item.kind === "hazard") && !announcedAlerts.current.has(item.id) && (item.aheadM ?? 0) <= (item.kind === "camera" || item.kind === "hazard" ? Math.min(HAZARD_ALERT_M, 800) : 3000));
@@ -817,42 +897,35 @@ export default function App() {
 	}, [routeAlerts, navActive]); // eslint-disable-line
 	// Developer aid: braveSay("Turn left onto Papanui Rd") in the console speaks it the way guidance would.
 	useEffect(() => { (window as unknown as { braveSay?: (text: string) => void }).braveSay = guidance.sample; }, [guidance.sample]);
-	const voiceStatus =
-		guidance.engine === "system"
-			? "system voice (chosen in Settings)"
-			: kokoroStatus === "ready"
-				? kokoroVoice.device === "webgpu" ? "natural voice ready (GPU)" : "natural voice ready (CPU, slower: phrases are prepared ahead)"
-				: kokoroStatus === "failed"
-					? `system voice — natural voice failed: ${kokoroVoice.error ?? "unknown error"}`
-					: "system voice until the natural voice has loaded (first use downloads the model)";
 	// ── Faster-route suggestions ───────────────────────────────────────────────
 	// Every 90 s, ask for routes from where you are now; offer one only if it is a
 	// different road that saves real time. Trips with added stops are skipped.
 	const [fasterOffer, setFasterOffer] = useState<FasterRoute | null>(null);
 	const dismissedFaster = useRef(new Set<string>());
 	const announcedFaster = useRef<string | null>(null);
-	const fasterCheck = useRef({ maneuvers, currentStep, timeToNextS, distanceToNextM, announce: guidance.announce, routePosition });
-	fasterCheck.current = { maneuvers, currentStep, timeToNextS, distanceToNextM, announce: guidance.announce, routePosition };
 	useEffect(() => {
-		if (!navActive) { setFasterOffer(null); dismissedFaster.current.clear(); announcedFaster.current = null; }
+		if (!navActive) { setFasterOffer(null); dismissedFaster.current.clear(); announcedFaster.current = null; setDismissedAlerts(new Set()); }
 	}, [navActive]);
 	useEffect(() => {
 		if (!navActive || provider !== "mapbox" || pendingDest || isRerouting) return;
 		let cancelled = false;
 		const check = async () => {
 			const destination = navDestRef.current;
-			if (!destination || navStopsRef.current.length || !coordsRef.current.length) return;
+			const coords = coordsRef.current;
+			if (!destination || !coords.length) return;
+			// An offer from before a stop was added goes straight past it.
+			if (navStopsRef.current.length) { setFasterOffer(null); return; }
 			try {
-				const routes = await getRoutes(lastPosRef.current, destination, provider, [], navBuildingRef.current ?? undefined, { avoid: routePreferences, speedMs: lastSpeedRef.current });
-				if (cancelled) return;
-				const now = fasterCheck.current;
+				const routes = await getMapboxRoutes(lastPosRef.current, destination, [], true, navBuildingRef.current ?? undefined, fromHere());
+				if (cancelled || coordsRef.current !== coords) return;
+				const now = guidanceNow.current;
 				const remaining = remainingSeconds(now.maneuvers, now.currentStep, now.timeToNextS);
 				const offer = findFasterRoute(remaining, coordsRef.current.slice(Math.max(0, now.routePosition - 1)), routes);
 				if (!offer || dismissedFaster.current.has(offer.key)) { setFasterOffer(null); return; }
 				setFasterOffer(offer);
 				if (announcedFaster.current !== offer.key && (now.distanceToNextM ?? Infinity) > 300) {
 					announcedFaster.current = offer.key;
-					now.announce(`A faster route is available. It is ${describeSaving(offer.savedSeconds)}.`);
+					announceRef.current(`A faster route is available. It is ${describeSaving(offer.savedSeconds)}.`);
 				}
 			} catch { /* Keep the current route; try again at the next check. */ }
 		};
@@ -863,14 +936,7 @@ export default function App() {
 		if (!fasterOffer) return;
 		const { route } = fasterOffer;
 		dismissedFaster.current.add(fasterOffer.key);
-		setFasterOffer(null);
-		applyRoute(route);
-		setActiveRoute(route);
-		setRoutePosition(0);
-		simIndexRef.current = 0;
-		resetNavigation();
-		startRoute();
-		resumeFollowing();
+		startOnRoute(route);
 	}
 	// A quick-stop icon opens the Add stop panel already filtered; tapping the active one closes it again.
 	function handleQuickStop(category: string | null) {
@@ -903,51 +969,64 @@ export default function App() {
 		setProvider((p) => (p === "mapbox" ? "valhalla" : "mapbox"));
 	}
 
-	const handleSearchSelect = useCallback(
-		async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, autoStart = false, via: TripStop[] = [], resumed = false) => {
-			// A passenger can search and choose a destination while the car is moving.
-			const request = ++routeRequest.current;
-			setSelectingBuilding(buildingCoords);
-			setRouteBusy(true);
-			setRouteError(null);
-			try {
-				const stops = navActive ? [...navStopsRef.current, { coords, name: placeName, building: buildingCoords }] : via;
-				const destination =
-					navActive && navDestRef.current ? navDestRef.current : coords;
-				const routes = await getRoutes(
-					lastPosRef.current,
-					destination,
-					provider,
-					stops.map(stop => stop.coords),
-					navActive ? navBuildingRef.current ?? undefined : buildingCoords,
-					{ avoid: routePreferences },
-				);
-				const route = routes[0];
-				if (request !== routeRequest.current) return false;
-				if (!route.maneuvers.length)
-					throw new Error("No drivable route was found.");
-				drawRoute(route.coords, route.congestion);
-				const summary = summarizeManeuvers(route.maneuvers);
-				setPendingDest({
-					coords,
-					buildingCoords,
-					placeName,
-					details,
-					...summary,
-					action: navActive ? "stop" : "destination",
-					route,
-					routes,
-					stops,
-					autoStart,
-					resumed,
-				});
-				return true;
-			} finally {
-				if (request === routeRequest.current) { setRouteBusy(false); setSelectingBuilding(null); }
-			}
-		},
-		[isDriving, navActive, provider, drawRoute, showOverview, routePreferences],
-	);
+	/** Works out the route to a place and shows it, to be accepted or not. False when something else was chosen (or the trip ended) meanwhile. */
+	const handleSearchSelect = async (coords: [number, number], placeName: string, buildingCoords = coords, details?: PlaceDetails, { autoStart = false, via = [], resumed = false, quiet = false, about, sent }: SearchOptions = {}): Promise<boolean> => {
+		// A passenger can search and choose a destination while the car is moving.
+		const request = previews.start(quiet);
+		if (!quiet) { setSelectingBuilding(buildingCoords); setRouteError(null); }
+		const from = lastPosRef.current;
+		const chosen: TripStop = { coords, name: placeName, building: buildingCoords };
+		const added = [...via, chosen];
+		const stops = navActive ? [...navStopsRef.current, ...added] : via;
+		const end = navActive && navDestRef.current ? navDestRef.current : coords;
+		const now = guidanceNow.current;
+		const left = navActive ? remainingTrip(now.maneuvers, now.currentStep, now.distanceToNextM, now.timeToNextS) : undefined;
+		// The name of a spot on the map, the opening hours and the photo are looked up beside the route, never before it.
+		const token = process.env.MAPBOX_TOKEN;
+		const found = about ?? Promise.resolve({ placeName: undefined, details });
+		const more = found.then(place => place.details?.mapboxId && token ? fullPlaceDetails(place.details, token) : place.details);
+		const fillIn = (place: { placeName?: string; details?: PlaceDetails }) => {
+			const preview = pendingDestRef.current;
+			if (preview?.coords === coords) showPreview({ ...preview, placeName: place.placeName ?? preview.placeName, details: place.details ?? preview.details });
+			if (!place.placeName) return;
+			chosen.name = place.placeName;
+			// Already on the way there.
+			if (navDestRef.current === coords) navDestNameRef.current = place.placeName;
+			else if (navStopsRef.current.includes(chosen)) setStops([...navStopsRef.current]);
+			else return;
+			keepTrip();
+		};
+		try {
+			const routes = await getRoutes(from, end, provider, stops.map(stop => stop.coords), navActive ? navBuildingRef.current ?? undefined : buildingCoords, fromHere());
+			if (!request.current()) return false;
+			const route = routes[0];
+			if (!route.maneuvers.length) throw new Error("No drivable route was found.");
+			// The route kept from before the car was switched off is already on screen, and knows more than one worked out without signal.
+			if (route.offline && resumed && pendingDestRef.current?.resumed) return true;
+			drawRoute(route.coords, route.congestion);
+			showPreview({ coords, buildingCoords, placeName, details, ...summarizeManeuvers(route.maneuvers), action: navActive ? "stop" : "destination", route, routes, stops, added, sent, from, end, left, autoStart, resumed });
+			void found.then(fillIn);
+			void more.then(full => fillIn({ details: full }));
+			return true;
+		} catch (cause) {
+			// Nobody is waiting for this one any more.
+			if (!request.current()) return false;
+			throw cause;
+		} finally {
+			request.done();
+		}
+	};
+	// For the map's tap handlers, which would otherwise be taken off and put back at every fix, ending a press that is being held.
+	const handleSearchSelectRef = useRef(handleSearchSelect);
+	handleSearchSelectRef.current = handleSearchSelect;
+	const chooseRouteRef = useRef<(coords: [number, number][]) => void>(() => {});
+	chooseRouteRef.current = (coords) => {
+		const route = pendingDest?.routes.find(item => item.coords === coords);
+		if (!pendingDest || !route) return;
+		// Choosing one stops the countdown, as it does on the card.
+		showPreview({ ...pendingDest, route, ...summarizeManeuvers(route.maneuvers), autoStart: false });
+		drawRoute(route.coords, route.congestion);
+	};
 
 	useEffect(() => {
 		const map = mapRef.current;
@@ -955,8 +1034,6 @@ export default function App() {
 
 		// Shared by a tap (parked) and a press-and-hold (also while navigating).
 		const pickLocation = async (lngLat: mapboxgl.LngLat, point: mapboxgl.Point) => {
-			if (destinationClickInFlightRef.current) return;
-			destinationClickInFlightRef.current = true;
 			try {
 				const coords: [number, number] = [lngLat.lng, lngLat.lat];
 				const features = map.queryRenderedFeatures([
@@ -965,16 +1042,16 @@ export default function App() {
 				]);
 				const poi = map.queryRenderedFeatures([[point.x - 18, point.y - 18], [point.x + 18, point.y + 18]], { target: { featuresetId: "poi", importId: "basemap" } }).find(feature => typeof feature.properties?.name === "string" && feature.geometry.type === "Point");
 				const selected = poi && poi.geometry.type === "Point" ? { coords: poi.geometry.coordinates as [number, number], placeName: String(poi.properties.name) } : destinationFromFeatures(features, coords);
-				const lookup = await reverseGeocodeDestination(selected?.coords ?? coords, selected?.placeName);
-				const samePlace = !selected || sameBusinessName(lookup.placeName, selected.placeName);
-				const destination = selected ? { ...selected, placeName: samePlace ? lookup.placeName : selected.placeName } : lookup;
-				await handleSearchSelect(destination.coords, destination.placeName, coords, samePlace ? lookup.details : undefined);
+				const place = selected?.coords ?? coords;
+				const about = reverseGeocodeDestination(place, selected?.placeName).then(lookup => {
+					const samePlace = !selected || sameBusinessName(lookup.placeName, selected.placeName);
+					return samePlace ? { placeName: lookup.placeName, details: lookup.details } : {};
+				});
+				await handleSearchSelectRef.current(place, selected?.placeName ?? "Dropped pin", coords, undefined, { about });
 			} catch (cause) {
 				setRouteError(
 					cause instanceof Error ? cause.message : "Could not calculate route.",
 				);
-			} finally {
-				destinationClickInFlightRef.current = false;
 			}
 		};
 
@@ -994,6 +1071,8 @@ export default function App() {
 			if (menuRef.current.open) { menuRef.current.close(); return; }
 			if (isDriving || Date.now() < ignoreClickUntil) return;
 			if (!onUsableMap(event.point)) return;
+			const tapped = alternativeAt(event.point);
+			if (tapped) { chooseRouteRef.current(tapped); return; }
 			// With the travel heat map showing, a tap on one of its roads asks what has played there.
 			const { x, y } = event.point;
 			if (map.getLayer(HEATMAP_LAYER_ID) && map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers: [HEATMAP_LAYER_ID] }).length) {
@@ -1047,7 +1126,7 @@ export default function App() {
 			for (const end of ["mouseup", "touchend", "touchcancel", "dragstart"] as const)
 				map.off(end, cancelHold);
 		};
-	}, [handleSearchSelect, mapLoaded, mapRef, isDriving, navActive]);
+	}, [mapLoaded, mapRef, isDriving, navActive]);
 
 	// Fit the route preview once the confirmation card is on screen, so the
 	// route fills the space actually left between the cards and the dock.
@@ -1086,81 +1165,165 @@ export default function App() {
 	const tripName = useTripNames(drives.trips, savedPlaces, favourites, process.env.MAPBOX_TOKEN);
 	useStatsSync(drives.loaded && !inService, () => {
 		const open = drives.openTrip();
-		return carStats(activeProfile.name, withOpenTrip(drives.trips, open), explore.stats, pacman.stats, Date.now(), family, tripName, open?.id);
+		// The phone says when the car will show what is sent to it, and a car on an older version waits for the trip to end.
+		return { ...carStats(activeProfile.name, withOpenTrip(drives.trips, open), explore.stats, pacman.stats, Date.now(), family, tripName, open?.id, drives.earlier), offersOnTrip: true };
 	});
 	// Only a real position (or the preview's), never a guess.
 	useLocationSync(() => gpsStatus === "fix" || previewMode ? { lng: lastPosRef.current[0], lat: lastPosRef.current[1], heading: lastBearingRef.current } : null);
 	useFogSync(() => inService ? null : explore.fogVersion(), explore.fogMap);
-	// A destination sent from the phone is offered once the car knows where it is and nothing else is going on.
-	useRemoteDestination(
-		mapLoaded && (gpsStatus === "fix" || previewMode) && !navActive && !pendingDest && !routeBusy && !selectingBuilding && openPanel === null,
-		async ({ coords, name, stops }) => {
-			setArrivedAt(null);
-			return handleSearchSelect(coords, name, coords, undefined, true, stops);
-		},
-	);
 	// A trip that was under way when the car was switched off is offered again, and starts by itself unless cancelled. It waits for a
-	// real position, and a failed route request (no network yet) is tried again. Doing anything else with destinations first drops it.
-	const tripToResume = useRef(readTrip());
-	const [resumeAttempt, setResumeAttempt] = useState(0);
+	// real position. Doing anything else with destinations first drops it.
+	const tripToResume = useRef(tripAtStart());
+	// With no route to be had yet (no network), a card says what is being waited for, and it is tried again quietly.
+	const [waitingTrip, setWaitingTrip] = useState<{ trip: SavedTrip } | null>(null);
+	// The route it was on, which carries on where the car is still beside it, signal or not.
+	const savedRoute = useRef<SavedRoute | null>(null);
+	const [routeRead, setRouteRead] = useState(!tripToResume.current);
+	useEffect(() => { if (!routeRead) void readRouteFile().then(text => { savedRoute.current = parseRoute(text); setRouteRead(true); }); }, []);
+	// A destination sent from the phone is offered once the car knows where it is and nothing else is going on. During a trip it goes on a
+	// small card, and only becomes a stop once the driver has seen the detour and tapped Add stop.
+	const phonePlace = useRemoteDestination({
+		ready: mapLoaded && (gpsStatus === "fix" || previewMode) && !navActive && !pendingDest && !routeBusy && !selectingBuilding && openPanel === null && !tripToResume.current && !waitingTrip,
+		onTrip: navActive,
+		offer: async ({ id, coords, name, stops }, { autoStart, quiet }) => {
+			if (!quiet) setArrivedAt(null);
+			try {
+				return await handleSearchSelect(coords, name, coords, undefined, { autoStart, via: stops, sent: id, quiet });
+			} catch (cause) {
+				if (noRoadThere(cause)) setRouteError(`Could not get to ${shortName(name)}. No drivable route was found.`);
+				throw cause;
+			}
+		},
+	});
+	function addSentPlace({ id, coords, name, stops }: RemoteDestination) {
+		setOpenPanel(null);
+		handleSearchSelect(coords, name, coords, undefined, { via: stops, sent: id }).catch(cause => setRouteError(cause instanceof Error ? cause.message : "Could not calculate route."));
+	}
+	async function resumeTrip(trip: SavedTrip, quiet: boolean) {
+		// Switched off on arrival: there is nothing left to drive.
+		if (!trip.stops.length && distanceKm(lastPosRef.current, trip.coords) < 0.15) {
+			recordFrequentPlace(trip.name, trip.coords, trip.buildingCoords);
+			setWaitingTrip(null);
+			forgetTrip();
+			return;
+		}
+		const from = lastPosRef.current;
+		const route = savedRoute.current && pickUpRoute(savedRoute.current, trip, from, lastBearingRef.current);
+		if (route) {
+			drawRoute(route.coords, route.congestion);
+			showPreview({ coords: trip.coords, buildingCoords: trip.buildingCoords, placeName: trip.name, ...summarizeManeuvers(route.maneuvers), action: "destination", route, routes: [route], stops: trip.stops, added: [], from, end: trip.coords, autoStart: true, resumed: true });
+		}
+		try {
+			// With the kept route on screen this is only to have today's traffic, if it comes before setting off.
+			await handleSearchSelect(trip.coords, trip.name, trip.buildingCoords, undefined, { autoStart: true, via: trip.stops, resumed: true, quiet: quiet || !!route });
+		} catch (cause) {
+			if (route) return;
+			if (!noRoadThere(cause)) { setWaitingTrip({ trip }); return; }
+			setWaitingTrip(null);
+			setRouteError(`Could not carry on to ${shortName(trip.name)}. No drivable route was found.`);
+		}
+	}
+	const chosenElsewhere = navActive || !!pendingDest || routeBusy || !!selectingBuilding;
 	useEffect(() => {
 		const trip = tripToResume.current;
 		if (!trip) return;
-		if (navActive || pendingDest || routeBusy || selectingBuilding) { tripToResume.current = null; return; }
-		if (!mapLoaded || !(gpsStatus === "fix" || previewMode)) return;
-		// Switched off on arrival: there is nothing left to drive.
-		if (!trip.stops.length && distanceKm(lastPosRef.current, trip.coords) < 0.15) { tripToResume.current = null; forgetTrip(); return; }
+		if (chosenElsewhere) { tripToResume.current = null; return; }
+		// Not for the whole map: with no signal that may never come, and the route is drawn when it does.
+		// Its countdown must not run behind the opening picture, where it can be neither seen nor stopped.
+		if (!splashGone || !carReady || !routeRead || !(gpsStatus === "fix" || previewMode)) return;
 		tripToResume.current = null;
-		let retry: number | undefined;
-		handleSearchSelect(trip.coords, trip.name, trip.buildingCoords, undefined, true, trip.stops, true).catch(() => {
-			retry = window.setTimeout(() => { tripToResume.current = trip; setResumeAttempt(n => n + 1); }, 10000);
-		});
-	}, [mapLoaded, gpsStatus, previewMode, navActive, pendingDest, routeBusy, selectingBuilding, resumeAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
+		void resumeTrip(trip, false);
+	}, [splashGone, carReady, routeRead, gpsStatus, previewMode, chosenElsewhere]);
+	useEffect(() => {
+		if (!waitingTrip) return;
+		if (chosenElsewhere) { setWaitingTrip(null); return; }
+		// Not while somebody is typing another destination: this one would start in the middle of it.
+		if (openPanel === "search") return;
+		const again = () => { stop(); void resumeTrip(waitingTrip.trip, true); };
+		const timer = window.setTimeout(again, 10000);
+		window.addEventListener("online", again);
+		const stop = () => { window.clearTimeout(timer); window.removeEventListener("online", again); };
+		return stop;
+	}, [waitingTrip, chosenElsewhere, openPanel]);
+	function cancelWaitingTrip() {
+		previews.cancel();
+		forgetTrip();
+		setWaitingTrip(null);
+	}
 	function handleSetPlace(slot: PlaceTarget) {
 		setPlaceSlot(slot);
 		setOpenPanel("search");
 	}
 
-	async function handleConfirmNav() {
+	/** Drives this route, with these stops still to come, and keeps the trip in case the car is switched off. */
+	function setOff(route: NormalizedRoute, stops: TripStop[]) {
+		setStops(stops);
+		setStopDraft(null);
+		startOnRoute(route);
+		keepTrip();
+	}
+
+	function handleConfirmNav() {
 		if (!pendingDest) return;
-		// Carrying on with a trip is not another visit to the place.
-		if (!pendingDest.resumed) recordFrequentPlace(pendingDest.placeName, pendingDest.coords, pendingDest.buildingCoords);
-		stopSimulation();
-		applyRoute(pendingDest.route);
-		setActiveRoute(pendingDest.route);
-		setRoutePosition(0);
-		if (pendingDest.action === "destination") {
+		const { action, route, from, added, sent } = pendingDest;
+		// Something else being looked up is not wanted now.
+		previews.cancel();
+		showPreview(null);
+		setOpenPanel(null);
+		setNavToolsOpen(false);
+		const fits = routeStillFits(route, pendingDest.stops.length, from, lastPosRef.current, lastSpeedRef.current, lastBearingRef.current);
+		if (action === "stop") {
+			// A stop reached while the preview was on screen is not put back, and the order may have been changed under it.
+			const stops = [...navStopsRef.current, ...added];
+			const sameTrip = pendingDest.end === navDestRef.current && stops.length === pendingDest.stops.length && stops.every((stop, index) => stop === pendingDest.stops[index]);
+			if (!fits || !sameTrip) { void addStopFromHere(stops, sameTrip ? route : null, sent); return; }
+			stopSimulation();
+			setOff(route, stops);
+			if (sent) phonePlace.settle(sent);
+		} else {
+			stopSimulation();
 			navDestRef.current = pendingDest.coords;
 			navBuildingRef.current = pendingDest.buildingCoords;
 			navDestNameRef.current = pendingDest.placeName;
+			setArrivedAt(null);
+			setReached(null);
+			setNavActive(true);
+			setOff(route, pendingDest.stops);
+			if (sent) phonePlace.settle(sent);
+			// The car has been driving away from where this route starts.
+			if (!fits) void handleOffRoute({ first: false });
 		}
-		setArrivedAt(null);
-		setTrafficStale(false);
-		trafficMisses.current = 0;
-		setNearRouteEnd(false);
-		// A stop reached while the preview was on screen is not put back.
-		const stops = pendingDest.action === "stop" ? pendingDest.stops.filter(stop => stop !== reached?.stop) : pendingDest.stops;
-		setStops(stops);
-		setStopDraft(null);
-		if (pendingDest.action === "destination") setReached(null);
-		if (navDestRef.current) saveTrip({ coords: navDestRef.current, buildingCoords: navBuildingRef.current ?? navDestRef.current, name: navDestNameRef.current ?? "your destination", stops });
-		setPendingDest(null);
-		setNavActive(true);
-		setNavToolsOpen(false);
-		setOpenPanel(null);
-		resetNavigation();
-		startRoute();
-		simIndexRef.current = 0;
-		resumeFollowing();
 		if (previewMode && gpsStatus !== "fix") startSimulation(provider);
+	}
+
+	/**
+	 * Adds a stop when the route shown for it no longer starts where the car is: asks for one that does, and stays on the old route until
+	 * it comes. The stop goes on the trip together with the route that visits it, never before. With no answer, the route shown (if it is
+	 * still for the same trip) is taken after all: it goes by the stop, and leaving it asks for another.
+	 */
+	async function addStopFromHere(stops: TripStop[], shown: NormalizedRoute | null, sent?: string) {
+		if (!navDestRef.current) return;
+		const change = stopChanges.start();
+		reroutes.cancel();
+		drawRoute(coordsRef.current, activeRoute?.congestion);
+		resumeFollowing();
+		const before = navStopsRef.current;
+		let route = shown;
+		try { route = await routeFromHere(navDestRef.current, stops, navBuildingRef.current ?? undefined); } catch { /* The one shown will have to do. */ }
+		if (!change.current()) return;
+		change.done();
+		if (route) {
+			setOff(route, withoutReached(stops, before, navStopsRef.current));
+			if (sent) phonePlace.settle(sent);
+		} else setRouteError("Could not add the stop. Keeping your current route.");
 	}
 
 	function handleCancelSearch() {
 		if (pendingDest?.resumed) forgetTrip();
-		routeRequest.current++;
-		setSelectingBuilding(null);
-		setPendingDest(null);
-		setRouteBusy(false);
+		// During a trip its card comes back instead, with Later and Dismiss.
+		if (pendingDest?.sent && !navActive) phonePlace.settle(pendingDest.sent);
+		previews.cancel();
+		showPreview(null);
 		if (navActive) {
 			drawRoute(coordsRef.current, activeRoute?.congestion);
 			resumeFollowing();
@@ -1171,56 +1334,55 @@ export default function App() {
 	}
 
 	// ── Changing the order of the stops ────────────────────────────────────────
+	/** The stops still to come, and the destination last. */
+	const placesToCome = (end: [number, number]): TripStop[] => [...navStopsRef.current, { coords: end, name: navDestNameRef.current ?? "your destination", building: navBuildingRef.current ?? undefined }];
 	function openStops() {
 		if (!navDestRef.current) return;
 		setOpenPanel(null);
 		setReached(null);
-		setStopDraft([...navStopsRef.current, { coords: navDestRef.current, name: navDestNameRef.current ?? "your destination", building: navBuildingRef.current ?? undefined }]);
+		setStopDraft(placesToCome(navDestRef.current));
 	}
 	function closeStops() {
 		setStopDraft(null);
 		resumeFollowing();
 	}
-	async function applyStops() {
-		if (!stopDraft?.length) return;
-		const stops = stopDraft.slice(0, -1);
-		const end = stopDraft[stopDraft.length - 1];
-		const request = ++routeRequest.current;
-		applyingStopsRef.current = true;
-		setRouteBusy(true);
+	function skipStop() {
+		if (navDestRef.current && navStopsRef.current[0] === passedStop) void changeStops(placesToCome(navDestRef.current).slice(1));
+	}
+	/** Drives from here by way of these places instead, the destination last. */
+	async function changeStops(places: TripStop[]) {
+		if (!places.length) return;
+		const stops = places.slice(0, -1);
+		const end = places[places.length - 1];
+		const before = navStopsRef.current;
+		const change = stopChanges.start();
+		reroutes.cancel();
 		setRouteError(null);
 		try {
-			const route = await getRoute(lastPosRef.current, end.coords, provider, stops.map(stop => stop.coords), end.building,
-				{ avoid: routePreferences, speedMs: lastSpeedRef.current, headingDeg: lastSpeedRef.current > 2 ? lastBearingRef.current : undefined });
-			if (request !== routeRequest.current || !navDestRef.current) return;
-			if (route.coords.length < 2 || !route.maneuvers.length) throw new Error("No drivable route was found.");
+			const route = await routeFromHere(end.coords, stops, end.building);
+			if (!change.current() || !navDestRef.current) return;
 			navDestRef.current = end.coords;
 			navBuildingRef.current = end.building ?? end.coords;
 			navDestNameRef.current = end.name;
-			setStops(stops);
-			saveTrip({ coords: end.coords, buildingCoords: end.building ?? end.coords, name: end.name, stops });
-			applyRoute(route);
-			setActiveRoute(route);
-			setRoutePosition(0);
-			setNearRouteEnd(false);
-			setFasterOffer(null);
-			simIndexRef.current = 0;
-			resetNavigation();
-			startRoute();
-			closeStops();
+			setOff(route, withoutReached(stops, before, navStopsRef.current));
 		} catch {
-			if (request === routeRequest.current) setRouteError("Could not change the stops. Keeping your current route.");
+			if (change.current()) setRouteError("Could not change the stops. Keeping your current route.");
 		} finally {
-			applyingStopsRef.current = false;
-			if (request === routeRequest.current) setRouteBusy(false);
+			change.done();
 		}
 	}
 
-	const handleEndNavigation = useCallback(() => {
+	const handleEndNavigation = useCallback((arrived: boolean) => {
+		// A visit counts once the car is there (or was parked nearby and the route ended by hand), not when the route is started.
+		const end = navDestRef.current;
+		if (end && (arrived || distanceKm(lastPosRef.current, end) < 0.5)) recordFrequentPlace(navDestNameRef.current ?? "", end, navBuildingRef.current ?? undefined);
 		forgetTrip();
-		setSelectingBuilding(null);
+		// Nothing still being worked out is for a trip that is over.
+		previews.cancel();
+		stopChanges.cancel();
+		reroutes.cancel();
+		setRouteError(null);
 		setActiveRoute(null);
-		routeRequest.current++;
 		stopSimulation();
 		resetNavigation();
 		endRoute();
@@ -1231,14 +1393,12 @@ export default function App() {
 		}
 		setNavActive(false);
 		setNavToolsOpen(false);
-		setIsRerouting(false);
-		setPendingDest(null);
+		showPreview(null);
 		simIndexRef.current = 0;
 		navDestRef.current = null;
 		navDestNameRef.current = null;
 		setNearRouteEnd(false);
 		setTrafficStale(false);
-		trafficMisses.current = 0;
 		setStops([]);
 		setStopDraft(null);
 		setReached(null);
@@ -1263,9 +1423,8 @@ export default function App() {
 	useEffect(() => {
 		if (!navActive || maneuvers.length < 2) return;
 		const last = maneuvers.length - 1;
-		// "Near the end" uses the raw position as well as the smoothed, map-matched
-		// distance, because smoothing can leave the latter a few car lengths short
-		// once position updates stop.
+		// "Near the end" is judged by straight-line distance as well as by the
+		// distance along the route.
 		const arrived =
 			currentStep >= last ||
 			(currentStep === last - 1 &&
@@ -1273,7 +1432,7 @@ export default function App() {
 		if (!arrived) return;
 		const name = navDestNameRef.current;
 		guidance.finish(`You have arrived${name ? ` at ${name.split(",")[0]}` : ""}.`);
-		handleEndNavigation();
+		handleEndNavigation(true);
 		setArrivedAt(name ?? "your destination");
 	}, [currentStep, distanceToNextM, nearRouteEnd, maneuvers.length, navActive, handleEndNavigation]);
 	useEffect(() => {
@@ -1352,11 +1511,18 @@ export default function App() {
 
 	// One banner at a time, most urgent first. A closure on the route always shows; otherwise nothing
 	// competes with a turn that is close, and a faster-route offer waits until the road is clear.
-	const bannerRoom = navActive && !pendingDest && !stopsOpen && openPanel !== "search";
+	const searching = openPanel === "search";
+	const bannerRoom = navActive && !pendingDest && !stopsOpen;
 	const turnClose = distanceToNextM != null && distanceToNextM <= 300;
 	const urgentAlert = routeAlerts.some(alert => alert.severity === "error");
-	const showFasterOffer = bannerRoom && !!fasterOffer && !turnClose && !urgentAlert;
-	const showAlertBanner = bannerRoom && routeAlerts.length > 0 && (urgentAlert || !turnClose) && !showFasterOffer;
+	const showFasterOffer = bannerRoom && !searching && !!fasterOffer && !turnClose && !urgentAlert;
+	// Not while its stop is being added: a second tap would add it twice.
+	const sentPlace = bannerRoom && !searching && !changingStops ? phonePlace.card : null;
+	const showAlertBanner = bannerRoom && routeAlerts.length > 0 && (urgentAlert || (!turnClose && !searching)) && !showFasterOffer;
+
+	// Made again only when it changes: a new one at every fix would redraw the whole dock it sits on.
+	const { readAloud } = guidance;
+	const messageCard = useMemo(() => !inService && !phoneOpen ? <MessageCard quiet={isDriving} onRead={readAloud} onOpenList={openPhone} /> : undefined, [inService, phoneOpen, isDriving, readAloud, openPhone]);
 
 	return (
 		<Box
@@ -1383,6 +1549,8 @@ export default function App() {
 						"& > *": { pointerEvents: "auto" },
 						zIndex: 10,
 						display: "grid",
+						// As wide as the screen allows and no wider, however long a name on one of the cards is.
+						gridTemplateColumns: "minmax(0, 1fr)",
 						gap: 2,
 					}}
 				>
@@ -1394,6 +1562,8 @@ export default function App() {
 							gpsStatus={gpsStatus}
 							estimating={estimating}
 							previewMode={previewMode}
+							driving={navActive || isDriving}
+							noteSlot={updateNoteSlot}
 							onProfile={inService ? noop : openProfiles}
 							// The Messages button sits in the map buttons; while navigating those are tucked away, so the status bar has one.
 							onPhone={inService || !(navActive && !navToolsOpen) ? undefined : togglePhone}
@@ -1401,6 +1571,7 @@ export default function App() {
 						{!inService && <PhoneNotificationsPanel open={phoneOpen} onClose={closePhone} quiet={isDriving} onRead={guidance.readAloud} />}
 						{!inService && <ProfileSwitcher open={profilesOpen} onClose={closeProfiles} lockSwitch={navActive || isDriving} lockEdit={isDriving} />}
 					</Box>}
+					<Box ref={setUpdateNoteSlot} sx={{ order: navActive ? 2 : 0, "&:empty": { display: "none" } }} />
 					{/* Floats over the map just below the top bar, so nothing else moves when a discovery is announced. */}
 					<Box sx={{ position: "absolute", top: "100%", left: insetLeft, right: insetRight, pointerEvents: "none" }}>
 						{/* Service mode and the WOF reminders float over the map under the buttons, so nothing moves when they show. */}
@@ -1436,7 +1607,7 @@ export default function App() {
 					gamesPanel={<GameModesPanel mode={gameMode} onModeChange={setGameMode} panels={{ fog: <ExplorePanel stats={explore.stats} home={savedPlaces.home?.coords} shareAround={explore.shareAround} onReset={explore.reset} isDriving={isDriving} />, pacman: <PacmanPanel stats={pacman.stats} regrow={pacmanRegrow} onRegrowChange={setPacmanRegrow} ghosts={pacmanGhosts} onGhostsChange={setPacmanGhosts} sound={pacmanSound} onSoundChange={setPacmanSound} onReset={pacman.reset} isDriving={isDriving} playing={gameMode === "pacman"} />, ghost: <GhostPanel trips={drives.trips} playing={gameMode === "ghost"} /> }} />}
 					settingsLocked={inService}
 					servicePanel={<ServicePanel reminders={serviceReminders} isDriving={isDriving || navActive} onStarted={() => setOpenPanel(null)} />}
-					tripsPanel={<TripsPanel trips={drives.trips} loaded={drives.loaded} onReset={drives.reset} isDriving={isDriving} showScore={smoothHud} onShowScoreChange={setSmoothHud} />}
+					tripsPanel={<TripsPanel trips={drives.trips} earlier={drives.earlier} loaded={drives.loaded} onReset={drives.reset} isDriving={isDriving} showScore={smoothHud} onShowScoreChange={setSmoothHud} />}
 					// The rest of the route, for searching along it: copied only while Add stop is open, not on every GPS fix.
 					route={navActive && openPanel === "search" ? coordsRef.current.slice(Math.max(0, routePosition - 1)) : undefined}
 					routePreferences={routePreferences}
@@ -1463,7 +1634,8 @@ export default function App() {
 									else setSavedPlaces(savePlace(placeSlot, placeName, coords, buildingCoords));
 									setOpenPanel("settings");
 								}
-							: async (...args: Parameters<typeof handleSearchSelect>) => { await handleSearchSelect(...args); }
+							// The search stays open with the message, rather than closing as if the place had been taken.
+								: async (coords, placeName, buildingCoords, details) => { if (!await handleSearchSelect(coords, placeName, buildingCoords, details)) throw new Error("The route was interrupted. Try again."); }
 					}
 					searchTitle={placeSlot ? (placeSlot === "home" ? "Set Home address" : placeSlot === "work" ? "Set Work address" : "Add a favourite") : undefined}
 					onSetPlace={navActive ? undefined : handleSetPlace}
@@ -1488,17 +1660,12 @@ export default function App() {
 					dockSide={dockSide}
 					onDockSideChange={setDockSide}
 					onHazardAlertsChange={setHazardAlerts}
-					voiceStatus={voiceStatus}
 					voiceEngine={guidance.engine}
 					onVoiceEngineChange={guidance.setEngine}
 					onTestVoice={guidance.test}
 					onTestAlert={guidance.testAlert}
 					onTestMessage={guidance.testMessage}
-					onCancelRouting={() => {
-						routeRequest.current++;
-						setSelectingBuilding(null);
-						setRouteBusy(false);
-					}}
+					onCancelRouting={() => previews.cancel()}
 					onLocate={handleLocate}
 					isNavActive={navActive}
 					provider={provider}
@@ -1509,22 +1676,23 @@ export default function App() {
 				/>
 					</Box>}
 
-					{(routeBusy || isRerouting) && (
+					{(routeBusy || changingStops || (isRerouting && !rerouteFailed)) && (
 						<Alert severity="info" sx={{ fontSize: 28, order: 2 }}>
 							Calculating route...
 						</Alert>
 					)}
 					{showFasterOffer && fasterOffer && <Box sx={{ order: 2 }}><FasterRouteOffer savedSeconds={fasterOffer.savedSeconds} arrival={new Date(Date.now() + routeSeconds(fasterOffer.route) * 1000).toLocaleTimeString("en-NZ", { hour: "numeric", minute: "2-digit" })} onSwitch={handleSwitchFaster} onKeep={handleKeepRoute} disabled={isRerouting} /></Box>}
-					{showAlertBanner && <Box sx={{ order: 2 }}><RouteAlerts alerts={routeAlerts.slice(0, 1)} /></Box>}
-					{routeError && (
-						<Alert
-							severity="error"
-							onClose={() => setRouteError(null)}
-							sx={{ fontSize: 26, order: 2 }}
-						>
-							{routeError}
-						</Alert>
-					)}
+					{/* The search sheet drops down over everything below the buttons, so while it is open a closure goes above them. */}
+					{showAlertBanner && <Box sx={{ order: searching ? 0 : 2 }}><RouteAlerts alerts={routeAlerts.slice(0, 1)} onDismiss={id => setDismissedAlerts(ids => new Set(ids).add(id))} /></Box>}
+					{sentPlace && <Box sx={{ order: 2 }}><SentPlaceCard name={sentPlace.name} onAdd={() => addSentPlace(sentPlace)} onLater={() => phonePlace.later(sentPlace)} onDismiss={() => phonePlace.settle(sentPlace.id)} disabled={routeBusy} /></Box>}
+					{loadProblems.map((text) => <Box key={text} sx={{ order: 2 }}><QuietNotice action={<DriveButton color="inherit" aria-label="Dismiss" onClick={() => setSeenProblems((seen) => [...seen, text])} sx={{ minWidth: 76, minHeight: 76, p: 0 }}><CloseRounded /></DriveButton>}><Box component="span" sx={{ fontSize: 24 }}>{text}</Box></QuietNotice></Box>)}
+					{navActive && !guidance.muted && guidance.silent && <Box sx={{ order: 2 }}><QuietNotice><Box component="span" sx={{ fontSize: 26 }}>No spoken directions: {guidance.silent}</Box></QuietNotice></Box>}
+					{navActive && rerouteFailed && <Box sx={{ order: 2 }}><QuietNotice><Box component="span" sx={{ fontSize: 26 }}>No new route yet. It will update when there is signal.</Box></QuietNotice></Box>}
+					{routeError && <Box sx={{ order: 2 }}>
+						<QuietNotice action={<DriveButton color="inherit" aria-label="Dismiss" onClick={() => setRouteError(null)} sx={{ minWidth: 76, minHeight: 76, p: 0 }}><CloseRounded /></DriveButton>}>
+							<Box component="span" role="alert" sx={{ fontSize: 26 }}>{routeError}</Box>
+						</QuietNotice>
+					</Box>}
 				<Box
 					sx={{
 						position: "relative",
@@ -1543,10 +1711,9 @@ export default function App() {
 							onChoose={(index) => {
 								const route = pendingDest.routes[index];
 								if (!route || isDriving) return;
-								setPendingDest({ ...pendingDest, route, ...summarizeManeuvers(route.maneuvers) });
-								drawRoute(route.coords, route.congestion);
+								chooseRouteRef.current(route.coords);
 							}}
-							detour={pendingDest.action === "stop" ? detourLabel(pendingDest.route.maneuvers, maneuvers.slice(currentStep)) : undefined}
+							detour={pendingDest.left && detourLabel(pendingDest.route.maneuvers, pendingDest.left)}
 							etaSeconds={secondsToPlace(pendingDest.route, pendingDest.action, pendingDest.stops.length)}
 							duration={pendingDest.duration}
 							distance={pendingDest.distance}
@@ -1555,24 +1722,28 @@ export default function App() {
 							}
 							onConfirm={handleConfirmNav}
 							onCancel={handleCancelSearch}
-							disabled={false}
+							disabled={changingStops}
 							autoConfirmSeconds={pendingDest.autoStart ? 10 : undefined}
 						/>
 					) : navActive && stopDraft ? (
-						<StopsEditor places={stopDraft} changed={stopsChanged} busy={routeBusy} onChange={setStopDraft} onCancel={closeStops} onApply={() => void applyStops()} />
+						<StopsEditor places={stopDraft} changed={stopsChanged} busy={routeBusy || changingStops} onChange={setStopDraft} onCancel={closeStops} onApply={() => void changeStops(stopDraft)} />
 					) : navActive ? (
-						<Box sx={{ display: "grid", gap: 1 }}>
+						<Box sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 1 }}>
 						{reached ? <ReachedStopCard name={reached.stop.name} next={navStops[0]?.name ?? navDestNameRef.current ?? "your destination"} onDone={() => setReached(null)} />
-							: toNextStop && <NextStopCard name={navStops[0].name} km={toNextStop.km} seconds={toNextStop.seconds} total={navStops.length} onOpen={openStops} />}
+							: toNextStop && <NextStopCard name={navStops[0].name} km={toNextStop.km} seconds={toNextStop.seconds} total={navStops.length} onOpen={openStops} onSkip={passedStop === navStops[0] ? skipStop : undefined} busy={routeBusy || changingStops} />}
 						<TripInfoCard
 							maneuvers={maneuvers}
 							currentStep={currentStep}
 							distanceToNextM={distanceToNextM}
 							timeToNextS={timeToNextS}
 							toolsOpen={navToolsOpen}
-                            onToggleTools={() => setNavToolsOpen(value => !value)}
+                            onToggleTools={() => {
+								// The search drops down from the options, so it goes away with them, and the keyboard with it.
+								if (navToolsOpen) setOpenPanel(panel => panel === "media" ? panel : null);
+								setNavToolsOpen(!navToolsOpen);
+							}}
                             onLocate={handleLocate}
-                            onEndNav={handleEndNavigation}
+                            onEndNav={() => handleEndNavigation(false)}
 							isDriving={isDriving}
 							muted={guidance.muted}
 							onToggleMute={guidance.toggleMute}
@@ -1591,6 +1762,15 @@ export default function App() {
 							</Box>
 							<DriveButton variant="contained" onClick={() => setArrivedAt(null)}>Done</DriveButton>
 						</Box>
+					) : waitingTrip ? (
+						<Box role="status" sx={{ bgcolor: "background.paper", borderRadius: 3, border: "1px solid", borderColor: "divider", p: 2, display: "flex", alignItems: "center", gap: 2 }}>
+							<FlagRounded color="primary" sx={{ fontSize: 56, flexShrink: 0 }} />
+							<Box sx={{ flex: 1, minWidth: 0 }}>
+								<Typography noWrap sx={{ fontSize: 34, fontWeight: 800 }}>Carry on to {shortName(waitingTrip.trip.name)}</Typography>
+								<Typography noWrap sx={{ fontSize: 26, color: "text.secondary" }}>Waiting for signal</Typography>
+							</Box>
+							<DriveButton color="inherit" variant="outlined" onClick={cancelWaitingTrip}>Cancel</DriveButton>
+						</Box>
 					) : null}
 				</Box>
 				</Box>
@@ -1608,7 +1788,7 @@ export default function App() {
 
 			</Box>
 			<RoadSongs songs={roadSongs} onClose={closeRoadSongs} />
-			<CarControls key={accountEpoch} navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={!inService && !phoneOpen ? <MessageCard quiet={isDriving} onRead={guidance.readAloud} onOpenList={openPhone} /> : undefined} />
+			<CarControls key={accountEpoch} navigating={navActive} clear={clearView} overlay={showSpeed ? speedOverlay : undefined} isDriving={isDriving} panel={openPanel === "media" ? "media" : null} setPanel={setOpenPanel} editing={dockEditing} onEditingChange={setDockEditing} side={dockSide} noMusic={inService} messageCard={messageCard} />
 			{/* Clear view hides everything else, so the way back is always here: a quiet button in the corner. */}
 			{clearView && <DriveButton color="inherit" aria-label="Show the controls" onClick={() => setClearView(false)} sx={{ position: "absolute", left: 24, bottom: 24, zIndex: 30, minWidth: 0, width: 72, height: 72, borderRadius: "50%", opacity: 0.6, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.85), border: "1px solid", borderColor: "divider", boxShadow: 6, "&:hover, &:focus-visible": { opacity: 1, bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.95) } }}><VisibilityRounded sx={{ fontSize: 36 }} /></DriveButton>}
 		</Box>

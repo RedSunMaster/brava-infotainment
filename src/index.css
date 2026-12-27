@@ -3,122 +3,26 @@
  * again every frame. On the car computer the panels' blur took about two thirds of the GPU's time while driving (35 fps with it,
  * 47 without). The panels are 80-97% opaque, so the blur hardly showed anyway.
  */
-body {
-	font-family:
-		-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
-		sans-serif;
-	margin: auto;
-	max-width: 38rem;
-	padding: 2rem;
-}
-.poppins-thin {
-	font-family: "Poppins", sans-serif;
-	font-weight: 100;
-	font-style: normal;
-}
 
-.poppins-extralight {
-	font-family: "Poppins", sans-serif;
-	font-weight: 200;
-	font-style: normal;
-}
+/*
+ * The app's typeface, kept with the app so it is the same with no signal (public/fonts, from @fontsource/poppins 6.0.0, licence in
+ * OFL.txt there). Only the weights the app uses. latin-ext has the macrons in Māori place names.
+ */
+@font-face { font-family: "Poppins"; font-weight: 400; font-display: block; src: url("../public/fonts/poppins-latin-400-normal.woff2") format("woff2"); unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215; }
+@font-face { font-family: "Poppins"; font-weight: 500; font-display: block; src: url("../public/fonts/poppins-latin-500-normal.woff2") format("woff2"); unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215; }
+@font-face { font-family: "Poppins"; font-weight: 600; font-display: block; src: url("../public/fonts/poppins-latin-600-normal.woff2") format("woff2"); unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215; }
+@font-face { font-family: "Poppins"; font-weight: 700; font-display: block; src: url("../public/fonts/poppins-latin-700-normal.woff2") format("woff2"); unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215; }
+@font-face { font-family: "Poppins"; font-weight: 800; font-display: block; src: url("../public/fonts/poppins-latin-800-normal.woff2") format("woff2"); unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215; }
+@font-face { font-family: "Poppins"; font-weight: 400; font-display: block; src: url("../public/fonts/poppins-latin-ext-400-normal.woff2") format("woff2"); unicode-range: U+100-107, U+10A-11B, U+11E-123, U+128-130, U+136-137, U+139-148, U+14C-151, U+154-15B, U+15E-165, U+168-17E, U+18F, U+192, U+1FC-1FD, U+218-21B, U+259, U+2C7, U+2C9, U+2DD, U+1E80-1E85, U+1EF2-1EF3, U+1EF8-1EF9, U+2020, U+20A8, U+20B9-20BA, U+20BD, U+2113; }
+@font-face { font-family: "Poppins"; font-weight: 500; font-display: block; src: url("../public/fonts/poppins-latin-ext-500-normal.woff2") format("woff2"); unicode-range: U+100-107, U+10A-11B, U+11E-123, U+128-130, U+136-137, U+139-148, U+14C-151, U+154-15B, U+15E-165, U+168-17E, U+18F, U+192, U+1FC-1FD, U+218-21B, U+259, U+2C7, U+2C9, U+2DD, U+1E80-1E85, U+1EF2-1EF3, U+1EF8-1EF9, U+2020, U+20A8, U+20B9-20BA, U+20BD, U+2113; }
+@font-face { font-family: "Poppins"; font-weight: 600; font-display: block; src: url("../public/fonts/poppins-latin-ext-600-normal.woff2") format("woff2"); unicode-range: U+100-107, U+10A-11B, U+11E-123, U+128-130, U+136-137, U+139-148, U+14C-151, U+154-15B, U+15E-165, U+168-17E, U+18F, U+192, U+1FC-1FD, U+218-21B, U+259, U+2C7, U+2C9, U+2DD, U+1E80-1E85, U+1EF2-1EF3, U+1EF8-1EF9, U+2020, U+20A8, U+20B9-20BA, U+20BD, U+2113; }
+@font-face { font-family: "Poppins"; font-weight: 700; font-display: block; src: url("../public/fonts/poppins-latin-ext-700-normal.woff2") format("woff2"); unicode-range: U+100-107, U+10A-11B, U+11E-123, U+128-130, U+136-137, U+139-148, U+14C-151, U+154-15B, U+15E-165, U+168-17E, U+18F, U+192, U+1FC-1FD, U+218-21B, U+259, U+2C7, U+2C9, U+2DD, U+1E80-1E85, U+1EF2-1EF3, U+1EF8-1EF9, U+2020, U+20A8, U+20B9-20BA, U+20BD, U+2113; }
+@font-face { font-family: "Poppins"; font-weight: 800; font-display: block; src: url("../public/fonts/poppins-latin-ext-800-normal.woff2") format("woff2"); unicode-range: U+100-107, U+10A-11B, U+11E-123, U+128-130, U+136-137, U+139-148, U+14C-151, U+154-15B, U+15E-165, U+168-17E, U+18F, U+192, U+1FC-1FD, U+218-21B, U+259, U+2C7, U+2C9, U+2DD, U+1E80-1E85, U+1EF2-1EF3, U+1EF8-1EF9, U+2020, U+20A8, U+20B9-20BA, U+20BD, U+2113; }
 
-.poppins-light {
-	font-family: "Poppins", sans-serif;
-	font-weight: 300;
-	font-style: normal;
-}
+/* Map pin popups: readable, big enough to see from the driver seat, and without the default close cross. The extra class makes these
+   win over Mapbox's own styles whichever loads first. */
+.mapboxgl-popup .mapboxgl-popup-content { color: #111; font: 700 22px/1.25 system-ui, sans-serif; padding: 10px 14px; border-radius: 12px; max-width: 280px; }
+.mapboxgl-popup .mapboxgl-popup-close-button { display: none; }
 
-.poppins-regular {
-	font-family: "Poppins", sans-serif;
-	font-weight: 400;
-	font-style: normal;
-}
-
-.poppins-medium {
-	font-family: "Poppins", sans-serif;
-	font-weight: 500;
-	font-style: normal;
-}
-
-.poppins-semibold {
-	font-family: "Poppins", sans-serif;
-	font-weight: 600;
-	font-style: normal;
-}
-
-.poppins-bold {
-	font-family: "Poppins", sans-serif;
-	font-weight: 700;
-	font-style: normal;
-}
-
-.poppins-extrabold {
-	font-family: "Poppins", sans-serif;
-	font-weight: 800;
-	font-style: normal;
-}
-
-.poppins-black {
-	font-family: "Poppins", sans-serif;
-	font-weight: 900;
-	font-style: normal;
-}
-
-.poppins-thin-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 100;
-	font-style: italic;
-}
-
-.poppins-extralight-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 200;
-	font-style: italic;
-}
-
-.poppins-light-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 300;
-	font-style: italic;
-}
-
-.poppins-regular-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 400;
-	font-style: italic;
-}
-
-.poppins-medium-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 500;
-	font-style: italic;
-}
-
-.poppins-semibold-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 600;
-	font-style: italic;
-}
-
-.poppins-bold-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 700;
-	font-style: italic;
-}
-
-.poppins-extrabold-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 800;
-	font-style: italic;
-}
-
-.poppins-black-italic {
-	font-family: "Poppins", sans-serif;
-	font-weight: 900;
-	font-style: italic;
-}
-
-/* Map pin popups: readable, big enough to see from the driver seat, and without the default close cross. */
-.mapboxgl-popup-content { color: #111; font: 700 22px/1.25 system-ui, sans-serif; padding: 10px 14px; border-radius: 12px; max-width: 280px; }
-.mapboxgl-popup-close-button { display: none; }
+/* The map's credits stay readable but cannot be tapped: the panel has no way back from a website. */
+.mapboxgl-ctrl-logo, .mapboxgl-ctrl-attrib a { pointer-events: none !important; }

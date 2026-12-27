@@ -20,6 +20,8 @@ import { searchAlongRoute } from "../lib/routeSearch";
 import { formatDetour, rankByDetour } from "../lib/stopDetours";
 import { readFrequentPlaces } from "../lib/frequentPlaces";
 import { readSavedPlaces } from "../lib/savedPlaces";
+import { readTrip } from "../lib/savedTrip";
+import { isOnTrip } from "../lib/tripStops";
 import HomeRounded from "@mui/icons-material/HomeRounded";
 import WorkRounded from "@mui/icons-material/WorkRounded";
 import { useKeyboard } from "../contexts/KeyboardContext";
@@ -36,6 +38,7 @@ interface Props {
 	position: Coordinates;
 	token: string;
 	isNavActive: boolean;
+	/** Takes the place. When it rejects, the search stays open and says why. */
 	onSelect: (coords: Coordinates, name: string, buildingCoords?: Coordinates, details?: PlaceDetails) => Promise<void>;
 	onClose: () => void;
 	onCancelRouting: () => void;
@@ -107,8 +110,15 @@ export default function DestinationSearch({
 	const setCategory = onCategoryChange ?? setOwnCategory;
 	const [results, setResults] = useState<LocationResult[]>([]);
 	const [recents, setRecents] = useState(readRecentSearches);
-	const [frequent] = useState(readFrequentPlaces);
-	const [saved] = useState(readSavedPlaces);
+	// Somewhere the trip already goes is no use as a stop.
+	const [offered] = useState(() => {
+		const trip = isNavActive ? readTrip() : null;
+		const going = trip ? [...trip.stops, { coords: trip.coords, building: trip.buildingCoords }] : [];
+		const useful = (place?: { coords: Coordinates; buildingCoords?: Coordinates }) => !!place && !isOnTrip({ coords: place.coords, building: place.buildingCoords }, going);
+		const { home, work } = readSavedPlaces();
+		return { frequent: readFrequentPlaces().filter(useful), saved: { home: useful(home) ? home : undefined, work: useful(work) ? work : undefined } };
+	});
+	const { frequent, saved } = offered;
 	const [status, setStatus] = useState<
 		"idle" | "searching" | "ready" | "routing" | "error"
 	>("idle");
@@ -121,6 +131,8 @@ export default function DestinationSearch({
 	const session = useRef(crypto.randomUUID());
 	const retrieval = useRef<AbortController | null>(null);
 	const routing = useRef(false);
+	/** The place no route could be had to: Retry asks for that again, not for the search. */
+	const failed = useRef<LocationResult | null>(null);
 	const cancelRouting = useRef(onCancelRouting);
 	cancelRouting.current = onCancelRouting;
 	const cleanQuery = query.trim();
@@ -134,6 +146,7 @@ export default function DestinationSearch({
 		};
 	}, [hideKeyboard]);
 	useEffect(() => {
+		failed.current = null;
 		setResults([]);
 		setError(null);
 		setWarning(null);
@@ -181,6 +194,7 @@ export default function DestinationSearch({
 	async function select(item: LocationResult) {
 		if ((status !== "ready" && (status !== "idle" || cleanQuery || category)) || routing.current) return;
 		routing.current = true;
+		failed.current = null;
 		hideKeyboard();
 		setStatus("routing");
 		setError(null);
@@ -216,7 +230,8 @@ export default function DestinationSearch({
 					? cause.message
 					: "Could not calculate this route.",
 			);
-			setStatus("ready");
+			failed.current = item;
+			setStatus(cleanQuery || category ? "ready" : "idle");
 			routing.current = false;
 		}
 	}
@@ -352,7 +367,7 @@ export default function DestinationSearch({
 					severity="error"
 					sx={{ fontSize: 22 }}
 					action={
-						<DriveButton onClick={() => setRetry((value) => value + 1)}>
+						<DriveButton onClick={() => { if (failed.current) void select(failed.current); else setRetry((value) => value + 1); }}>
 							Retry
 						</DriveButton>
 					}

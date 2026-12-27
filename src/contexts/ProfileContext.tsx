@@ -1,12 +1,13 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ipcRenderer } from "electron";
-import { createProfile, deleteProfile, enterService, exitService, restoreService, type ServiceBackup, SERVICE_PROFILE, switchProfile, updateProfile, type Profile, type ProfileState } from "../lib/profiles";
+import { createProfile, deleteProfile, enterService, exitService, profilesBackup, restoreLostProfiles, restoreService, type ServiceBackup, SERVICE_PROFILE, switchProfile, updateProfile, type Profile, type ProfileState } from "../lib/profiles";
 import { readVisit, SERVICE_LAST_KEY, type ServiceVisit } from "../lib/serviceMode";
 
 interface ProfileContextValue {
 	profiles: Profile[];
 	active: Profile;
-	switchTo: (id: string) => void;
+	/** False if there was not enough storage to keep the current driver's settings: nothing has changed then. */
+	switchTo: (id: string) => boolean;
 	create: (name: string, avatar: string, color: string) => void;
 	update: (id: string, patch: Partial<Pick<Profile, "name" | "avatar" | "color">>) => void;
 	remove: (id: string) => void;
@@ -32,6 +33,8 @@ function checkpoint(action: "read" | "save" | "clear", backup?: ServiceBackup) {
 	if (result === false) throw new Error("Could not access the service session");
 	return result;
 }
+/** How often the saved places and favourites are looked at for changes to back up. Anything may change them, and looking is cheap. */
+const BACKUP_CHECK_MS = 2000;
 // Without storage there is one throwaway profile; nothing can be switched or saved.
 const FALLBACK: ProfileState = { activeId: "driver", profiles: [{ id: "driver", name: "Driver", avatar: "🙂", color: "#2563eb" }] };
 
@@ -45,12 +48,15 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
 			const backup = checkpoint("read");
 			const s = store();
 			if (!s) return backup ? null : FALLBACK;
+			if (!backup) restoreLostProfiles(s, () => ipcRenderer.sendSync("profiles:backup-read"));
 			return restoreService(s, backup);
 		} catch (error) {
 			console.error("Could not restore service mode", error);
 			return null;
 		}
 	});
+	// The opening picture would otherwise stay over this for good: the app that takes it away is not started.
+	useEffect(() => { if (!initial) document.getElementById("splash")?.remove(); }, [initial]);
 	if (!initial) return <main style={{ background: "#111", color: "white", padding: 48, fontSize: 26 }}>
 		<p>Could not check service mode. Driver profiles are locked until storage is available.</p>
 		<button style={{ fontSize: 26, padding: 24 }} onClick={() => window.location.reload()}>Try again</button>
@@ -61,6 +67,22 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
 function LoadedProfiles({ children, initial }: { children: React.ReactNode; initial: ProfileState }) {
 	const [state, setState] = useState(initial);
 	const run = useCallback((change: (storage: Storage) => ProfileState) => { const s = store(); if (s) setState(change(s)); }, []);
+	// Kept outside Chromium's storage too: at once when the profiles change, and soon after a saved place or favourite does.
+	useEffect(() => {
+		const s = store();
+		if (!s || state.service) return;
+		const make = profilesBackup(s, state);
+		let saved = "";
+		const check = () => {
+			const text = make();
+			if (!text || text === saved) return;
+			saved = text;
+			ipcRenderer.invoke("profiles:backup-save", text).catch((cause: unknown) => { saved = ""; console.warn("Profiles not backed up:", cause); });
+		};
+		check();
+		const timer = window.setInterval(check, BACKUP_CHECK_MS);
+		return () => window.clearInterval(timer);
+	}, [state]);
 	const [lastVisit, setLastVisit] = useState<ServiceVisit | null>(() => readVisit(store()?.getItem(SERVICE_LAST_KEY) ?? null));
 	const [justEnded, setJustEnded] = useState<ServiceVisit | null>(null);
 	const value = useMemo<ProfileContextValue>(() => ({
@@ -89,7 +111,13 @@ function LoadedProfiles({ children, initial }: { children: React.ReactNode; init
 		lastVisit,
 		justEnded,
 		dismissJustEnded: () => setJustEnded(null),
-		switchTo: id => run(s => switchProfile(s, id)),
+		switchTo: id => {
+			const s = store();
+			if (!s) return false;
+			const next = switchProfile(s, id);
+			setState(next);
+			return next.activeId === id;
+		},
 		create: (name, avatar, color) => run(s => createProfile(s, name, avatar, color)),
 		update: (id, patch) => run(s => updateProfile(s, id, patch)),
 		// The profile's explored map (kept in a file, not local storage) goes with it.

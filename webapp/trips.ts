@@ -3,10 +3,10 @@ import type { CarStats } from "../src/lib/carStats";
 import { element } from "./stats";
 import type { SharedTrip } from "./extras";
 import { shortName } from "../src/lib/tripNames";
+import { mapPicture, routeView, type LngLat } from "./routeMap";
 
 export type RecentTrip = CarStats["recentTrips"][number];
 export type PlaceVisit = CarStats["places"][number];
-type LngLat = [number, number];
 
 export const km = (metres: number) => `${(metres / 1000).toFixed(1)} km`;
 export const minutes = (seconds: number) => {
@@ -40,13 +40,8 @@ export function routeSvg(points: readonly LngLat[], width: number, height: numbe
 	svg.setAttribute("aria-hidden", "true");
 	svg.setAttribute("class", "route");
 	if (points.length < 2) return svg;
-	const midLat = points.reduce((sum, [, lat]) => sum + lat, 0) / points.length;
-	const squash = Math.cos((midLat * Math.PI) / 180);
-	const xs = points.map(([lng]) => lng * squash), ys = points.map(([, lat]) => -lat);
-	const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-	const scale = Math.min((width - pad * 2) / (x1 - x0 || 1e-9), (height - pad * 2) / (y1 - y0 || 1e-9));
-	const ox = (width - (x1 - x0) * scale) / 2, oy = (height - (y1 - y0) * scale) / 2;
-	const at = (i: number) => `${(ox + (xs[i] - x0) * scale).toFixed(1)},${(oy + (ys[i] - y0) * scale).toFixed(1)}`;
+	const { at: place } = routeView(points, width, height, pad);
+	const at = (i: number) => place(points[i]).map((n) => n.toFixed(1)).join(",");
 	const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
 	path.setAttribute("d", `M${points.map((_, i) => at(i)).join("L")}`);
 	path.setAttribute("class", "line");
@@ -59,6 +54,28 @@ export function routeSvg(points: readonly LngLat[], width: number, height: numbe
 		svg.append(dot);
 	}
 	return svg;
+}
+
+/** The last map picture shown. The page is redrawn every minute, and the same picture must not flash each time. */
+let picture: HTMLImageElement | null = null;
+
+/** The trip's line over a map of where it went. With no signal or no map token it is the line alone, on a blank card. */
+function routeCard(points: readonly LngLat[], token: string) {
+	const [width, height, pad] = [320, 180, 24];
+	const box = element("div", undefined, "route-map");
+	if (token && points.length >= 2) {
+		const src = mapPicture(routeView(points, width, height, pad), width, height, token);
+		if (picture?.src !== src) {
+			const image = picture = element("img");
+			image.alt = "";
+			// Forgotten if it fails, so the next redraw asks again.
+			image.addEventListener("error", () => { image.remove(); if (picture === image) picture = null; });
+			image.src = src;
+		}
+		box.append(picture);
+	}
+	box.append(routeSvg(points, width, height, pad));
+	return box;
 }
 
 function routeOf(trip: RecentTrip, tracks: readonly SharedTrip[]): { points: LngLat[]; shared: SharedTrip | null } {
@@ -79,6 +96,8 @@ export interface TripActions {
 	setTag: (trip: RecentTrip, tag: "business" | "personal" | null) => Promise<boolean>;
 	/** About what the trip's fuel cost, or null while the logbook cannot say. */
 	fuelCost: (metres: number) => number | null;
+	/** For the map behind a trip's line; empty until it has been fetched. */
+	mapToken: () => string;
 }
 
 /** One trip as a row: its line, where it went, when and how far. */
@@ -122,7 +141,7 @@ export function tripDetail(trip: RecentTrip, tracks: readonly SharedTrip[], acti
 
 	const { points, shared } = routeOf(trip, tracks);
 	const map = element("article", undefined, "route-card");
-	map.append(routeSvg(points, 320, 180, 16));
+	map.append(routeCard(points, actions.mapToken()));
 	if (!shared) map.append(element("small", "The roads taken show for the latest 30 trips, with Share trip routes with phone turned on in the car's Settings, then Phone.", "muted"));
 
 	const tiles = element("div", undefined, "tiles");

@@ -167,6 +167,52 @@ export function nearestVertex(coords: Point[], cumulative: number[], pos: Point,
 	return located.t >= 0.5 ? Math.min(coords.length - 1, located.segment + 1) : located.segment;
 }
 
+/** A fix this close (metres) to where the car should be by now differs by noise, and is followed half way; further off, it is believed. */
+const NOISE_M = 20;
+/** This far off, one fix alone is not believed at all: where a route passes close to itself, a stray fix can fit a part of it far ahead. */
+const DOUBT_M = 60;
+/** Slower than this the car is standing: only the noise moves. */
+const STANDING_MS = 0.5;
+
+/**
+ * How far along the route the car is, in metres, from one GPS fix to the next. The fixes are projected onto the line, which takes out the
+ * sideways noise; the noise along it is taken out against how far the car must have driven at its speed, so (unlike with an average of
+ * the last few positions) the distance does not run behind the car.
+ */
+export class RouteProgress {
+	private along: number | null = null;
+	private time = 0;
+	/** The last fix was too far from where the car should be, and is only believed if the next one agrees. */
+	doubted = false;
+
+	/** Not on the route, or a new route: the next fix is taken as it is. */
+	lose(): void {
+		this.along = null;
+		this.doubted = false;
+	}
+
+	/** A place that is certain (or all there is to go on). */
+	place(along: number, now: number): number {
+		this.along = along;
+		this.time = now;
+		this.doubted = false;
+		return along;
+	}
+
+	fix(seen: number, speedMs: number, now: number): number {
+		if (this.along == null) return this.place(seen, now);
+		const expected = this.along + (speedMs * (now - this.time)) / 1000;
+		const off = Math.abs(seen - expected);
+		if (off > DOUBT_M && !this.doubted) {
+			this.place(expected, now);
+			this.doubted = true;
+			return expected;
+		}
+		if (off > NOISE_M) return this.place(seen, now);
+		return this.place(speedMs < STANDING_MS ? this.along : Math.max(this.along, (expected + seen) / 2), now);
+	}
+}
+
 /** Caches the cumulative distances for the most recent route, so callers need not recompute them. */
 export function routeCache() {
 	let key: Point[] | null = null;

@@ -8,6 +8,7 @@
  */
 import type { Map as MapboxMap, StyleSpecification } from "mapbox-gl";
 import { MAP_STYLE, applyTerrain } from "./mapStyle";
+import { answers, internet } from "./internet";
 
 /** "auto": the offline map only when Mapbox cannot be reached. "offline": always the offline map (when it is downloaded). */
 export type MapSourceSetting = "auto" | "offline";
@@ -89,10 +90,9 @@ export function basemapFailed(event: { style?: { scope?: string; _loaded?: boole
 
 /** Whether Mapbox answers at all (any answer counts: no signal is a failed request). */
 export async function mapboxReachable(timeoutMs = 4000): Promise<boolean> {
-	try {
-		await fetch("https://api.mapbox.com/", { method: "HEAD", mode: "no-cors", cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
-		return true;
-	} catch { return false; }
+	const reachable = await answers("https://api.mapbox.com/", timeoutMs);
+	if (reachable) internet.reached(); else internet.suspect();
+	return reachable;
 }
 
 const CHECK_EVERY_MS = 30_000;
@@ -110,6 +110,7 @@ export class MapSourceSwitcher {
 	private checking = false;
 	private timer: number;
 	private disposed = false;
+	private readonly stopListening: () => void;
 	/** The Standard style's settings, kept while the offline map (which has only a few of them) is showing. */
 	private standardConfig: Config;
 
@@ -121,6 +122,8 @@ export class MapSourceSwitcher {
 		window.addEventListener(MAP_SOURCE_EVENT, this.onSetting);
 		window.addEventListener("online", this.onNetwork);
 		window.addEventListener("offline", this.onNetwork);
+		// Back online has already waited for a second answer (see internet.ts), so the map does not wait for another.
+		this.stopListening = internet.subscribe(() => { void this.check(internet.online()); });
 		this.timer = window.setInterval(() => { if (this.offline || readMapSourceSetting() === "offline" || !navigator.onLine) void this.check(); }, CHECK_EVERY_MS);
 		// A map started offline (no network at all) still checks straight away whether Mapbox is there after all.
 		if (startOffline) void this.check();
@@ -132,6 +135,7 @@ export class MapSourceSwitcher {
 		window.removeEventListener(MAP_SOURCE_EVENT, this.onSetting);
 		window.removeEventListener("online", this.onNetwork);
 		window.removeEventListener("offline", this.onNetwork);
+		this.stopListening();
 		window.clearInterval(this.timer);
 	}
 
@@ -155,7 +159,7 @@ export class MapSourceSwitcher {
 		try {
 			const setting = readMapSourceSetting();
 			const ready = this.ready();
-			const reachable = setting === "offline" || !ready ? null : navigator.onLine === false ? false : await mapboxReachable();
+			const reachable = setting === "offline" || !ready ? null : navigator.onLine === false || !internet.online() ? false : await mapboxReachable();
 			if (this.disposed) return;
 			this.answers = reachable ? this.answers + (asked ? 2 : 1) : 0;
 			const next = wantOffline({ setting, ready, reachable: setting === "offline" ? null : reachable, answers: this.answers, current: this.offline });

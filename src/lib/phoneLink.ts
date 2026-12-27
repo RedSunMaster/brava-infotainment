@@ -286,7 +286,8 @@ export function spokenNotification(n: PhoneNotification): string {
 			return `${fresh.length} messages ${group ? `in ${group}` : `from ${who}`}. ${parts.join(". ")}`;
 		}
 		const from = group && group !== who ? `${who} in ${group}` : who;
-		return text ? `Message from ${from}: ${text}` : `Message from ${from}.`;
+		// A full stop, not a colon: the voice starts on the first sentence while it makes the rest.
+		return text ? `Message from ${from}. ${text}` : `Message from ${from}.`;
 	}
 	const title = clean(n.title);
 	return [clean(n.appName), [title, text].filter(Boolean).join(". ")].filter(Boolean).join(": ");

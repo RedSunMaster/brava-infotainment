@@ -25,7 +25,8 @@ export async function fetchAllTracks(fetchPage: FetchPage, source: DownloadSourc
 	return all;
 }
 
-export const sameSource = (a?: DownloadSource, b?: DownloadSource) => !!a && !!b && a.kind === b.kind && a.id === b.id;
+/** There is one Liked Songs, whatever id it was saved under: older downloads started from the phone have none. */
+export const sameSource = (a?: DownloadSource, b?: DownloadSource) => !!a && !!b && a.kind === b.kind && (a.kind === "liked" || a.id === b.id);
 
 /** Whether a Spotify playback context (such as spotify:playlist:ID) refers to this download. */
 export function matchesContext(source: DownloadSource | undefined, contextUri: string | null | undefined): boolean {

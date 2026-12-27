@@ -23,7 +23,7 @@ import { ipcRenderer } from "electron";
 // ── Self-update (see updaterMain.ts) ─────────────────────────────────────────
 (window as any).electronUpdate = {
 	getState: () => ipcRenderer.invoke("update:state"),
-	apply: () => ipcRenderer.send("update:apply"),
+	apply: (driving: boolean) => ipcRenderer.send("update:apply", driving),
 	check: () => ipcRenderer.invoke("update:check"),
 	onState: (cb: (state: unknown) => void) => {
 		const handler = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state);
@@ -55,10 +55,22 @@ import { ipcRenderer } from "electron";
 	unpair: () => ipcRenderer.invoke("remote:unpair"),
 	fetch: () => ipcRenderer.invoke("remote:fetch"),
 	done: (id: string) => ipcRenderer.invoke("remote:done", id),
+	kept: () => ipcRenderer.invoke("remote:kept"),
+	keep: (destination: unknown) => ipcRenderer.invoke("remote:keep", destination),
+	drop: (id: string) => ipcRenderer.invoke("remote:drop", id),
 	sendStats: (body: string) => ipcRenderer.invoke("remote:send-stats", body),
 	sendLocation: (body: string) => ipcRenderer.invoke("remote:send-location", body),
 	sendFog: (body: string) => ipcRenderer.invoke("remote:send-fog", body),
 	request: (method: string, path: string, body?: string) => ipcRenderer.invoke("remote:request", method, path, body),
+};
+
+// ── The trip and route being driven, kept through a power cut (see tripRouteMain.ts) ──
+(window as any).electronTripRoute = {
+	trip: () => ipcRenderer.sendSync("trip:read"),
+	saveTrip: (text: string) => ipcRenderer.invoke("trip:save", text),
+	read: () => ipcRenderer.invoke("trip-route:read"),
+	save: (text: string) => ipcRenderer.invoke("trip-route:save", text),
+	clear: () => ipcRenderer.invoke("trip-route:clear"),
 };
 
 // ── Phone link: notifications from the phone (see phoneLinkMain.ts) ──────────
@@ -85,6 +97,8 @@ import { ipcRenderer } from "electron";
  read: (path: string) => ipcRenderer.invoke("local-music:read", path),
  tags: (paths: string[]) => ipcRenderer.invoke("local-music:tags", paths),
  art: (path: string) => ipcRenderer.invoke("local-music:art", path),
+ last: (profile: string) => ipcRenderer.invoke("last-music:get", profile),
+ remember: (profile: string, music: unknown) => ipcRenderer.send("last-music:set", profile, music),
 };
 (window as any).electronDownloader = {
  status: () => ipcRenderer.invoke("downloader:status"),
@@ -115,4 +129,16 @@ import { ipcRenderer } from "electron";
  remove: (id: string) => ipcRenderer.invoke("music-download:delete", id),
  quality: () => ipcRenderer.invoke("music-download:quality"),
  setQuality: (quality: "normal" | "low") => ipcRenderer.invoke("music-download:set-quality", quality),
+};
+// ── The natural voice (see voiceMain.ts) ─────────────────────────────────────
+(window as any).electronVoice = {
+	get: () => ipcRenderer.invoke("voice:get"),
+	download: () => ipcRenderer.invoke("voice:download"),
+	start: () => ipcRenderer.invoke("voice:start"),
+	make: (text: string, voice: string) => ipcRenderer.invoke("voice:make", text, voice),
+	onState: (cb: (state: unknown) => void) => {
+		const handler = (_event: Electron.IpcRendererEvent, state: unknown) => cb(state);
+		ipcRenderer.on("voice:state", handler);
+		return () => ipcRenderer.removeListener("voice:state", handler);
+	},
 };

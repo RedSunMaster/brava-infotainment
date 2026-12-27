@@ -116,22 +116,3 @@ function readTrip(trip: any): NormalizedRoute {
 	const legSeconds: number[] = trip.legs.map((leg: any) => leg.summary?.time).filter((value: unknown) => Number.isFinite(value));
 	return { coords, maneuvers, ...(legSeconds.length === trip.legs.length ? { legSeconds } : {}), offline: true };
 }
-
-export async function snapToRoadValhalla(
-	trail: [number, number][],
-): Promise<[number, number]> {
-	try {
-		const data = await valhallaPost("/trace_attributes", {
-			shape: trail.map((p) => ({ lat: p[1], lon: p[0] })),
-			costing: "auto",
-			shape_match: "map_snap",
-			filters: { attributes: ["matched.point"], action: "include" },
-		});
-		const last = (data.matched_points ?? []).at(-1);
-		return last?.type === "matched"
-			? [last.lon, last.lat]
-			: trail[trail.length - 1]!;
-	} catch {
-		return trail[trail.length - 1]!;
-	}
-}

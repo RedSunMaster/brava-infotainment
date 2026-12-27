@@ -15,8 +15,12 @@
 import { DJ_PAGE } from "./dj-page.mjs";
 
 export const CODE_MS = 10 * 60 * 1000;
-/** A car that has not been heard from for this long has ended its session. */
+/** A car that has not been heard from for this long has no signal, or is off. */
 export const LIVE_MS = 2 * 60 * 1000;
+/** The longest the car runs a session (usePassengerDj.ts). One not heard from for this long is over. */
+export const SESSION_MS = 4 * 60 * 60 * 1000;
+/** Passengers are told to try again after 30 s, so an older request would be done twice. This leaves time to answer. */
+export const ASK_MS = 20 * 1000;
 const ANSWER_MS = 5 * 60 * 1000;
 export const MAX_PENDING = 30;
 
@@ -38,7 +42,8 @@ const drop = (env, car, kind) => env.DB.prepare("DELETE FROM docs WHERE car = ? 
 /** Removes sign-ins and sessions that were left behind. */
 export async function clearGuests(env, now) {
 	await env.DB.prepare("DELETE FROM docs WHERE kind = 'spotify' AND updated < ?").bind(now - CODE_MS).run();
-	await env.DB.prepare("DELETE FROM docs WHERE kind LIKE 'dj%' AND updated < ?").bind(now - ANSWER_MS).run();
+	await env.DB.prepare("DELETE FROM docs WHERE kind LIKE 'dj-%' AND updated < ?").bind(now - ANSWER_MS).run();
+	await env.DB.prepare("DELETE FROM docs WHERE kind = 'dj' AND updated < ?").bind(now - SESSION_MS).run();
 }
 
 async function readJson(request, max) {
@@ -84,6 +89,7 @@ async function host(request, env, now, reply) {
 		await put(env, car, `dj-res:${answer.id}`, { results: songs(answer.results, 10), error: text(answer.error) || null }, now);
 		await drop(env, car, `dj-req:${answer.id}`);
 	}
+	await env.DB.prepare("DELETE FROM docs WHERE car = ? AND kind LIKE 'dj-req:%' AND updated <= ?").bind(car, now - ASK_MS).run();
 	const { results } = await env.DB.prepare("SELECT kind, body FROM docs WHERE car = ? AND kind LIKE 'dj-req:%'").bind(car).all();
 	return reply({ guest, requests: results.map((row) => ({ id: row.kind.slice("dj-req:".length), ...JSON.parse(row.body) })) });
 }
@@ -93,7 +99,9 @@ async function passenger(request, env, now, reply, url) {
 	if (!isKey(token)) return reply({ error: "bad link" }, 401);
 	const car = `dj:${await hex(token)}`;
 	const session = await get(env, car, "dj");
-	if (!session || now - session.updated >= LIVE_MS) return reply({ error: "This session has ended." }, 410);
+	if (!session || now - session.updated >= SESSION_MS) return reply({ error: "This session has ended." }, 410);
+	// It carries on when the car is back in range, so the page must keep asking.
+	if (now - session.updated >= LIVE_MS) return reply({ error: "The car isn't answering. It may have no signal." }, 503);
 	if (request.method === "GET") {
 		const answers = {};
 		for (const id of (url.searchParams.get("ids") ?? "").split(",").filter(isId).slice(0, 10)) {

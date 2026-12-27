@@ -35,6 +35,11 @@ export function junctionImageUrl(component: { imageUrl?: unknown; imageBaseURL?:
 	return null;
 }
 
+/** The exit angle of the roundabout a step leads up to. It is on the banner, not the manoeuvre: a roundabout's `modifier` only says which way the car enters it. */
+function exitDegrees(before: any): number | undefined {
+	return (before?.bannerInstructions ?? []).map((banner: any) => banner.primary).find((primary: any) => /roundabout|rotary/.test(primary?.type ?? "") && Number.isFinite(primary.degrees))?.degrees;
+}
+
 export async function getMapboxRoute(
 	origin: [number, number],
 	dest: [number, number],
@@ -77,7 +82,7 @@ export async function getMapboxRoutes(origin: [number, number], dest: [number, n
 
 	for (const leg of route.legs) {
 		const legStart = Math.max(0, allCoords.length - 1);
-		for (const step of leg.steps) {
+		for (const [stepIndex, step] of leg.steps.entries()) {
 			const stepCoords: [number, number][] = polyline
 				.decode(step.geometry, 6)
 				.map(([lat, lon]: [number, number]) => [lon, lat]);
@@ -95,6 +100,7 @@ export async function getMapboxRoutes(origin: [number, number], dest: [number, n
 				begin_shape_index: beginIdx,
 				type: step.maneuver.type,
 				modifier: step.maneuver.modifier,
+				exitDegrees: exitDegrees(leg.steps[stepIndex - 1]),
 				lanes: step.intersections?.[0]?.lanes,
 				junctions: (step.bannerInstructions ?? []).flatMap((banner: any) => {
 					const components = [banner.view, banner.quaternary].flatMap(view => view?.components ?? []);
@@ -131,27 +137,4 @@ export async function getMapboxRoutes(origin: [number, number], dest: [number, n
 	const legSeconds: number[] = route.legs.map((leg: any) => leg.duration).filter((value: unknown) => Number.isFinite(value));
 		return { coords: allCoords, maneuvers, congestion, speedLimits, incidents, closures: joined, trafficDelaySeconds, legSeconds: legSeconds.length === route.legs.length ? legSeconds : undefined };
 	});
-}
-
-export async function snapToRoadMapbox(
-	trail: [number, number][],
-): Promise<[number, number]> {
-	try {
-		const coordStr = trail.map((p) => `${p[0]},${p[1]}`).join(";");
-		const url =
-			`https://api.mapbox.com/matching/v5/mapbox/driving/${coordStr}` +
-			`?geometries=polyline6&access_token=${process.env.MAPBOX_TOKEN}`;
-
-		const data = await httpsGet(url);
-		const matched = data.matchings?.[0];
-		if (!matched) return trail[trail.length - 1]!;
-
-		const pts: [number, number][] = polyline
-			.decode(matched.geometry, 6)
-			.map(([lat, lon]: [number, number]) => [lon, lat]);
-
-		return pts[pts.length - 1] ?? trail[trail.length - 1]!;
-	} catch {
-		return trail[trail.length - 1]!;
-	}
 }

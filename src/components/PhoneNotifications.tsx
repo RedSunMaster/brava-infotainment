@@ -2,14 +2,16 @@ import React, { useEffect, useRef, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import { alpha, type Theme } from "@mui/material/styles";
 import CloseRounded from "@mui/icons-material/CloseRounded";
-import VolumeUpRounded from "@mui/icons-material/VolumeUpRounded";
 import ReplyRounded from "@mui/icons-material/ReplyRounded";
 import ChatRounded from "@mui/icons-material/ChatRounded";
 import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
 import ErrorOutlineRounded from "@mui/icons-material/ErrorOutlineRounded";
 import DeleteSweepRounded from "@mui/icons-material/DeleteSweepRounded";
 import DriveButton from "./DriveButton";
+import ReadAloudButton from "./ReadAloudButton";
+import { naturalVoice } from "../lib/naturalVoice";
 import { usePhoneLink } from "../hooks/usePhoneLink";
+import { usePhoneListPlace } from "../hooks/usePhoneListPlace";
 import { QUICK_REPLIES, spokenNotification, timeAgo, unreadMessages, whoFrom, type StoredNotification } from "../lib/phoneLink";
 
 /** The card closes itself after this long untouched; the notification stays unread in the list and on the count. */
@@ -94,19 +96,24 @@ interface CardProps {
 export function MessageCard({ quiet = false, onRead, onOpenList }: CardProps) {
 	const phone = usePhoneLink();
 	const item = phone.card;
-	const [replying, setReplying] = useState(false);
 	const [heard, setHeard] = useState(false);
-	useEffect(() => { setReplying(false); setHeard(false); }, [item?.key]);
-	const busy = replying || phone.reply?.key === item?.key;
-	// Untouched, the card puts itself away. Not while a reply is being chosen or sent.
+	useEffect(() => { setHeard(false); }, [item?.key]);
+	// Opening the list (or anything else that takes the card off the screen) gives up choosing.
+	useEffect(() => phone.stopReplying, []);
+	const sending = !!item && phone.reply?.key === item.key;
+	const busy = !!item && (sending || phone.replyingTo === item.key);
+	// Untouched, the card puts itself away. Not while a reply is being sent; forgotten replies do time out, as they hold back newer messages.
 	useEffect(() => {
-		if (!item || busy) return;
+		if (!item || sending) return;
 		const timer = setTimeout(phone.closeCard, CARD_MS);
 		return () => clearTimeout(timer);
-	}, [item?.key, item?.time, busy, heard]);
+	}, [item?.key, item?.time, busy, sending, heard]);
+	// Made as it arrives, so a tap on Read aloud is answered at once.
+	const spoken = item ? spokenNotification(item) : "";
+	useEffect(() => { if (spoken) naturalVoice.prepareAll([spoken], 3); }, [spoken]);
 	if (!phone.available || !item) return null;
 	const showText = phone.settings.showText && !quiet;
-	const read = () => { onRead(spokenNotification(item)); phone.heard(item.key); setHeard(true); };
+	const read = (text: string) => { onRead(text); phone.heard(item.key); setHeard(true); };
 	return <Box role="region" aria-label={`New ${item.kind === "message" ? "message" : "notification"} from ${whoFrom(item)}`} data-map-obstruction sx={(theme: Theme) => ({ mx: 2, mb: 1.5, p: 2, display: "grid", gap: 1.5, bgcolor: alpha(theme.palette.background.paper, 0.97), border: "2px solid", borderColor: "primary.main", borderRadius: 3, boxShadow: 8 })}>
 		<Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
 			<Avatar item={item} />
@@ -120,10 +127,10 @@ export function MessageCard({ quiet = false, onRead, onOpenList }: CardProps) {
 		</Box>
 		{showText && !busy && <Body item={item} lines={3} />}
 		{quiet && !busy && <Typography sx={{ fontSize: 22, color: "text.secondary" }}>Text hidden while driving</Typography>}
-		{busy ? <ReplyPicker item={item} onCancel={() => { phone.clearReply(); setReplying(false); }} />
+		{busy ? <ReplyPicker item={item} onCancel={() => { phone.clearReply(); phone.stopReplying(); }} />
 			: <Box sx={{ display: "grid", gridTemplateColumns: item.canReply ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)", gap: 1 }}>
-				<DriveButton variant="contained" onClick={read} sx={{ minHeight: 96, fontSize: 28, gap: 1 }}><VolumeUpRounded />{heard ? "Read again" : "Read aloud"}</DriveButton>
-				{item.canReply && <DriveButton color="inherit" variant="outlined" onClick={() => setReplying(true)} sx={{ minHeight: 96, fontSize: 28, gap: 1 }}><ReplyRounded />Reply</DriveButton>}
+				<ReadAloudButton text={spoken} label={heard ? "Read again" : "Read aloud"} onRead={read} height={96} fontSize={28} />
+				{item.canReply && <DriveButton color="inherit" variant="outlined" onClick={() => phone.startReplying(item.key)} sx={{ minHeight: 96, fontSize: 28, gap: 1 }}><ReplyRounded />Reply</DriveButton>}
 			</Box>}
 	</Box>;
 }
@@ -170,7 +177,7 @@ function Row({ item, quiet, onRead }: { item: StoredNotification; quiet: boolean
 			{replying || phone.reply?.key === item.key
 				? <ReplyPicker item={item} onCancel={() => setReplying(false)} />
 				: <Box sx={{ display: "grid", gridTemplateColumns: `repeat(${item.canReply ? 3 : 2}, minmax(0, 1fr))`, gap: 1 }}>
-					<DriveButton variant="contained" onClick={() => { onRead(spokenNotification(item)); phone.heard(item.key); }} sx={{ minHeight: 88, fontSize: 24, gap: 1 }}><VolumeUpRounded />Read aloud</DriveButton>
+					<ReadAloudButton text={spokenNotification(item)} label="Read aloud" onRead={(text) => { onRead(text); phone.heard(item.key); }} height={88} fontSize={24} />
 					{item.canReply && <DriveButton color="inherit" variant="outlined" onClick={() => setReplying(true)} sx={{ minHeight: 88, fontSize: 24, gap: 1 }}><ReplyRounded />Reply</DriveButton>}
 					<DriveButton color="inherit" variant="outlined" onClick={() => phone.dismiss(item.key)} sx={{ minHeight: 88, fontSize: 24, gap: 1, color: "text.secondary" }}><CloseRounded />Dismiss</DriveButton>
 				</Box>}
@@ -193,8 +200,9 @@ export default function PhoneNotifications({ open, onClose, quiet = false, onRea
 	// Heard ones are marked read on the phone once the driver has finished with the list (when it closes), not while it is open.
 	const wasOpen = useRef(open);
 	useEffect(() => { if (wasOpen.current && !open) phone.settleAll(); wasOpen.current = open; }, [open]);
+	const place = usePhoneListPlace(open);
 	if (!phone.available || !open) return null;
-	return <Box role="region" aria-label="Phone notifications" data-map-obstruction sx={(theme: Theme) => ({ position: "fixed", top: 196, left: 24, right: 24, zIndex: 40, maxHeight: "calc(100vh - 460px)", display: "flex", flexDirection: "column", overflow: "hidden", bgcolor: alpha(theme.palette.background.paper, 0.98), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8 })}>
+	return <Box role="region" aria-label="Phone notifications" data-map-obstruction style={place} sx={(theme: Theme) => ({ position: "fixed", zIndex: 40, display: "flex", flexDirection: "column", overflow: "hidden", bgcolor: alpha(theme.palette.background.paper, 0.98), border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 8 })}>
 		<Box sx={{ display: "flex", alignItems: "center", gap: 1, pl: 2.5, pr: 1, py: 1 }}>
 			<Box sx={{ flex: 1, minWidth: 0 }}>
 				<Typography sx={{ fontSize: 30, fontWeight: 800 }}>Notifications</Typography>

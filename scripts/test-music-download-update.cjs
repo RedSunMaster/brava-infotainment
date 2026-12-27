@@ -9,6 +9,12 @@ const ts = require("typescript");
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "brava-music-update-"));
 const filename = path.resolve("src/musicDownloadMain.ts");
 const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+/** The real durableFile.ts, which saves the module's files. */
+const durable = (() => {
+ const loaded = new Module(path.resolve("src/durableFile.ts"), module);
+ loaded._compile(ts.transpileModule(fs.readFileSync("src/durableFile.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, loaded.id);
+ return loaded.exports;
+})();
 let online = true;
 let spawned = [];
 const child = () => spawned[spawned.length - 1];
@@ -20,8 +26,9 @@ function start() {
  loaded.paths = module.paths;
  const originalRequire = loaded.require.bind(loaded);
  loaded.require = name => {
-  if (name === "electron") return { app: { getPath: () => testDir, on: (event, fn) => { appEvents[event] = fn; } }, net: { isOnline: () => online }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
+  if (name === "electron") return { app: { getPath: () => testDir, on: (event, fn) => { appEvents[event] = fn; } }, net: { isOnline: () => online, fetch: async () => ({ ok: true }) }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
   if (name === "child_process") return { spawn: (_python, args) => { const c = new EventEmitter(); c.args = args; c.kill = () => { c.killed = true; setImmediate(() => c.emit("close", null)); }; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); spawned.push(c); return c; } };
+  if (name === "./durableFile") return durable;
   if (name === "./musicDownloadDriver.py?raw") return { __esModule: true, default: "# Brava driver" };
   if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
   if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
@@ -131,6 +138,36 @@ const source = { kind: "playlist", id: "p1", name: "Road Trip" };
  app = start();
  assert.equal(await app.handlers["music-download:status"](), null);
  assert.equal(spawned.length, 0);
+ // Songs an update could not save are tried again by the next one, and it is not finished until they are.
+ for (const saved of [[], [], ["G"]]) {
+  spawned = [];
+  const retry = await app.handlers["music-download:start"]({}, "Road Trip", ["G", "E", "B", "D", "C"].map(track), source, first.id);
+  await waitFor(() => spawned.length === 1, "the missing song to be tried");
+  if (saved.length) save(saved); else child().emit("close", 1);
+  await waitFor(() => retry.state !== "running", "the retry to finish");
+  assert.equal(retry.state, saved.length ? "complete" : "partial");
+ }
+ // A song taken out and later put back is downloaded again, though the update that first added it went well.
+ spawned = [];
+ const without = await app.handlers["music-download:start"]({}, "Road Trip", ["E", "B", "D", "C"].map(track), source, first.id);
+ await waitFor(() => without.state !== "running", "the song to be taken out");
+ assert.equal(spawned.length, 0);
+ const back = await app.handlers["music-download:start"]({}, "Road Trip", ["G", "E", "B", "D", "C"].map(track), source, first.id);
+ await waitFor(() => spawned.length === 1, "the song to be downloaded again");
+ child().emit("close", 1);
+ await waitFor(() => back.state !== "running", "the update to end");
+ assert.equal(back.state, "partial", "a song whose file is gone is not counted as saved");
+ assert.deepEqual(names(back.playlist.tracks), ["E", "B", "D", "C"].map(file));
+
+ // A song left empty by a power cut is downloaded again by an update.
+ fs.writeFileSync(path.join(firstOut, "Playlist", file("B")), "");
+ spawned = [];
+ const mended = await app.handlers["music-download:start"]({}, "Road Trip", ["E", "B", "D", "C"].map(track), source, first.id);
+ await waitFor(() => spawned.length === 1, "the empty song's download");
+ save(["B"]);
+ await waitFor(() => mended.state !== "running", "the empty song to be replaced");
+ assert.equal(mended.state, "complete");
+ assert.ok(mended.playlist.tracks.every(t => fs.statSync(t.path).size > 0));
  console.log("Updating downloads passed");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
  if (!path.resolve(testDir).startsWith(path.resolve(os.tmpdir()) + path.sep)) throw new Error("Unexpected test directory");

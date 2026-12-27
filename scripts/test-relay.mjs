@@ -54,8 +54,31 @@ test("unpairing removes everything for that code only", async () => {
 	const other = "ZZZZ1234EFGH5678";
 	for (const code of [CODE, other]) await call(env, "PUT", { code, body: place });
 	await handle(new Request("http://relay/car", { method: "DELETE", headers: { authorization: `Bearer ${CODE}` } }), env, 1000);
-	assert.equal(await waiting(env), null);
+	const { results } = await env.DB.prepare("SELECT kind FROM docs WHERE kind <> ?").bind("stops").all();
+	assert.deepEqual(results.map((row) => row.kind), ["unpaired"]);
 	assert.ok(await waiting(env, { code: other }));
+});
+test("a code the car has ended is refused from then on, but ending it again is not", async () => {
+	const env = { DB: memoryDb() };
+	const request = async (method, path, body) => { const reply = await handle(new Request(`http://relay/${path}`, { method, headers: { authorization: `Bearer ${CODE}` }, body }), env, 1000); return [reply.status, (await reply.json()).error]; };
+	assert.equal((await request("PUT", "location", '{"lat":1,"lng":2}'))[0], 200);
+	assert.deepEqual(await request("DELETE", "car"), [200, undefined]);
+	for (const [method, path, body] of [["GET", "destination"], ["PUT", "destination", place], ["PUT", "location", '{"lat":1,"lng":2}'], ["GET", "stats"], ["GET", "logbook"], ["PUT", "logbook", '{"entries":[],"reminders":{}}'], ["POST", "watch"]])
+		assert.deepEqual(await request(method, path, body), [410, "unpaired"], `${method} ${path}`);
+	assert.deepEqual(await request("DELETE", "car"), [200, undefined]);
+	assert.equal((await request("GET", "config"))[0], 200);
+});
+test("an unpairing that fails part way changes nothing, so it can be tried again", async () => {
+	const env = { DB: memoryDb() };
+	const request = (method, path, body) => handle(new Request(`http://relay/${path}`, { method, headers: { authorization: `Bearer ${CODE}` }, body }), env, 1000);
+	await request("PUT", "location", '{"lat":1,"lng":2}');
+	const { prepare } = env.DB;
+	env.DB.prepare = (sql) => prepare(sql.startsWith("DELETE FROM fog") ? "DELETE FROM fog WHERE nothing = ?" : sql);
+	await assert.rejects(request("DELETE", "car"));
+	env.DB.prepare = prepare;
+	assert.deepEqual((await (await request("GET", "location")).json()).location, { lat: 1, lng: 2, heading: 0 });
+	assert.equal((await request("DELETE", "car")).status, 200);
+	assert.equal((await request("GET", "location")).status, 410);
 });
 test("a large explored map is kept, junk and oversized ones refused, and unpairing removes it", async () => {
 	const env = { DB: memoryDb() };
@@ -65,5 +88,5 @@ test("a large explored map is kept, junk and oversized ones refused, and unpairi
 	assert.equal((await (await request("GET")).json()).fog.data.length, data.length);
 	for (const body of ['{"data":"<script>"}', "{}", JSON.stringify({ data: "A".repeat(1600000) })]) assert.equal((await request("PUT", "fog", body)).status, 400);
 	await request("DELETE", "car");
-	assert.equal((await (await request("GET")).json()).fog, null);
+	assert.equal(await env.DB.prepare("SELECT car FROM fog WHERE updated > ?").bind(0).first(), null);
 });

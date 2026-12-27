@@ -20,9 +20,9 @@ export default function ConfirmNavDialog({ position, placeName, duration, distan
  // What each route is best at, so the choice is not just two similar numbers.
  const fastest = several ? Math.min(...choices.map((c) => c.seconds ?? Infinity)) : undefined;
  const shortest = several ? Math.min(...choices.map((c) => c.km ?? Infinity)) : undefined;
- const arrival = etaSeconds === undefined || detour ? null : new Date(Date.now() + etaSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+ const arrival = etaSeconds === undefined || detour ? null : new Date(Date.now() + etaSeconds * 1000).toLocaleTimeString("en-NZ", { hour: "numeric", minute: "2-digit" });
  const summary = arrival ? (several ? `Arrive ${arrival}` : `Arrive ${arrival} · ${duration} · ${distance}`) : `${duration} · ${distance}`;
- return <Box role="region" aria-label="Route preview" sx={{ bgcolor: (theme) => alpha(theme.palette.background.paper, 0.92), borderRadius: 3, p: 2, border: "1px solid", borderColor: "divider", boxShadow: 6, display: "grid", gap: 1.5 }}>
+ return <Box role="region" aria-label="Route preview" sx={{ bgcolor: (theme) => alpha(theme.palette.background.paper, 0.92), borderRadius: 3, p: 2, border: "1px solid", borderColor: "divider", boxShadow: 6, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 1.5 }}>
   <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
    <Box sx={{ flex: 1, minWidth: 0 }}>
     <Typography noWrap sx={{ fontSize: 30, fontWeight: 700, lineHeight: 1.2 }}>{placeName.split(",")[0]}</Typography>
@@ -33,7 +33,8 @@ export default function ConfirmNavDialog({ position, placeName, duration, distan
   </Box>
   {several && <Box role="group" aria-label="Alternative routes" sx={{ display: "flex", gap: 1, width: "100%" }}>{choices.map((choice, index) => {
    const on = selected === index;
-   const slower = choice.seconds !== undefined && fastest !== undefined ? Math.round((choice.seconds - fastest) / 60) : 0;
+   // From the minutes as shown, or "19 min" beside "22 min" could say +2.
+   const slower = choice.seconds !== undefined && fastest !== undefined ? Math.round(choice.seconds / 60) - Math.round(fastest / 60) : 0;
    const label = (choice.seconds === fastest ? "Fastest" : choice.km === shortest ? "Shortest" : "Slower") + (slower > 0 ? ` · +${slower} min` : "");
    return <DriveButton key={index} color="inherit" disabled={disabled} aria-pressed={on} onClick={() => { setLeft(undefined); onChoose?.(index); }}
     sx={{ flex: "1 1 0", minWidth: 0, whiteSpace: "nowrap", minHeight: 84, px: 2.5, py: 1, borderRadius: 3, justifyContent: "flex-start", textAlign: "left", display: "grid", gap: 0, alignContent: "center",

@@ -1,8 +1,9 @@
 import { app, ipcMain } from "electron";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PbfReader } from "pbf";
 import { VectorTile } from "@mapbox/vector-tile";
+import { deleteSaved, inTurn, loadSaved, writeSaved, type SavedLoad } from "./savedFile";
 
 /**
  * Pac-Man mode's files: one save per profile (score, stats and which dots are eaten), and the roads of each map tile,
@@ -29,9 +30,8 @@ const MAPBOX_CLASSES = new Set(["motorway", "motorway_link", "trunk", "trunk_lin
 const MAPBOX_SKIP_TYPES = /driveway|parking|drive.?through|emergency|alley/i;
 
 const fileFor = (id: unknown): string | null => typeof id === "string" && /^[a-z0-9_-]{1,40}$/i.test(id) ? path.join(GAME_FOLDER(), `${id}.json`) : null;
-const queues = new Map<string, Promise<void>>();
 
-export type PacmanLoad = { status: "ok"; data: unknown } | { status: "missing" } | { status: "error"; message: string };
+export type PacmanLoad = SavedLoad;
 /** A tile's roads: each a flat list of lng, lat, lng, lat, … */
 export interface RoadsTile { fetchedAt: number; source: "mapbox" | "osm"; ways: number[][] }
 
@@ -113,14 +113,21 @@ function overpassRoads(tx: number, ty: number): Promise<number[][] | null> {
 	return result;
 }
 
-async function fetchTile(tx: number, ty: number, token: string | null): Promise<RoadsTile | null> {
-	const file = path.join(ROADS_FOLDER(), `${tx}_${ty}.json`);
-	let cached: RoadsTile | null = null;
+const tileFile = (tx: number, ty: number) => path.join(ROADS_FOLDER(), `${tx}_${ty}.json`);
+const isFresh = (tile: RoadsTile) => Date.now() - tile.fetchedAt < (tile.source === "mapbox" ? MAPBOX_FRESH_MS : OSM_FRESH_MS);
+/** The tile as saved on this computer, or null. */
+async function savedTile(tx: number, ty: number): Promise<RoadsTile | null> {
 	try {
-		const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<RoadsTile>;
-		if (Array.isArray(parsed.ways) && typeof parsed.fetchedAt === "number") cached = { fetchedAt: parsed.fetchedAt, source: parsed.source === "osm" ? "osm" : "mapbox", ways: parsed.ways };
+		const parsed = JSON.parse(await readFile(tileFile(tx, ty), "utf8")) as Partial<RoadsTile>;
+		if (Array.isArray(parsed.ways) && typeof parsed.fetchedAt === "number") return { fetchedAt: parsed.fetchedAt, source: parsed.source === "osm" ? "osm" : "mapbox", ways: parsed.ways };
 	} catch { /* Not saved yet, or damaged: looked up again. */ }
-	if (cached && Date.now() - cached.fetchedAt < (cached.source === "mapbox" ? MAPBOX_FRESH_MS : OSM_FRESH_MS)) return cached;
+	return null;
+}
+
+async function fetchTile(tx: number, ty: number, token: string | null): Promise<RoadsTile | null> {
+	const file = tileFile(tx, ty);
+	const cached = await savedTile(tx, ty);
+	if (cached && isFresh(cached)) return cached;
 	let fresh: RoadsTile | null = null;
 	const fromMapbox = token ? await mapboxRoads(tx, ty, token) : null;
 	if (fromMapbox) fresh = { fetchedAt: Date.now(), source: "mapbox", ways: fromMapbox };
@@ -143,43 +150,34 @@ export function registerPacmanIpc(): void {
 	ipcMain.handle("pacman:load", async (_event, id: unknown): Promise<PacmanLoad> => {
 		const file = fileFor(id);
 		if (!file) return { status: "error", message: "bad profile id" };
-		await queues.get(file);
-		try { return { status: "ok", data: JSON.parse(await readFile(file, "utf8")) as unknown }; } catch (cause) {
-			if ((cause as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
-			return { status: "error", message: String(cause) };
-		}
+		return inTurn(file, () => loadSaved(file));
 	});
-	ipcMain.handle("pacman:save", (_event, id: unknown, data: unknown) => {
+	// Rejects if the game is not safely on the disk, so the renderer keeps it as unsaved and tries again.
+	ipcMain.handle("pacman:save", async (_event, id: unknown, data: unknown) => {
 		const file = fileFor(id);
 		if (!file || typeof data !== "string") return false;
-		const write = async () => {
-			await mkdir(GAME_FOLDER(), { recursive: true });
-			// Written beside the real file and then swapped in, so a power cut mid-write never loses the save.
-			const temp = `${file}.tmp`;
-			await writeFile(temp, data, "utf8");
-			await rename(temp, file);
-		};
-		const next = (queues.get(file) ?? Promise.resolve()).then(write, write).catch((cause: unknown) => console.error("Pac-Man save failed:", cause));
-		queues.set(file, next);
-		return next.then(() => true);
+		await inTurn(file, () => writeSaved(file, data));
+		return true;
 	});
 	ipcMain.handle("pacman:delete", async (_event, id: unknown) => {
 		const file = fileFor(id);
 		if (!file) return false;
-		await queues.get(file);
-		try { await unlink(file); } catch { /* Nothing saved yet. */ }
+		await inTurn(file, () => deleteSaved(file));
 		return true;
 	});
-	// The roads of one zoom-14 map tile (with the Mapbox token to get them from Mapbox), or null if they could not be had.
-	ipcMain.handle("pacman:roads", (_event, tx: unknown, ty: unknown, token: unknown): Promise<RoadsTile | null> => {
+	// The roads of one zoom-14 map tile (with the Mapbox token to get them from Mapbox), or null if they could not be had. With
+	// `savedOnly`, the answer never waits for the network: an old copy is used as it is, and a new one fetched for next time.
+	ipcMain.handle("pacman:roads", async (_event, tx: unknown, ty: unknown, token: unknown, savedOnly?: unknown): Promise<RoadsTile | null> => {
 		const limit = 2 ** TILE_ZOOM;
-		if (!Number.isInteger(tx) || !Number.isInteger(ty) || (tx as number) < 0 || (ty as number) < 0 || (tx as number) >= limit || (ty as number) >= limit) return Promise.resolve(null);
+		if (!Number.isInteger(tx) || !Number.isInteger(ty) || (tx as number) < 0 || (ty as number) < 0 || (tx as number) >= limit || (ty as number) >= limit) return null;
+		const saved = savedOnly === true ? await savedTile(tx as number, ty as number) : null;
+		if (savedOnly === true && (!saved || isFresh(saved))) return saved;
 		const key = `${String(tx)},${String(ty)}`;
 		let pending = inFlight.get(key);
 		if (!pending) {
 			pending = fetchTile(tx as number, ty as number, typeof token === "string" && /^[\w.-]{10,400}$/.test(token) ? token : null).finally(() => inFlight.delete(key));
 			inFlight.set(key, pending);
 		}
-		return pending;
+		return saved ?? pending;
 	});
 }

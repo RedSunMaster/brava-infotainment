@@ -4,6 +4,8 @@ import {
 	type PaletteMode,
 	type SimplePaletteColorOptions,
 } from "@mui/material/styles";
+// The files for the typeface named below. Without them the text falls back to whatever each computer happens to have.
+import "./index.css";
 
 declare module "@mui/material/styles" {
 	interface Palette {
@@ -30,13 +32,14 @@ const NIGHT = {
 	surface: "#182027",
 };
 
+// Error, warning and success are used as small text as well as fills, so by day they are dark enough to read on a light panel in the sun.
 const DAY = {
 	primary: "#075985",
 	secondary: "#0284C7",
-	error: "#FF3B30",
-	warning: "#B7791F",
+	error: "#B3261E",
+	warning: "#7A4F0B",
 	info: "#0284C7",
-	success: "#16A34A",
+	success: "#0F6B34",
 	bgDefault: "#D3DAE2",
 	bgPaper: "#E2E7ED",
 	textPrimary: "#101820",

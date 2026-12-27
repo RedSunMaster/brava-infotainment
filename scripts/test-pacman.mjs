@@ -11,7 +11,7 @@ async function compile(name, links = {}) {
 }
 const explorationUrl = await compile("exploration");
 const { distanceM } = await import(explorationUrl);
-const { Pacman, dotsAlong, dotsFromWays, dotId, multiplierFor, tileOf, tileKey, tileBounds, tilesAround, DOT_SPACING_M, EAT_RADIUS_M, POINTS_DOT, STREAK_GAP_MS, REGROW_MS } = await import(await compile("pacman", { exploration: explorationUrl }));
+const { Pacman, dotsAlong, dotsFromWays, dotId, multiplierFor, tileOf, tileKey, tileBounds, tilesAround, getTiles, tilesDue, DOT_SPACING_M, EAT_RADIUS_M, POINTS_DOT, STREAK_GAP_MS, REGROW_MS } = await import(await compile("pacman", { exploration: explorationUrl }));
 const { toLocalMetres, MERCATOR_M_PER_DEGREE } = await import(await compile("localMetres", { exploration: explorationUrl }));
 const { initialGameMode, isGameMode, GAME_MODES } = await import(await compile("gameModes"));
 
@@ -311,4 +311,24 @@ test("the dots layer's local metres land on the map's own Mercator coordinates, 
 		const old = [ax + x * perMetre, ay - (north / 110_540 * MERCATOR_M_PER_DEGREE) * perMetre];
 		if (Math.abs(north) >= 3_000) assert.ok(Math.hypot(old[0] - truth[0], old[1] - truth[1]) / perMetre > 15);
 	}
+});
+
+test("a tile whose roads cannot be had does not hold up the ones already saved, or the rest", async () => {
+	const saved = new Set(["3,0", "5,0"]);
+	const asked = [], used = [];
+	const get = async (tx, ty, savedOnly) => { asked.push(`${tx}${savedOnly ? " saved" : ""}`); return saved.has(`${tx},${ty}`) || (!savedOnly && tx === 4) ? { tx } : null; };
+	await getTiles([[1, 0], [3, 0], [4, 0], [5, 0]], get, ([tx], tile) => { used.push(`${tx}${tile ? "" : " failed"}`); return true; });
+	assert.deepEqual(used, ["3", "5", "1 failed", "4"]);
+	assert.deepEqual(asked, ["1 saved", "3 saved", "4 saved", "5 saved", "1", "4"], "every saved copy is looked for before the network is");
+	// Told to stop (the car has moved on), it does.
+	used.length = 0;
+	await getTiles([[1, 0], [4, 0]], get, ([tx]) => { used.push(tx); return false; });
+	assert.deepEqual(used, [1]);
+});
+
+test("failed tiles are left alone for a while, then tried after any not tried yet", () => {
+	const tiles = [[1, 0], [2, 0], [3, 0], [4, 0]];
+	const failed = new Map([["1,0", 100_000], ["2,0", 90_000], ["3,0", 125_000]]);
+	assert.deepEqual(tilesDue(tiles, failed, 131_000, 30_000), [[4, 0], [2, 0], [1, 0]]);
+	assert.deepEqual(tilesDue([[3, 0]], failed, 131_000, 30_000), []);
 });

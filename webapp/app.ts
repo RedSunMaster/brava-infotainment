@@ -15,15 +15,16 @@ import { shuttleLayer, type CarPosition } from "./shuttle";
 import { fogView } from "./fog";
 import { heatmapView } from "./heatmap";
 import { HEATMAP_KEY } from "../src/lib/heatmapLayer";
-import { setupPairing } from "./pairing";
+import { endedPairing } from "./api";
+import { ENDED_KEY, setupPairing } from "./pairing";
 import { leaderboard, music, notifications, replay, stopNotifications, stopReplay, type SharedTrip } from "./extras";
-import { liveShare, savedPlaces, stopList, STOPS_KEY, walkUrl } from "./journey";
+import { liveShare, savedPlaces, stopList, STOPS_KEY, walkUrl, WATCH_KEY } from "./journey";
 import { logbook } from "./logbook";
-import { readShared } from "./shared";
+import { hasLink, readShared, type Shared } from "./shared";
 import { backStack } from "./back";
 import { forgetKept, keeping, KEPT_HEADER } from "./cache";
 import { placeManager } from "./places";
-import { RANGES, rangeOf, tripCsv, type LogTrip, type Range } from "./export";
+import { exportNote, logTrips, RANGES, rangeOf, tripCsv, type LogTrip, type Range } from "./export";
 import { fuelPerKm } from "../src/lib/logbook";
 import { watchDrive } from "./watch";
 
@@ -40,18 +41,26 @@ interface Place { name: string; address: string; coords: Coordinates }
 let chosen: Place | null = null;
 /** Whether closing the chosen place goes back to the search it was found in. */
 let backToFinder = false;
+/** Counts the places opened and searched for, so a link still waiting for signal gives way to whatever came after it. */
+let opened = 0;
 let car: CarPosition | null = null;
 let marker: mapboxgl.Marker | null = null;
-let showPlace: (place: Place) => void = () => say("The map is still loading.");
 let searching: AbortController | null = null;
 let sent: ReturnType<typeof sendTracker>;
 let mapRef: mapboxgl.Map | null = null;
 let stops: ReturnType<typeof stopList>;
 let trips: SharedTrip[] = [];
 let loadPlaces: () => Promise<void> = async () => {};
+/** Settles once a place shared to the app has been shown, or cannot be yet. */
+let sharing: Promise<void> = Promise.resolve();
 
-const api = keeping((path, init = {}) =>
-	fetch(path, { ...init, headers: { authorization: `Bearer ${code}` }, signal: AbortSignal.timeout(10000) }));
+const api = keeping(async (path, init = {}) => {
+	const used = code;
+	const response = await fetch(path, { ...init, headers: { authorization: `Bearer ${used}` }, signal: AbortSignal.timeout(10000) });
+	// Not for a code that has been replaced meanwhile: that would throw the new one away.
+	if (await endedPairing(response) && used === code) void pairingEnded();
+	return response;
+});
 
 function say(message: string) {
 	const status = $("status");
@@ -67,7 +76,7 @@ function startMap() {
 	const appearance = ambientAppearance(new Date(), position, null);
 	mapboxgl.accessToken = token;
 	// The same basemap, terrain and time-of-day lighting as the car.
-	const map = new mapboxgl.Map({ container: "map", style: MAP_STYLE, config: { basemap: { lightPreset: appearance.period, showPointOfInterestLabels: true, show3dObjects: true, showLandmarkIcons: true } }, center: position, zoom: 11 });
+	const map = new mapboxgl.Map({ container: "map", style: MAP_STYLE, config: { basemap: { lightPreset: appearance.period, showPointOfInterestLabels: true, show3dObjects: true, showLandmarkIcons: true } }, center: chosen?.coords ?? position, zoom: chosen ? 15 : 11 });
 	map.on("style.load", () => { applyTerrain(map); applyMapAppearance(map, appearance.period, null); });
 	// You are the usual blue dot; the car is the shuttle.
 	const locate = new mapboxgl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true, showUserHeading: true });
@@ -76,10 +85,13 @@ function startMap() {
 	// Not while another page is open: a map with no size cannot work out where anything is.
 	new ResizeObserver(([{ contentRect }]) => { if (contentRect.width && contentRect.height) map.resize(); }).observe($("map-area"));
 	locate.on("geolocate", (event) => { const { longitude, latitude } = (event as unknown as GeolocationPosition).coords; position = [longitude, latitude]; });
-	map.once("load", () => locate.trigger());
+	// Going to where the phone is would take the map off a place that was shared to the app.
+	map.once("load", () => void sharing.then(() => { if (!chosen) locate.trigger(); }));
 	marker = new mapboxgl.Marker({ color: "#ffa032" });
+	if (chosen) marker.setLngLat(chosen.coords).addTo(map);
 	mapRef = map;
-	followCar(map);
+	map.on("style.load", () => map.addLayer(shuttleLayer(() => car)));
+	drawFindCar();
 	map.once("load", () => {
 		fogView(map, api, say, $<HTMLButtonElement>("fog"));
 		heatmapView(map, api, say, $<HTMLButtonElement>("heatmap"), $<HTMLButtonElement>("setting-heatmap"));
@@ -87,14 +99,14 @@ function startMap() {
 
 	// Press and hold the map to choose a spot that has no name.
 	onHold(map, ({ lng, lat }) => showPlace({ name: "Dropped pin", address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, coords: [lng, lat] }));
-	map.once("load", () => void receiveShared());
 }
 
 /** The search takes the whole screen while a place is being typed, so the keyboard does not crowd the results out. */
 const fullSearch = (on: boolean) => $("home-view").classList.toggle("searching", on);
 
-showPlace = (place) => {
+function showPlace(place: Place) {
 	chosen = place;
+	opened++;
 	backToFinder = !$("finder").hidden;
 	fullSearch(false);
 	if (mapRef) {
@@ -110,7 +122,7 @@ showPlace = (place) => {
 	$("save-place").hidden = !saver.shared();
 	$("save-note").textContent = "";
 	say("");
-};
+}
 
 /** One search session covers the typing up to a chosen place, which is how Mapbox counts them. */
 let session = crypto.randomUUID();
@@ -131,8 +143,9 @@ async function runSearch(query: string, quiet: boolean) {
 	window.clearTimeout(typing);
 	searching?.abort();
 	const request = (searching = new AbortController());
-	if (!quiet) say("Searching…");
+	if (!quiet) { opened++; say("Searching…"); }
 	try {
+		if (!token) await readToken().catch(() => { throw new Error("Search needs internet. Check your signal and try again."); });
 		const { results, warning } = await searchLocations(query, position, token, request.signal, session);
 		if (request !== searching) return;
 		say(results.length ? warning ?? "" : "No places found.");
@@ -157,8 +170,20 @@ $("search").addEventListener("submit", (event) => {
 	const query = $<HTMLInputElement>("query").value.trim();
 	if (!query) return;
 	$<HTMLInputElement>("query").blur();
-	void runSearch(query, false);
+	if (hasLink(query)) void openShared(readShared("", query, ""));
+	else void runSearch(query, false);
 });
+// iPhones cannot share to a web app, so there a link is copied in Maps and pasted here.
+$("query").addEventListener("paste", (event) => {
+	const text = event.clipboardData?.getData("text") ?? "";
+	if (!hasLink(text)) return;
+	event.preventDefault();
+	dropSearch();
+	$<HTMLInputElement>("query").value = text.trim();
+	$<HTMLInputElement>("query").blur();
+	void openShared(readShared("", text, ""));
+});
+if (/iPhone|iPad|iPod/.test(navigator.userAgent)) $<HTMLInputElement>("query").placeholder = "Search, or paste a Maps link";
 
 $("query").addEventListener("input", () => {
 	const query = $<HTMLInputElement>("query").value.trim();
@@ -166,7 +191,7 @@ $("query").addEventListener("input", () => {
 	// Clearing the box brings the recent places back.
 	if (!query) { dropSearch(); showRecent(); return; }
 	// Suggestions once there is enough to go on and the typing has paused.
-	if (query.length >= 3) typing = window.setTimeout(() => void runSearch(query, true), 400);
+	if (query.length >= 3 && !hasLink(query)) typing = window.setTimeout(() => void runSearch(query, true), 400);
 });
 $("query").addEventListener("focus", () => fullSearch(true));
 $("pick-on-map").addEventListener("click", () => fullSearch(false));
@@ -190,9 +215,9 @@ function onHold(map: mapboxgl.Map, held: (at: mapboxgl.LngLat) => void) {
 	map.on("contextmenu", (event) => { cancel(); held(event.lngLat); });
 }
 
-function followCar(map: mapboxgl.Map) {
+/** Where the car is, which has to show with no map: a basement car park is where it is wanted most. */
+function followCar() {
 	let seen = 0;
-	const button = $<HTMLButtonElement>("find-car");
 	const check = async () => {
 		let failed = false, offline = false;
 		try {
@@ -202,9 +227,9 @@ function followCar(map: mapboxgl.Map) {
 			const { location, updated } = (await response.json()) as { location: CarPosition | null; updated: number | null };
 			car = location;
 			seen = updated ?? 0;
-			map.triggerRepaint();
+			mapRef?.triggerRepaint();
 		} catch { failed = true; /* The last known place stays shown. */ }
-		button.disabled = !car;
+		drawFindCar();
 		const walk = $<HTMLAnchorElement>("walk");
 		walk.hidden = !car;
 		if (car) walk.href = walkUrl(car);
@@ -214,11 +239,12 @@ function followCar(map: mapboxgl.Map) {
 			: failed ? "Can't reach Brava. Check your internet." : "No location from the car yet.";
 		drawCarTitle();
 	};
-	button.addEventListener("click", () => { if (car) map.flyTo({ center: [car.lng, car.lat], zoom: 16, pitch: 45 }); });
-	map.on("style.load", () => map.addLayer(shuttleLayer(() => car)));
 	void check();
 	window.setInterval(() => void check(), 10000);
 }
+
+const drawFindCar = () => { $<HTMLButtonElement>("find-car").disabled = !car || !mapRef; };
+$("find-car").addEventListener("click", () => { if (car) mapRef?.flyTo({ center: [car.lng, car.lat], zoom: 16, pitch: 45 }); });
 
 function away([lng1, lat1]: Coordinates, [lng2, lat2]: Coordinates): string;
 function away(from: Coordinates, to: Coordinates, inMetres: true): number;
@@ -272,6 +298,7 @@ function openFinder() {
 	$<HTMLInputElement>("query").focus();
 }
 function closeFinder() {
+	opened++;
 	dropSearch();
 	$<HTMLInputElement>("query").value = "";
 	$("finder").hidden = true;
@@ -298,19 +325,29 @@ $("add-stop").addEventListener("click", () => {
 /** A place shared to the app from somewhere else on the phone. */
 async function receiveShared() {
 	const params = new URLSearchParams(location.search);
-	let shared = readShared(params.get("title") ?? "", params.get("text") ?? "", params.get("url") ?? "");
+	const shared = readShared(params.get("title") ?? "", params.get("text") ?? "", params.get("url") ?? "");
 	if (location.search) history.replaceState(null, "", "/");
+	if (shared) await openShared(shared);
+}
+
+/** Shows a shared or pasted place. A short link has to be looked up first, which waits for signal if there is none. */
+async function openShared(shared: Shared | null) {
+	const mine = ++opened;
 	if (shared?.kind === "short") {
+		const { name, url } = shared;
 		say("Reading the link…");
-		const name: string = shared.name;
 		try {
-			const response = await api(`/resolve?url=${encodeURIComponent(shared.url)}`);
-			if (!response.ok) throw new Error();
-			shared = readShared(name, name, ((await response.json()) as { url: string }).url);
-		} catch { shared = name ? { kind: "search", query: name } : null; }
-		say(shared ? "" : "Couldn't read that link. Search for the place instead.");
+			const response = await api(`/resolve?url=${encodeURIComponent(url)}`);
+			shared = response.ok ? readShared(name, name, ((await response.json()) as { url: string }).url) : name ? { kind: "search", query: name } : null;
+		} catch {
+			window.setTimeout(() => { if (mine === opened) void openShared({ kind: "short", name, url }); }, 10000);
+			if (mine === opened) say("No signal. The place opens once this phone is connected.");
+			return;
+		}
+		if (mine !== opened) return;
 	}
-	if (shared?.kind === "place") showPlace({ name: shared.name, address: "Shared to Brava", coords: shared.coords });
+	say(shared ? "" : "Couldn't read that link. Search for the place instead.");
+	if (shared?.kind === "place") { $<HTMLInputElement>("query").value = ""; showPlace({ name: shared.name, address: "From the link", coords: shared.coords }); }
 	else if (shared?.kind === "search") {
 		$("finder").hidden = false;
 		fullSearch(true);
@@ -412,10 +449,13 @@ function partButtons() {
 	return row;
 }
 
-async function loadHistory(): Promise<RecentTrip[] | null> {
+/** `oldest` is when the oldest trip the car keeps began. Older cars do not say. */
+interface History { trips: RecentTrip[]; oldest?: number }
+
+async function loadHistory(): Promise<History | null> {
 	const response = await api("/history").catch((): null => null);
 	if (!response?.ok) return null;
-	return ((await response.json()) as { value: { trips: RecentTrip[] } | null }).value?.trips ?? [];
+	return ((await response.json()) as { value: History | null }).value ?? { trips: [] };
 }
 
 /** The latest trips, and as many older ones as have been asked for. */
@@ -433,7 +473,7 @@ function olderButton(latest: RecentTrip[]): Node[] {
 	button.addEventListener("click", async () => {
 		button.disabled = true;
 		const found = await loadHistory();
-		if (found) { older = found; olderShown += 50; drawTrips(); }
+		if (found) { older = found.trips; olderShown += 50; drawTrips(); }
 		else { button.disabled = false; button.textContent = "Could not load. Try again"; }
 	});
 	return [button];
@@ -442,7 +482,7 @@ function olderButton(latest: RecentTrip[]): Node[] {
 /** Saves the trip log as a spreadsheet: shared on a phone that can, otherwise downloaded. One card, so it stays open as the page redraws. */
 function exportCard(latestTrips: () => RecentTrip[]): Node {
 	const card = element("article"), details = element("details"), select = element("select"), button = element("button", "Export", "primary wide"), note = element("small", "", "muted");
-	let trips: LogTrip[] | null = null;
+	let history: History | null = null;
 	for (const [value, label] of RANGES) {
 		const option = element("option", label);
 		option.value = value;
@@ -453,16 +493,27 @@ function exportCard(latestTrips: () => RecentTrip[]): Node {
 	select.addEventListener("change", () => { exportRange = select.value as Range; });
 	button.type = "button";
 	note.setAttribute("role", "status");
-	// Fetched on opening: a phone only lets a file be shared straight after a tap.
-	details.addEventListener("toggle", async () => { if (details.open) trips = await loadHistory(); });
+	// Fetched on opening: a phone only lets a file be shared straight after a tap. Nothing is exported before it arrives, as
+	// the few latest trips would pass for the whole log.
+	const fetchHistory = async () => {
+		button.disabled = true;
+		note.textContent = "Loading the trips…";
+		history = await loadHistory();
+		button.disabled = false;
+		button.textContent = history ? "Export" : "Try again";
+		note.textContent = history ? "" : "Could not load the trips. Check your internet.";
+	};
+	details.addEventListener("toggle", () => { if (details.open) void fetchHistory(); });
 	button.addEventListener("click", () => {
+		if (!history) { void fetchHistory(); return; }
 		const [from, to] = rangeOf(exportRange, new Date());
-		const chosenTrips = (trips?.length ? trips : latestTrips()).filter((trip) => trip.start >= from && trip.start < to);
-		if (!chosenTrips.length) { note.textContent = "No trips in that time."; return; }
+		const known = logTrips<LogTrip>(history.trips, latestTrips());
+		const chosenTrips = known.filter((trip) => trip.start >= from && trip.start < to);
+		note.textContent = exportNote(chosenTrips.length, from, known, history.oldest ?? null);
+		if (!chosenTrips.length) return;
 		const name = `brava-trips-${new Date().toLocaleDateString("en-CA")}.csv`;
 		// The mark at the start tells a spreadsheet the file is UTF-8.
 		const file = new File(["\ufeff", tripCsv(chosenTrips, logbookDoc?.tags ?? {})], name, { type: "text/csv" });
-		note.textContent = `${chosenTrips.length} ${chosenTrips.length === 1 ? "trip" : "trips"}.`;
 		if (navigator.canShare?.({ files: [file] })) { void navigator.share({ files: [file] }).catch((): void => undefined); return; }
 		const link = element("a");
 		link.href = URL.createObjectURL(file);
@@ -484,6 +535,7 @@ const tripActions: TripActions = {
 		if (saved) logbookDoc = saved;
 		return !!saved;
 	},
+	mapToken: () => token,
 	fuelCost: (metres) => {
 		const perKm = logbookDoc && fuelPerKm(logbookDoc.entries);
 		return perKm ? (metres / 1000) * perKm : null;
@@ -565,6 +617,7 @@ async function loadStats() {
 		statsFailed = true;
 	}
 	$("profile").textContent = stats?.stats ? `Showing ${stats.stats.profile}'s car.` : "Paired.";
+	sent.refresh();
 	drawHome();
 	if (tab === "trips") drawTrips();
 	// After the stats, which say how far the car has driven.
@@ -607,25 +660,42 @@ $("unpair-yes").addEventListener("click", async () => {
 });
 
 function forgetCar() {
-	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY, HEATMAP_KEY]) localStorage.removeItem(key);
+	for (const key of [KEY, RECENT, SENT_KEY, STOPS_KEY, HEATMAP_KEY, WATCH_KEY]) localStorage.removeItem(key);
 	forgetKept();
+}
+
+/** The car has ended this pairing, and with it everything it had shared: back to the first screen, which says so. */
+let ending = false;
+async function pairingEnded() {
+	if (ending) return;
+	ending = true;
+	// A subscription left behind would look turned on after pairing again, and never be sent anything.
+	const ended = code;
+	await Promise.race([stopNotifications(api).catch((): void => undefined), new Promise((resolve) => window.setTimeout(resolve, 3000))]);
+	if (code !== ended) return;
+	forgetCar();
+	localStorage.setItem(ENDED_KEY, "1");
+	location.reload();
 }
 
 function start() {
 	if (!code) { $("pair").hidden = false; return; }
 	$("pair").hidden = true;
 	$("main").hidden = false;
-	sent = sendTracker(api);
+	sent = sendTracker(api, () => !!(stats?.stats as { offersOnTrip?: boolean } | null | undefined)?.offersOnTrip);
 	stops = stopList();
 	liveShare(api, say);
 	loadPlaces = savedPlaces(api, (place) => showPlace(place));
 	void loadPlaces();
 	void saver.load();
 	showRecent();
+	followCar();
+	// Before the map, which may be a long time coming, or not come at all.
+	sharing = receiveShared();
 	void loadMap();
 	void loadStats();
 	// Opened with no signal: the map and everything else catch up when it returns.
-	window.addEventListener("online", () => { if (!mapRef) void loadMap(); void loadStats(); void loadPlaces(); });
+	window.addEventListener("online", () => { void loadMap(); void loadStats(); void loadPlaces(); });
 	const sync = backStack(window, depth, back);
 	new MutationObserver(sync).observe($("main"), { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
 }
@@ -645,14 +715,33 @@ function back() {
 	else closeFinder();
 }
 
+/** The map's and the search's token. */
+async function readToken() {
+	const response = await fetch("/config", { signal: AbortSignal.timeout(10000) });
+	if (!response.ok) throw new Error();
+	token = ((await response.json()) as { mapboxToken: string | null }).mapboxToken ?? "";
+}
+
+const NO_MAP = "Could not load the map. It is tried again when there is signal.";
+let mapTimer = 0;
+let mapLoading = false;
+let mapFailed = false;
 async function loadMap() {
+	window.clearTimeout(mapTimer);
+	if (mapRef || mapLoading) return;
+	mapLoading = true;
 	try {
-		token = ((await (await fetch("/config")).json()) as { mapboxToken: string | null }).mapboxToken ?? "";
-		if (token) startMap();
-		else say("The map is not set up yet.");
+		await readToken();
 	} catch {
-		say("Could not load the map. Check your internet and reload.");
-	}
+		// Said once: the message is in the way of anything else said since.
+		if (!mapFailed) say(NO_MAP);
+		mapFailed = true;
+		mapTimer = window.setTimeout(() => void loadMap(), 15000);
+		return;
+	} finally { mapLoading = false; }
+	if ($("status").textContent === NO_MAP) say("");
+	if (!token) { say("The map is not set up yet."); return; }
+	try { startMap(); } catch { say("This phone could not show the map."); }
 }
 
 // The app is pinned to the screen, but a phone may still have scrolled the page to show the search box over the keyboard.
@@ -668,11 +757,13 @@ else {
 	setupPairing(code, async (typed) => {
 		const another = !!code;
 		if (another) {
+			ending = true;
 			await stopNotifications(api).catch((): void => undefined);
 			forgetCar();
 		}
 		code = typed;
 		localStorage.setItem(KEY, code);
+		localStorage.removeItem(ENDED_KEY);
 		if (another) location.reload();
 		else start();
 	});

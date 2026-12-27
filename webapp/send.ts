@@ -17,16 +17,23 @@ export function nextState(sent: Sent, waitingId: string | null, now: number): Se
 }
 
 const TEXT: Record<Sent["state"], [string, string]> = {
-	waiting: ["Waiting for the car", "It collects it when it is running with internet."],
-	collected: ["The car has it", "Check the car's screen to start the route."],
+	// Right for every car: until it has said that it can show one during a trip, it may be on a version that cannot.
+	waiting: ["Waiting for the car", "It shows up on the car's screen when the car is running with internet. If it is on a trip, that is once the trip ends."],
+	collected: ["The car has it", "The driver decides on the car's screen."],
 	replaced: ["Replaced", "Another destination was sent after this one."],
 	expired: ["No longer waiting", "Over a week has passed. If the car did not get it, send it again."],
 	queued: ["Waiting for signal", "Brava sends it once this phone is online, while the app is open. Dismiss to cancel."],
 	unsent: ["Not sent", "It waited too long. Send it again."],
 };
 
-/** Shows the card, and returns what to call once something has been sent, or could not be for lack of signal. */
-export function sendTracker(api: Api) {
+/** What the card says. `offersOnTrip`: the car shows it during a trip too, where it stays until the driver answers. */
+export function sentText({ state, name }: Sent, offersOnTrip: boolean): { title: string; detail: string } {
+	const [title, detail] = TEXT[state];
+	return { title: `${title}: ${name}`, detail: state === "waiting" && offersOnTrip ? "It shows up on the car's screen when the car is running with internet, and waits there for the driver to answer." : detail };
+}
+
+/** Shows the card, and returns what to call once something has been sent, or could not be for lack of signal. `offersOnTrip`: see sentText. */
+export function sendTracker(api: Api, offersOnTrip: () => boolean) {
 	const $ = (id: string) => document.getElementById(id) as HTMLElement;
 	let sent: Sent | null = null;
 	try { sent = JSON.parse(localStorage.getItem(SENT_KEY) ?? "null"); } catch { /* Forgotten. */ }
@@ -34,9 +41,9 @@ export function sendTracker(api: Api) {
 	function show() {
 		$("sent").hidden = !sent;
 		if (!sent) return;
-		const [title, detail] = TEXT[sent.state];
+		const { title, detail } = sentText(sent, offersOnTrip());
 		$("sent").dataset.state = sent.state;
-		$("sent-title").textContent = `${title}: ${sent.name}`;
+		$("sent-title").textContent = title;
 		$("sent-detail").textContent = detail;
 	}
 	function keep(value: Sent | null) {
@@ -78,6 +85,8 @@ export function sendTracker(api: Api) {
 	window.setInterval(() => void check(), 5000);
 	window.addEventListener("online", () => void check());
 	return {
+		/** What the car says it can do may have changed. */
+		refresh: show,
 		sent: (id: string, name: string) => keep({ id, name, at: Date.now(), state: "waiting" }),
 		queue: (body: string, name: string) => keep({ id: "", name, at: Date.now(), state: "queued", body }),
 	};

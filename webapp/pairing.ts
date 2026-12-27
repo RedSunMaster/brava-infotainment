@@ -1,11 +1,15 @@
 /** The first screen: entering the car's pairing code, and installing the app. */
 import { dots } from "./dots";
+import { endedPairing } from "./api";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const LENGTH = 16;
 /** What was typed or pasted, as the code's characters. The code never uses O, I or L, so those are read as 0 and 1. */
 const clean = (text: string) => text.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-HJKMNP-TV-Z]/g, "").slice(0, LENGTH);
 const grouped = (code: string) => code.match(/.{1,4}/g)?.join(" ") ?? "";
+
+/** Set once the car has ended the pairing, so the first screen says why it is back. */
+export const ENDED_KEY = "brava-pairing-ended";
 
 interface InstallEvent extends Event { prompt: () => Promise<void> }
 
@@ -27,6 +31,7 @@ export function setupPairing(current: string, paired: (code: string) => void) {
 	let unknown = "";
 	dots("BRAVA", $("wordmark") as unknown as SVGSVGElement);
 	offerInstall();
+	$("pair-ended").hidden = !localStorage.getItem(ENDED_KEY);
 
 	const show = () => {
 		const typed = clean(input.value);
@@ -58,10 +63,16 @@ export function setupPairing(current: string, paired: (code: string) => void) {
 			// A mistyped code would pair happily and then show nothing, so see whether a car has used this one.
 			const ask = async (path: string, key: string) => {
 				const response = await fetch(path, { headers: { authorization: `Bearer ${code}` }, signal: AbortSignal.timeout(10000) });
+				if (await endedPairing(response)) return "ended";
 				if (!response.ok) throw new Error();
 				return ((await response.json()) as Record<string, unknown>)[key];
 			};
 			const [stats, location] = await Promise.all([ask("/stats", "stats"), ask("/location", "location")]);
+			if (stats === "ended" || location === "ended") {
+				show();
+				error.textContent = "The car has ended the pairing with this code. Create a new code on the car, then use that one.";
+				return;
+			}
 			if (stats || location) { paired(code); return; }
 			unknown = code;
 			show();

@@ -10,6 +10,16 @@ import { ANY_NETWORK, MUSIC_NETWORK_KEY, SHARE_PLACES_KEY, SHARE_TRIPS_KEY } fro
 export default function RemotePairing() {
 	const [state, setState] = useState<RemoteState | null>(null);
 	useEffect(() => { void remoteBridge()?.getState().then(setState); }, []);
+	const [confirming, setConfirming] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const run = async (action: "pair" | "unpair") => {
+		const bridge = remoteBridge();
+		if (!bridge || busy) return;
+		setBusy(true);
+		try { setState(await bridge[action]()); }
+		catch { setState((old) => old && { ...old, error: "That did not work. Try again." }); }
+		finally { setBusy(false); setConfirming(false); }
+	};
 	const [shareTrips, setShareTrips] = useState(() => localStorage.getItem(SHARE_TRIPS_KEY) === "true");
 	const [sharePlaces, setSharePlaces] = useState(() => localStorage.getItem(SHARE_PLACES_KEY) === "true");
 	const togglePlaces = () => { localStorage.setItem(SHARE_PLACES_KEY, String(!sharePlaces)); setSharePlaces(!sharePlaces); };
@@ -45,7 +55,18 @@ export default function RemotePairing() {
 		{qr && <Box component="img" src={qr} alt="Pairing QR code" sx={{ width: 240, height: 240, justifySelf: "center", borderRadius: 2, imageRendering: "pixelated" }} />}
 		{state.code && <Typography sx={{ fontSize: 40, fontWeight: 800, letterSpacing: 2, fontFamily: "monospace" }}>{state.code.match(/.{4}/g)?.join(" ")}</Typography>}
 		{state.error && <Typography role="alert" sx={{ fontSize: 20, color: "error.main" }}>{state.error}</Typography>}
-		<DriveButton className="settings-option" variant="outlined" onClick={() => void (state.code ? remoteBridge()?.unpair() : remoteBridge()?.pair())?.then(setState)}>{state.code ? "Unpair" : "Create pairing code"}</DriveButton>
+		{!state.code && <>
+			{state.logbookKept && <Typography sx={{ fontSize: 20, color: "text.secondary" }}>The logbook from the last phone is kept on the car. It goes to the next phone you pair.</Typography>}
+			<DriveButton className="settings-option" variant="outlined" disabled={busy} onClick={() => void run("pair")}>Create pairing code</DriveButton>
+		</>}
+		{state.code && !confirming && <DriveButton className="settings-option" variant="outlined" onClick={() => setConfirming(true)}>Unpair…</DriveButton>}
+		{state.code && confirming && <>
+			<Typography role="alert" sx={{ fontSize: 22 }}>Unpair every phone? They can no longer see or send anything to this car, and a shared live link stops. Destinations, place changes and music picks the car has not collected yet are deleted. The logbook (fuel, servicing, odometer, reminders and business trips) is saved on the car first and goes to the next phone you pair.</Typography>
+			<Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+				<DriveButton className="settings-option" variant="contained" color="warning" disabled={busy} onClick={() => void run("unpair")}>{busy ? "Unpairing…" : "Unpair"}</DriveButton>
+				<DriveButton className="settings-option" variant="outlined" disabled={busy} onClick={() => setConfirming(false)}>Keep paired</DriveButton>
+			</Box>
+		</>}
 		{state.code && <>
 			<Typography sx={{ fontSize: 20, color: "text.secondary" }}>A paired phone can share a temporary link to this car's position. The choices below share more.</Typography>
 			<DriveButton className="settings-option" variant={sharePlaces ? "contained" : "outlined"} aria-pressed={sharePlaces} onClick={togglePlaces}>{sharePlaces ? "Places and leaderboard: shared with phone" : "Share saved places and leaderboard"}</DriveButton>
@@ -53,6 +74,6 @@ export default function RemotePairing() {
 			<DriveButton className="settings-option" variant={network ? "contained" : "outlined"} aria-pressed={!!network} onClick={() => void toggleMusic()}>{network ? `Phone's music picks download on ${network === ANY_NETWORK ? "any network" : network}` : "Download phone's music picks on this Wi-Fi"}</DriveButton>
 			{networkError && <Typography role="alert" sx={{ fontSize: 20, color: "error.main" }}>{networkError}</Typography>}
 		</>}
-		{state.code && <Typography sx={{ fontSize: 20, color: "text.secondary" }}>Unpairing removes the online copy. Your trips and game progress stay on the car.</Typography>}
+		{state.code && <Typography sx={{ fontSize: 20, color: "text.secondary" }}>Unpairing removes the online copy. Your trips, game progress and logbook stay on the car.</Typography>}
 	</Box>;
 }

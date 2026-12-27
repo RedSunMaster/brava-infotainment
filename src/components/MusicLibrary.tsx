@@ -32,7 +32,6 @@ import {
 	SpotifyEpisode,
 	SpotifyQueueItem,
 	SpotifyShow,
-	UseSpotifyReturn,
 } from "../hooks/useSpotify";
 import { describeProgress } from "../lib/spotifyShows";
 import QuietNotice from "./QuietNotice";
@@ -90,8 +89,8 @@ const rowSx = {
 	py: 0.75,
 	borderRadius: 2,
 	cursor: "pointer",
-	"&:hover": { backgroundColor: "rgba(255,255,255,0.07)" },
-	"&:active": { backgroundColor: "rgba(255,255,255,0.13)" },
+	"&:hover": { bgcolor: "action.hover" },
+	"&:active": { bgcolor: "action.selected" },
 } as const;
 
 const ArtImage = ({
@@ -124,7 +123,7 @@ const ArtImage = ({
 				width: size,
 				height: size,
 				borderRadius: 1,
-				backgroundColor: "rgba(255,255,255,0.08)",
+				bgcolor: "action.hover",
 				display: "flex",
 				alignItems: "center",
 				justifyContent: "center",
@@ -218,7 +217,7 @@ const TrackButton = ({
 		<Box sx={{ flex: 1, minWidth: 0 }}>
 			<Typography
 				sx={{
-					color: playing || pending ? SPOTIFY_GREEN : "text.primary",
+					color: playing || pending ? "success.main" : "text.primary",
 					fontSize: 24,
 					fontWeight: playing ? 700 : 500,
 					overflow: "hidden",
@@ -237,13 +236,13 @@ const TrackButton = ({
 					whiteSpace: "nowrap",
 				}}
 			>
-				{onCar && <DownloadForOfflineRounded aria-label="On this car" sx={{ color: SPOTIFY_GREEN, fontSize: 26, mr: 0.75, verticalAlign: "text-bottom" }} />}{item.artists}
+				{onCar && <DownloadForOfflineRounded aria-label="On this car" sx={{ color: "success.main", fontSize: 26, mr: 0.75, verticalAlign: "text-bottom" }} />}{item.artists}
 			</Typography>
 		</Box>
 		<Typography
 			sx={{ color: "text.secondary", fontSize: 24, flexShrink: 0 }}
 		>
-			{pending ? <CircularProgress size={28} aria-label="Starting" sx={{ color: SPOTIFY_GREEN, verticalAlign: "middle" }} /> : item.durationMs > 0 ? formatMs(item.durationMs) : ""}
+			{pending ? <CircularProgress size={28} aria-label="Starting" sx={{ color: "success.main", verticalAlign: "middle" }} /> : item.durationMs > 0 ? formatMs(item.durationMs) : ""}
 		</Typography>
 	</Box>
 );
@@ -274,8 +273,8 @@ const EpisodeRow = ({ episode, onPlay }: { episode: SpotifyEpisode; onPlay: () =
 		<ArtBox src={episode.imageUrl} alt="" />
 		<Box sx={{ flex: 1, minWidth: 0 }}>
 			<Typography sx={{ color: "text.primary", fontSize: 24, fontWeight: 500, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{episode.name}</Typography>
-			<Typography noWrap sx={{ color: episode.resumeMs > 0 ? SPOTIFY_GREEN : "text.secondary", fontSize: 22, fontWeight: episode.resumeMs > 0 ? 700 : 400 }}>{episode.showName && episode.resumeMs > 0 ? `${episode.showName} · ` : ""}{describeProgress(episode)}</Typography>
-			{episode.resumeMs > 0 && episode.durationMs > 0 && <Box aria-hidden sx={{ mt: 0.5, height: 4, borderRadius: 2, bgcolor: "rgba(255,255,255,0.15)" }}><Box sx={{ height: "100%", width: `${Math.min(100, (episode.resumeMs / episode.durationMs) * 100)}%`, borderRadius: 2, bgcolor: SPOTIFY_GREEN }} /></Box>}
+			<Typography noWrap sx={{ color: episode.resumeMs > 0 ? "success.main" : "text.secondary", fontSize: 22, fontWeight: episode.resumeMs > 0 ? 700 : 400 }}>{episode.showName && episode.resumeMs > 0 ? `${episode.showName} · ` : ""}{describeProgress(episode)}</Typography>
+			{episode.resumeMs > 0 && episode.durationMs > 0 && <Box aria-hidden sx={{ mt: 0.5, height: 4, borderRadius: 2, bgcolor: "action.selected" }}><Box sx={{ height: "100%", width: `${Math.min(100, (episode.resumeMs / episode.durationMs) * 100)}%`, borderRadius: 2, bgcolor: "success.main" }} /></Box>}
 		</Box>
 	</Box>
 );
@@ -292,7 +291,7 @@ const LoadMore = ({ onVisible, loading }: { onVisible: () => void; loading: bool
 		observer.observe(node);
 		return () => observer.disconnect();
 	}, [loading]);
-	return <Box ref={ref} sx={{ gridColumn: "1 / -1", display: "flex", justifyContent: "center", py: 2, minHeight: 40 }}>{loading ? <CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /> : <DriveButton variant="outlined" onClick={onVisible}>Load more</DriveButton>}</Box>;
+	return <Box ref={ref} sx={{ gridColumn: "1 / -1", display: "flex", justifyContent: "center", py: 2, minHeight: 40 }}>{loading ? <CircularProgress size={24} sx={{ color: "success.main" }} /> : <DriveButton variant="outlined" onClick={onVisible}>Load more</DriveButton>}</Box>;
 };
 
 const EmptyState = ({ text }: { text: string }) => (
@@ -377,7 +376,11 @@ const MusicLibrary = ({
 	const localPlayingPath = music.source === "local" ? local.current?.path ?? null : null;
 	// Spotify can only add to the end of what was added by hand: it has no "play next", removing or reordering.
 	const queueActions = (item: SpotifyQueueItem): RowAction[] => [
-		{ label: "Add to queue", icon: <PlaylistAddRounded />, run: async () => { await addToQueue(item.uri); rememberSearch(); } },
+		{ label: "Add to queue", icon: <PlaylistAddRounded />, run: async () => {
+			setActionError(null);
+			try { await addToQueue(item.uri, item); rememberSearch(); }
+			catch (error) { setActionError(error instanceof Error ? error.message : "Could not add that song."); throw error; }
+		} },
 	];
 	// One prompt covers every missing permission, instead of a message in each tab.
 	const permissionProblem = available && (spotify.needsReconnect || /permission|reconnect/i.test(spotify.error ?? ""));
@@ -391,6 +394,8 @@ const MusicLibrary = ({
 	const [nextOffset, setNextOffset] = useState<number | null>(null);
 	const collectionGeneration = useRef(0);
 	const loadingPage = useRef(false);
+	const [actionError, setActionError] = useState<string | null>(null);
+	const showLoadError = (error: unknown) => setActionError(error instanceof Error ? error.message : "Could not load songs. Try again.");
 	useEffect(() => { setCollection(null); }, [tab]);
 	useEffect(() => {
 		const generation = ++collectionGeneration.current;
@@ -401,7 +406,7 @@ const MusicLibrary = ({
 		const art = collection.kind === "liked" ? "" : collection.imageUrl;
 		void fetchCollectionTracks(collection.kind, id, art, 0).then(page => {
 			if (generation === collectionGeneration.current) { setCollectionTracks(page.items); setNextOffset(page.nextOffset); }
-		}).catch((): void => undefined).finally(() => { if (generation === collectionGeneration.current) { loadingPage.current = false; setCollectionLoading(false); } });
+		}).catch((error: unknown) => { if (generation === collectionGeneration.current) showLoadError(error); }).finally(() => { if (generation === collectionGeneration.current) { loadingPage.current = false; setCollectionLoading(false); } });
 		return () => { collectionGeneration.current++; };
 	}, [collection, fetchCollectionTracks]);
 	async function loadMoreSongs() {
@@ -411,10 +416,9 @@ const MusicLibrary = ({
 		try {
 			const page = await fetchCollectionTracks(collection.kind, collection.kind === "liked" ? "" : collection.id, collection.kind === "liked" ? "" : collection.imageUrl, nextOffset);
 			if (generation === collectionGeneration.current) { setCollectionTracks(previous => [...previous, ...page.items]); setNextOffset(page.nextOffset); }
-		} catch { /* Spotify reports the error in the library banner. */ }
+		} catch (error) { if (generation === collectionGeneration.current) showLoadError(error); }
 		finally { if (generation === collectionGeneration.current) { loadingPage.current = false; setCollectionLoading(false); } }
 	}
-	const [actionError, setActionError] = useState<string | null>(null);
 	const [startingPlayback, setStartingPlayback] = useState(false);
  const [preparingDownload, setPreparingDownload] = useState(false);
  const downloadRunning = local.download?.state === "running";
@@ -463,7 +467,7 @@ const MusicLibrary = ({
 		let cancelled = false;
 		fetchContinueListening().then(list => { if (!cancelled) setContinueList(list); }).catch((): void => undefined);
 		return () => { cancelled = true; };
-	}, [tab]); // eslint-disable-line
+	}, [tab]);
 	const [searchQuery, setSearchQuery] = useState("");
 	const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -475,7 +479,7 @@ const MusicLibrary = ({
 		else if (tab === "playlists") fetchPlaylists();
 		else if (tab === "podcasts") fetchShows();
 		else if (tab === "books") fetchAudiobooks();
-	}, [tab, available, fetchQueue, fetchAlbums, fetchPlaylists, fetchShows, fetchAudiobooks, hideKeyboard, isDriving]);
+	}, [tab, available, fetchQueue, fetchAlbums, fetchPlaylists, fetchShows, fetchAudiobooks, hideKeyboard]);
 
 	useEffect(() => {
 		if (tab !== "search" || !available) return;
@@ -505,7 +509,7 @@ const MusicLibrary = ({
 		if (tab !== "queue" || !available || !playing) return;
 		const timer = window.setTimeout((): void => void fetchQueue(), 800);
 		return () => window.clearTimeout(timer);
-	}, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [playing]); // Only when the song changes: opening the tab already loads the queue.
 
 	const [confirmClear, setConfirmClear] = useState(false);
 	const openPlaylist = collection?.kind === "local" ? local.playlists.find(p => playlistKey(p) === collection.key) : undefined;
@@ -534,12 +538,14 @@ const MusicLibrary = ({
 		{ label: "Remove from queue", icon: <CloseRounded />, run: async () => local.removeQueue(i) },
 	]} />);
 	const grid = { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 2, alignContent: "start" } as const;
+	/** Nothing to show yet, so a spinner takes its place. A list already on screen stays there while it is loaded again. (Playlists have their own.) */
+	const firstLoad = tab === "albums" ? !albums.length : tab === "podcasts" ? !shows.length : tab === "books" && !audiobooks.length;
 	const heading = { fontSize: 22, fontWeight: 700, color: "text.secondary", px: 1, mb: 0.5 } as const;
 
 	return (
 		<Box sx={{ display: "flex", flexDirection: "column", height: "100%" }}>
 			{startingPlayback && <Typography role="status" sx={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>Starting playback</Typography>}
-			{(actionError || local.error || (available && spotify.error && !permissionProblem)) && <Box sx={{ mb: 1 }}><QuietNotice onClose={actionError ? () => setActionError(null) : local.error ? () => local.setError(null) : undefined}>{actionError || local.error || spotify.error}</QuietNotice></Box>}
+			{(actionError || local.error || (available && spotify.error && !permissionProblem)) && <Box sx={{ mb: 1 }}><QuietNotice onClose={actionError ? () => setActionError(null) : local.error ? () => local.setError(null) : spotify.clearError}>{actionError || local.error || spotify.error}</QuietNotice></Box>}
 			{!available && <Typography role="status" sx={{ mb: 1, px: 1, fontSize: 20, color: "text.secondary" }}>{online ? "Spotify is not connected." : "You\u2019re offline."} Showing music on this car.</Typography>}
 			{local.download && <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1, px: 1.5, borderRadius: 2, bgcolor: "action.hover" }}>
 				{local.download.state === "running" && <CircularProgress size={28} />}
@@ -573,7 +579,7 @@ const MusicLibrary = ({
 						display: "flex",
 						alignItems: "center",
 						gap: 1,
-						backgroundColor: "rgba(255,255,255,0.08)",
+						bgcolor: "action.hover",
 						borderRadius: 2,
 						px: 1.5,
 						py: 0.75,
@@ -619,7 +625,7 @@ const MusicLibrary = ({
 					"&::-webkit-scrollbar": { width: 3 },
 					"&::-webkit-scrollbar-track": { background: "transparent" },
 					"&::-webkit-scrollbar-thumb": {
-						background: "rgba(255,255,255,0.15)",
+						bgcolor: "action.selected",
 						borderRadius: 2,
 					},
 				}}
@@ -654,7 +660,7 @@ const MusicLibrary = ({
 							<DriveButton variant="outlined" disabled={songs.length === 0 || startingPlayback} onClick={() => void playItem(async () => { await playFrom(Math.floor(Math.random() * songs.length)); await spotify.shuffleOn(); })} startIcon={<ShuffleRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 2, fontSize: 22 }}>Shuffle</DriveButton>
 							<DriveButton variant="contained" disabled={songs.length === 0 || startingPlayback} onClick={() => void playItem(() => (collection.kind === "liked" ? playLiked(songs, 0) : playContext(collection.uri)))} startIcon={startingPlayback ? <CircularProgress size={24} color="inherit" /> : <PlayArrowRounded />} sx={{ flexShrink: 0, minHeight: 64, px: 3, fontSize: 24, fontWeight: 700 }}>{startingPlayback ? "Starting…" : "Play"}</DriveButton>
 						</Box>
-						{loading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /></Box>
+						{loading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: "success.main" }} /></Box>
 							: songs.length === 0 && nextOffset === null ? <EmptyState text={collection.kind === "liked" ? "No liked songs yet." : "No songs to show here."} />
 							: <>{songs.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onCar={isOnCar(onCar, item)} onPlay={() => void playItem(() => playFrom(i), item)} actions={queueActions(item)} playing={item.id === playingId} pending={pendingUri === item.uri} />)}
 							{nextOffset !== null && <LoadMore onVisible={() => void loadMoreSongs()} loading={collectionLoading} />}</>}
@@ -713,15 +719,15 @@ const MusicLibrary = ({
 							{found.length > 0 && <Typography sx={{ ...heading, mt: 1.5 }}>Spotify</Typography>}
 							{remote.map((item, i) => <TrackRow key={`${item.id}-${i}`} item={item} onCar={isOnCar(onCar, item)} onPlay={() => { rememberSearch(); void playItem(() => playTrack(item.uri), item); }} actions={queueActions(item)} playing={item.id === playingId} pending={pendingUri === item.uri} />)}
 						</>}
-						{!found.length && !remote.length && (available && isLibraryLoading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /></Box> : <EmptyState text="No results found" />)}
+						{!found.length && !remote.length && (available && isLibraryLoading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: "success.main" }} /></Box> : <EmptyState text="No results found" />)}
 					</>;
 				})() : !available ? (() => {
 					if (tab === "podcasts" || tab === "books") return <EmptyState text={tab === "podcasts" ? "Podcasts need Spotify." : "Audiobooks need Spotify."} />;
 					const list = local.playlists.filter(p => (p.source?.kind === "album") === (tab === "albums"));
 					return list.length ? <Box sx={grid}>{list.map(localCard)}</Box> : <EmptyState text={tab === "albums" ? "No albums downloaded." : "No playlists on this car."} />;
-				})() : isLibraryLoading ? (
+				})() : isLibraryLoading && firstLoad ? (
 					<Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}>
-						<CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} />
+						<CircularProgress size={24} sx={{ color: "success.main" }} />
 					</Box>
 				) : tab === "albums" ? (() => {
 					// Downloaded albums that are no longer saved in Spotify stay in the list.
@@ -764,7 +770,7 @@ const MusicLibrary = ({
 					openShow ? (
 						<Box>
 							<DriveButton color="inherit" onClick={() => setOpenShow(null)} startIcon={<ArrowBackRounded />} sx={{ mb: 1, minHeight: 56, justifyContent: "flex-start", maxWidth: "100%" }}><Typography noWrap sx={{ fontSize: 22, fontWeight: 700 }}>{openShow.name}</Typography></DriveButton>
-							{episodesLoading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: SPOTIFY_GREEN }} /></Box>
+							{episodesLoading ? <Box sx={{ display: "flex", justifyContent: "center", pt: 4 }}><CircularProgress size={24} sx={{ color: "success.main" }} /></Box>
 								: episodes.length === 0 ? <EmptyState text="Nothing to play here" />
 								: episodes.map((episode, i) => <EpisodeRow key={episode.id} episode={episode} onPlay={() => void playItem(() => (openShow.kind === "audiobook" ? playEpisodes(episodes, i) : playEpisodes([episode], 0)))} />)}
 						</Box>

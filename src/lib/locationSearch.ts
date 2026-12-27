@@ -30,6 +30,17 @@ export async function fetchPlaceDetails(id: string, token: string, signal: Abort
 	if (!response.ok) throw new Error("Business details unavailable.");
 	return placeDetails(await response.json());
 }
+
+const known = (details: PlaceDetails): PlaceDetails => Object.fromEntries(Object.entries(details).filter(([, value]) => value != null));
+
+/**
+ * Place details with the opening hours, phone and photo added, or as they were when those cannot be had. This can take seconds on a slow
+ * connection, so nothing should wait for it: the place and the route to it are known without.
+ */
+export async function fullPlaceDetails(basic: PlaceDetails, token: string): Promise<PlaceDetails> {
+	if (!basic.mapboxId) return basic;
+	try { return { ...basic, ...known(await fetchPlaceDetails(basic.mapboxId, token, new AbortController().signal)) }; } catch { return basic; }
+}
 export interface LocationResult {
 	id: string;
 	name: string;
@@ -129,17 +140,14 @@ export function resultDistanceKm(
 			: null;
 }
 
+/** Where a search result is, and what is already known about it (fullPlaceDetails has the rest). */
 export async function resolveLocation(
 	item: LocationResult,
 	token: string,
 	signal: AbortSignal,
 ): Promise<{ coords: Coordinates; buildingCoords: Coordinates; details?: PlaceDetails }> {
 	if (item.coords) {
-		let details = item.details;
-		if (details?.mapboxId) {
-			try { const rich = await fetchPlaceDetails(details.mapboxId, token, signal); details = { ...details, ...Object.fromEntries(Object.entries(rich).filter(([, value]) => value != null)) }; }
-			catch { if (signal.aborted) throw new DOMException("Aborted", "AbortError"); }
-		}
+		const { details } = item;
 		return { coords: item.coords, buildingCoords: item.buildingCoords && validCoordinates(item.buildingCoords) ? item.buildingCoords : item.coords, ...(details ? { details } : {}) };
 	}
 	if (item.source !== "searchbox" || !item.sessionToken)
@@ -184,13 +192,7 @@ export async function resolveLocation(
 	if (!coords || !validCoordinates(coords))
 		throw new Error("This business has no usable location.");
 	const center = feature?.geometry.coordinates;
-	const basic = placeDetails(feature?.properties);
-	let details = basic;
-	try {
-		const rich = await fetchPlaceDetails(item.id, token, signal);
-		details = Object.fromEntries(Object.entries({ ...basic, ...Object.fromEntries(Object.entries(rich).filter(([, value]) => value != null)) }).filter(([, value]) => value != null));
-	} catch { if (signal.aborted) throw new DOMException("Aborted", "AbortError"); }
-	return { coords, buildingCoords: center && validCoordinates(center) ? center : coords, details };
+	return { coords, buildingCoords: center && validCoordinates(center) ? center : coords, details: { ...known(placeDetails(feature?.properties)), mapboxId: item.id } };
 }
 
 export interface GeocodingResponse {

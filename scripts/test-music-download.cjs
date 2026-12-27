@@ -10,6 +10,12 @@ const handlers = {};
 let child;
 let spawned = [];
 const waitFor = async (check, what) => { for (let i = 0; i < 200; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error("Timed out waiting for " + what); };
+/** The real durableFile.ts, which saves the module's files. */
+const durable = (() => {
+ const loaded = new Module(path.resolve("src/durableFile.ts"), module);
+ loaded._compile(ts.transpileModule(fs.readFileSync("src/durableFile.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, loaded.id);
+ return loaded.exports;
+})();
 const filename = path.resolve("src/musicDownloadMain.ts");
 const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const loaded = new Module(filename, module);
@@ -17,8 +23,9 @@ loaded.filename = filename;
 loaded.paths = module.paths;
 const originalRequire = loaded.require.bind(loaded);
 loaded.require = name => {
- if (name === "electron") return { app: { getPath: () => testDir }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
+ if (name === "electron") return { app: { getPath: () => testDir }, net: { isOnline: () => true, fetch: async () => ({ ok: true }) }, ipcMain: { handle: (key, fn) => { handlers[key] = fn; } } };
  if (name === "child_process") return { spawn: (_python, args) => { child = new EventEmitter(); child.args = args; spawned.push(child); child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", null)); }; child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); return child; } };
+ if (name === "./durableFile") return durable;
  if (name === "./musicDownloadDriver.py?raw") return { __esModule: true, default: "# Brava driver" };
  if (name === "./downloaderSetupMain") return { downloaderCommand: () => ({ python: "python", env: {} }) };
  if (name === "./localMusicMain") return { parsePlaylist: (contents, file) => ({ name: "Playlist", tracks: contents.split("\n").filter(l => l && !l.startsWith("#")).map(l => ({ path: path.join(path.dirname(file), l), name: l })) }) };
@@ -40,6 +47,7 @@ loaded.exports.registerMusicDownloadIpc();
  assert.match(fs.readFileSync(path.join(dir, "playlist.csv"), "utf8"), /"A ""song"", yes"/);
  await assert.rejects(handlers["music-download:start"]({}, "Other", [track]), /already downloading/);
  fs.mkdirSync(path.join(dir, "Playlist"));
+ fs.writeFileSync(path.join(dir, "Playlist", "song.mp3"), "audio");
  fs.writeFileSync(path.join(dir, "Playlist", "Playlist.m3u8"), "#EXTM3U\nsong.mp3\n");
  child.emit("close", 2);
  for (let i = 0; i < 100 && job.state === "running"; i++) await new Promise(resolve => setTimeout(resolve, 5));
@@ -90,6 +98,7 @@ loaded.exports.registerMusicDownloadIpc();
   child.stdout.emit("data", Buffer.from("Matched: 50 | Skipped: 0\n"));
   assert.equal(big.message, `Part ${part} of 3: Matched: 50 | Skipped: 0`);
   fs.mkdirSync(path.join(out, "Playlist"));
+  for (const song of ["a", "b"]) fs.writeFileSync(path.join(out, "Playlist", `p${part}-${song}.mp3`), "audio");
   fs.writeFileSync(path.join(out, "Playlist", "Playlist.m3u8"), `#EXTM3U\np${part}-a.mp3\np${part}-b.mp3\n`);
   child.emit("close", part === 2 ? 2 : 0);
  }

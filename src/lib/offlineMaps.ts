@@ -85,6 +85,16 @@ export function worthTryingOffline(error: unknown): boolean {
 	return !/no drivable route/i.test(message);
 }
 
+/** Marks "no road" as said by the offline maps with Mapbox out of reach. Mapbox may know one: a newer road, or a gravel one to a place with no other. */
+export function onlyOffline(error: unknown): unknown {
+	return error instanceof Error ? Object.assign(error, { onlyOffline: true }) : error;
+}
+
+/** There is no road to the place, and asking again will not make one. Not so while only the offline maps have been asked. */
+export function noRoadThere(error: unknown): boolean {
+	return !worthTryingOffline(error) && !(error as { onlyOffline?: boolean } | null)?.onlyOffline;
+}
+
 /** Valhalla's options for the route preferences Mapbox takes as `exclude`. */
 export function valhallaCosting(avoid: readonly string[] = []): { auto: Record<string, number | boolean> } | undefined {
 	const auto: Record<string, number | boolean> = {};

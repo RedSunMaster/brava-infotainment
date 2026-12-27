@@ -12,7 +12,7 @@ async function compile(name, links = {}) {
 const explorationUrl = await compile("exploration");
 const { Explorer, toCellSpace, cellKey, REVEAL_RADIUS_M, metersPerCell } = await import(explorationUrl);
 const { roadNetwork, encodeRoads, decodeRoads, heatLines, heatmapBounds, heatScale } = await import(await compile("heatmapLayer", { exploration: explorationUrl }));
-const { outlineFromNominatim, contains, cellsInside, shareExplored, FULLY_EXPLORED } = await import(await compile("suburbs", { exploration: explorationUrl }));
+const { outlineFromNominatim, contains, cellsInside, SuburbTally, FULLY_EXPLORED } = await import(await compile("suburbs", { exploration: explorationUrl }));
 const { newMilestones } = await import(await compile("milestones"));
 
 const ORIGIN = [172.60685, -43.45389];
@@ -63,7 +63,7 @@ test("driving round a park uncovers its middle", () => {
 test("passing the starting point between GPS fixes on the opposite carriageway closes the park", () => {
 	const explorer = new Explorer();
 	const corners = [[0, 0], [900, 0], [900, 800], [-20, 800], [-20, 150], [-20, -120]];
-	corners.forEach(([x, y], i) => explorer.addFix(at(x, y), i * 10_000));
+	corners.forEach(([x, y], i) => explorer.addFix(at(x, y), i * 20_000));
 	assert.ok(seen(explorer, at(450, 400)));
 });
 
@@ -108,6 +108,37 @@ test("a GPS gap does not join the two ends", () => {
 	explorer.addFix(at(1500, 0), 300_000);
 	assert.ok(!seen(explorer, at(750, 0)));
 	assert.equal(explorer.distanceM, 0);
+});
+
+test("one stray fix far away uncovers nothing and adds no distance", () => {
+	const clean = new Explorer(), stray = new Explorer();
+	drive(clean, [[0, 0], [1000, 0]]);
+	drive(stray, [[0, 0], [500, 0]]);
+	// For one second the receiver says the car is 1.5 km away (and 5 km, further than two fixes are ever joined).
+	assert.deepEqual(stray.addFix(at(500, 1500), 27_000).added, []);
+	assert.deepEqual(stray.addFix(at(520, 0), 28_000).added.length > 0, true);
+	assert.deepEqual(stray.addFix(at(5500, 0), 29_000).added, []);
+	drive(stray, [[540, 0], [1000, 0]], 20, 30_000);
+	assert.deepEqual([...stray.cells].sort(), [...clean.cells].sort());
+	assert.equal(stray.heatTotal, clean.heatTotal);
+	assert.ok(Math.abs(stray.distanceM - clean.distanceM) < 1, `${stray.distanceM}`);
+});
+
+test("a jump the next fix agrees with starts a new line there, not joined to the old one", () => {
+	const explorer = new Explorer();
+	drive(explorer, [[0, 0], [200, 0]]);
+	drive(explorer, [[200, 1500], [600, 1500]], 20, 20_000);
+	assert.ok(seen(explorer, at(400, 1500)), "the road at the new place counts");
+	assert.ok(!seen(explorer, at(200, 750)), "the way there does not");
+	assert.ok(explorer.distanceM < 620, `${explorer.distanceM}`);
+});
+
+test("fixes that arrive in a bunch after a busy moment are still one road", () => {
+	const explorer = new Explorer();
+	let time = 0;
+	for (let i = 0; i <= 50; i++) { time += i % 5 ? 1 : 5000; explorer.addFix(at(i * 20, 0), time); }
+	assert.ok(Math.abs(explorer.distanceM - 1000) < 5, `${explorer.distanceM}`);
+	assert.ok(seen(explorer, at(500, 0)));
 });
 
 test("standing still adds nothing", () => {
@@ -230,15 +261,36 @@ test("a suburb's cells cover its area, and holes are left out", () => {
 
 test("driving through a suburb raises its progress, and 90% of it counts as all", () => {
 	const outline = outlineFromNominatim(squareSuburb(1000));
-	const cells = cellsInside(outline);
+	const cells = new Set(cellsInside(outline));
 	const explorer = new Explorer();
-	assert.equal(shareExplored(cells, explorer.cells), 0);
+	const share = explored => new SuburbTally(explored).share(outline.id, cells);
+	assert.equal(share(explorer.cells), 0);
 	drive(explorer, [[0, 500], [1000, 500]]);
-	const one = shareExplored(cells, explorer.cells);
+	const one = share(explorer.cells);
 	// One road across: about 100 m of the 1000 m, scaled up by FULLY_EXPLORED.
 	assert.ok(one > 0.09 && one < 0.16, String(one));
-	const seen = new Set(cells.slice(0, Math.ceil(cells.length * FULLY_EXPLORED)));
-	assert.equal(shareExplored(cells, seen), 1);
+	const seen = new Set([...cells].slice(0, Math.ceil(cells.size * FULLY_EXPLORED)));
+	assert.equal(share(seen), 1);
+});
+
+test("suburb progress is kept up with new cells alone, and matches counting everything again", () => {
+	const explorer = new Explorer();
+	const east = [at(1000, 0), at(2000, 0), at(2000, 1000), at(1000, 1000), at(1000, 0)];
+	const suburbs = [["west", squareSuburb(1000)], ["east", squareSuburb(1000, { geojson: { type: "Polygon", coordinates: [east] } })]].map(([id, data]) => [id, new Set(cellsInside(outlineFromNominatim(data)))]);
+	drive(explorer, [[0, 100], [900, 100]]);
+	let looks = 0;
+	const counting = { has: key => { looks++; return explorer.cells.has(key); } };
+	const tally = new SuburbTally(counting);
+	for (const [id, cells] of suburbs) tally.share(id, cells);
+	const first = looks;
+	assert.ok(first > 1000);
+	// On through both suburbs, and round a loop that fills a block.
+	for (const result of drive(explorer, [[900, 100], [1700, 100], [1700, 800], [1100, 800], [1100, 50]], 20, 1_000_000)) tally.add(result.added);
+	for (const [id, cells] of suburbs) {
+		assert.equal(tally.share(id, cells), new SuburbTally(explorer.cells).share(id, cells), id);
+		assert.ok(tally.share(id, cells) > 0.05, id);
+	}
+	assert.equal(looks, first, "no suburb is counted cell by cell a second time");
 });
 
 test("milestones are reached once, and only the biggest new one of a kind is announced", () => {

@@ -29,8 +29,8 @@ export function createDucking(releaseMs = 800, maxHoldMs = 20_000) {
 
 	return {
 		get ducked() { return ducked; },
-		/** Starts a hold on the music volume. Call the result when speech ends; extra calls are ignored. */
-		begin(): () => void {
+		/** Starts a hold on the music volume, for at most `holdMs`. Call the result when speech ends; extra calls are ignored. */
+		begin(holdMs = maxHoldMs): () => void {
 			holds++;
 			if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; }
 			set(true);
@@ -45,7 +45,7 @@ export function createDucking(releaseMs = 800, maxHoldMs = 20_000) {
 				if (holds === 0 && !releaseTimer) releaseTimer = setTimeout(() => { releaseTimer = null; if (holds === 0) set(false); }, releaseMs);
 			};
 			// If the end of speech is never reported, do not leave the music quiet for good.
-			safety = setTimeout(release, maxHoldMs);
+			safety = setTimeout(release, holdMs);
 			return release;
 		},
 		subscribe(listener: DuckListener): () => void {

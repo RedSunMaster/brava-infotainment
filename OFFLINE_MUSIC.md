@@ -36,10 +36,18 @@ A download carries on where it left off. If the car is switched off (or Brava is
 
 A running download can be cancelled from the library, and stops by itself if CSVMusic produces no output for 10 minutes. Finished downloads that were not yet saved to the library are recovered on the next start. Removing a downloaded playlist also deletes its audio files; playlists you imported yourself are never deleted from disk.
 
+## After the ignition has been off
+
+The car's own music comes back with the same playlist, song, place in the song, shuffle and repeat. It is shown paused, or plays straight away if **Music on start** in Settings is set to Resume; if Spotify was what played last, that setting resumes Spotify instead. If the song has been deleted since, the one that was coming up is shown. A shuffled playlist is shuffled again, and of the songs added to the queue by hand only the next one is kept.
+
+Each driver profile has its own, in `last-music.json` in the app-data directory (`src/lastMusicMain.ts`). It is saved every 15 seconds while playing and at each change, flushed to the disk so that it survives the power being cut.
+
 ## Playing and managing offline music
 
 Previous restarts the current song after three seconds, otherwise goes back one. The player has a seek bar, shuffle and repeat (off, all, one). Title, artist, album and cover art are read from MP3 (ID3v2.3/2.4), M4A and FLAC tags; other files show their filename.
 
 Playlists, albums and Liked Songs can be downloaded. Update downloads the whole collection again and replaces the old copy when it finishes; a partial result with fewer songs is kept alongside instead. Downloads made before this feature have no Spotify link, so download them again to enable Update. The Downloaded tab shows the space downloads use, and Clear downloads deletes them all.
 
-If the car loses its network connection while Spotify was playing a downloaded collection, Brava offers to play the offline copy. It never switches by itself. A Wi-Fi network with no internet access is not detected.
+If the car loses its internet connection while Spotify was playing a downloaded collection, Brava offers to play the offline copy. It never switches by itself.
+
+This includes a hotspot that stays connected where the phone has no signal. While Spotify plays, or when a request fails or hangs, Brava checks whether Mapbox or Spotify answers at all (an empty request, with nothing about the driver). No answer for about half a minute counts as offline, so a short tunnel does not, and two answers five seconds apart count as back online. The offer, the library and the map share this answer (`src/lib/internet.ts`).

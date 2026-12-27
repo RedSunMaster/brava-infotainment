@@ -1,8 +1,8 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { Box, Slider, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import DriveButton from "./DriveButton";
-import { useVoiceLevels, voiceLevels } from "../hooks/useMasterVolume";
+import { useVoiceLevels } from "../hooks/useMasterVolume";
 import { playChime } from "../lib/notificationChime";
 import type { VoiceLevels } from "../lib/voiceLevels";
 
@@ -17,8 +17,6 @@ const ROWS: { name: keyof VoiceLevels; title: string; hint: string; floor: numbe
 /** Sliders that set how loud each spoken prompt is. They sit under the master volume on the music player. */
 export default function VoiceVolumes({ onTestGuidance, onTestAlert, onTestMessage, only }: { onTestGuidance?: () => void; onTestAlert?: () => void; onTestMessage?: () => void; /** Show just these sliders. */ only?: (keyof VoiceLevels)[] }) {
 	const { levels, setLevel } = useVoiceLevels();
-	// A profile switch remounts this; pick up that driver's saved levels.
-	useEffect(() => voiceLevels.reload(), []);
 	const test = (name: keyof VoiceLevels) => name === "guidance" ? onTestGuidance : name === "alerts" ? onTestAlert : name === "messages" ? onTestMessage : name === "chime" ? () => playChime(levels.chime) : undefined;
 	return <Box sx={{ display: "grid", gap: 2 }}>
 		{ROWS.filter(({ name }) => !only || only.includes(name)).map(({ name, title, hint, floor }) => {
@@ -29,10 +27,12 @@ export default function VoiceVolumes({ onTestGuidance, onTestAlert, onTestMessag
 					<Typography aria-hidden sx={{ fontSize: 26, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{Math.round(levels[name] * 100)}%</Typography>
 				</Box>
 				<Typography sx={{ fontSize: 19, color: "text.secondary" }}>{hint}</Typography>
-				<Box sx={{ display: "flex", alignItems: "center", gap: 3, px: 1.5 }}>
+				<Box sx={{ display: "flex", alignItems: "center", gap: 5, pl: 3.5, pr: run ? 0 : 3.5 }}>
+					{/* The padding makes the whole 76 px strip the touch target, not just the bar. The theme's rail is 16 px
+					    wide, which hid the part of the bar past the thumb. */}
 					<Slider aria-label={`${title} volume`} value={Math.round(levels[name] * 100)} min={Math.round(floor * 100)} max={100} step={5} onChange={(_, value) => setLevel(name, (value as number) / 100)}
-						sx={{ flex: 1, height: 12, py: 3, "& .MuiSlider-thumb": { width: 44, height: 44 }, "& .MuiSlider-rail": { opacity: 0.35 } }} />
-					{run && <DriveButton color="inherit" onClick={run} sx={{ minHeight: 64, px: 3, borderRadius: 8, fontSize: 22, fontWeight: 600, bgcolor: (theme) => alpha(theme.palette.text.primary, 0.07) }}>Test</DriveButton>}
+						sx={{ flex: 1, height: 16, py: "30px", "& .MuiSlider-thumb": { width: 56, height: 56 }, "& .MuiSlider-rail": { width: "100%", opacity: 0.35 } }} />
+					{run && <DriveButton color="inherit" onClick={run} sx={{ minHeight: 76, px: 3, borderRadius: 8, fontSize: 22, fontWeight: 600, bgcolor: (theme) => alpha(theme.palette.text.primary, 0.07) }}>Test</DriveButton>}
 				</Box>
 			</Box>;
 		})}

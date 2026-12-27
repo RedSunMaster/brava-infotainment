@@ -14,12 +14,16 @@ export async function onNetwork(chosen: string): Promise<boolean> {
 	return state.networks.some((network) => network.connected && network.ssid === chosen);
 }
 
+/** The most the relay keeps (see relay/extras.mjs). */
+const MAX_ITEMS = 200;
+
 const key = (source: { kind: string; id: string }) => `${source.kind}:${source.id}`;
 
 /** Tells the phone what can be downloaded, and downloads what it picks, one at a time, on the chosen Wi-Fi. */
 export function usePhoneMusic(spotify: UseSpotifyReturn, local: LocalMusic) {
 	const sent = useRef("");
-	const fetched = useRef(false);
+	/** Everything in the Spotify library, once it has been read in full. */
+	const catalogue = useRef<Awaited<ReturnType<UseSpotifyReturn["fetchDownloadable"]>> | null>(null);
 	/** The pick being downloaded, removed from the phone's list once it has finished. */
 	const started = useRef<string | null>(null);
 	const failures = useRef<Record<string, number>>({});
@@ -29,18 +33,21 @@ export function usePhoneMusic(spotify: UseSpotifyReturn, local: LocalMusic) {
 		const chosen = localStorage.getItem(MUSIC_NETWORK_KEY) ?? "";
 		const code = bridge && (await bridge.getState()).code;
 		if (!bridge || !code || !chosen || !spotify.isConnected) return;
-		if (!fetched.current) {
-			fetched.current = true;
-			await Promise.all([spotify.fetchPlaylists(), spotify.fetchAlbums()]);
+		// Tried again on the next run if it fails: until it has worked, the phone keeps the list from last time rather than a short one.
+		if (!catalogue.current) catalogue.current = await spotify.fetchDownloadable(MAX_ITEMS - 1).catch((): null => null);
+		if (catalogue.current) {
+			const done = local.playlists.flatMap((list) => list.downloadId && list.source ? [list.source.kind === "liked" ? { ...list.source, id: "liked" } : list.source] : []);
+			const known = new Set(catalogue.current.map(key));
+			// Anything saved since then shows up in the library's own lists.
+			const added = [
+				...spotify.playlists.map((item) => ({ kind: "playlist", id: item.id, name: item.name })),
+				...spotify.albums.map((item) => ({ kind: "album", id: item.id, name: item.name })),
+			].filter((item) => !known.has(key(item)));
+			// Liked Songs goes by the same id as in the car's library, so a pick updates the copy already on the car.
+			const items = [{ kind: "liked", id: "liked", name: "Liked songs" }, ...added, ...catalogue.current].slice(0, MAX_ITEMS);
+			const body = JSON.stringify({ items, done });
+			if (sent.current !== code + body && (await bridge.request("PUT", "music-library", body)).ok) sent.current = code + body;
 		}
-		const done = local.playlists.flatMap((list) => list.downloadId && list.source ? [list.source] : []);
-		const items = [
-			{ kind: "liked", id: "", name: "Liked songs" },
-			...spotify.playlists.map((item) => ({ kind: "playlist", id: item.id, name: item.name })),
-			...spotify.albums.map((item) => ({ kind: "album", id: item.id, name: item.name })),
-		].slice(0, 200);
-		const body = JSON.stringify({ items, done });
-		if (sent.current !== code + body && (await bridge.request("PUT", "music-library", body)).ok) sent.current = code + body;
 
 		if (local.download?.state === "running") {
 			// A download picked up again after the car was switched off: it is still this pick, so it comes off the list when done.
@@ -61,7 +68,8 @@ export function usePhoneMusic(spotify: UseSpotifyReturn, local: LocalMusic) {
 		if (!next) return;
 		try {
 			const tracks = await fetchAllTracks(spotify.fetchCollectionTracks, next);
-			await local.downloadPlaylist(next.name, tracks, next);
+			// A phone still showing an older list sends Liked Songs without an id.
+			await local.downloadPlaylist(next.name, tracks, next.kind === "liked" ? { ...next, id: "liked" } : next);
 			started.current = key(next);
 		} catch (error) {
 			console.warn("[phone] could not download", next.name, error);

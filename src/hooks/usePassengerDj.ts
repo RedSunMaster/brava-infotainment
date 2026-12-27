@@ -55,11 +55,10 @@ export function usePassengerDj(music: Music): PassengerDj {
 		const handled = new Set<string>();
 
 		const answer = async (request: Request): Promise<Answer> => {
-			const { source, spotify } = musicRef.current;
+			const { spotify } = musicRef.current;
 			try {
 				if (request.type === "search") return { id: request.id, results: (await spotify.findSongs(request.q ?? "")).map(({ uri, name, artists }) => ({ uri, name, artists })) };
-				if (source === "local") throw new Error("The car is playing its own music, so songs cannot be added.");
-				await spotify.addToQueue(request.uri!);
+				await spotify.addToQueue(request.uri!, { name: request.name ?? "", artists: request.artists ?? "" });
 				addedRef.current = [...addedRef.current, { uri: request.uri!, name: request.name!, artists: request.artists ?? "" }].slice(-20);
 				setAdded(addedRef.current);
 				return { id: request.id, results: [] };

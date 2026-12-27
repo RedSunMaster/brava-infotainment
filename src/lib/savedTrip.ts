@@ -35,14 +35,43 @@ export function parseTrip(raw: string | null, now: number): SavedTrip | null {
 	}
 }
 
+/** What was under way when the car was last switched off. The file says so if there is one: the storage can be up to a minute behind it. */
+export function tripAtStart(): SavedTrip | null {
+	try {
+		const raw = tripFiles()?.trip();
+		if (raw && JSON.parse(raw)) return parseTrip(raw, Date.now());
+	} catch { /* Damaged. */ }
+	return readTrip();
+}
+
 export function readTrip(): SavedTrip | null {
 	try { return parseTrip(localStorage.getItem(KEY), Date.now()); } catch { return null; }
 }
 
 export function saveTrip(trip: Omit<SavedTrip, "savedAt">): void {
-	try { localStorage.setItem(KEY, JSON.stringify({ ...trip, savedAt: Date.now() })); } catch { /* The trip just will not be resumed. */ }
+	keep({ ...trip, savedAt: Date.now() });
+}
+
+function keep(trip: SavedTrip | null): void {
+	try { if (trip) localStorage.setItem(KEY, JSON.stringify(trip)); else localStorage.removeItem(KEY); } catch { /* The file has it. */ }
+	tripFiles()?.saveTrip(JSON.stringify(trip ?? { over: true })).catch((cause: unknown) => console.warn("The trip was not saved:", cause));
 }
 
 export function forgetTrip(): void {
-	try { localStorage.removeItem(KEY); } catch { /* Nothing to forget. */ }
+	keep(null);
+	tripFiles()?.clear().catch((cause: unknown) => console.warn("The trip's route was not deleted:", cause));
+}
+
+/** The trip and its route each have a file, on the disk as soon as it changes, so that neither is lost with the power (tripRouteMain.ts). */
+const tripFiles = () => (window as any).electronTripRoute as {
+	trip: () => string | null; saveTrip: (text: string) => Promise<void>;
+	read: () => Promise<string | null>; save: (text: string) => Promise<void>; clear: () => Promise<void>;
+} | undefined;
+
+export async function readRouteFile(): Promise<string | null> {
+	try { return await tripFiles()?.read() ?? null; } catch { return null; }
+}
+
+export function saveRouteFile(text: string): void {
+	tripFiles()?.save(text).catch((cause: unknown) => console.warn("The trip's route was not saved:", cause));
 }

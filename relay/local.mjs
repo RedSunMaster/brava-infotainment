@@ -15,11 +15,17 @@ export function memoryDb() {
 	return {
 		prepare: (sql) => ({
 			bind: (...values) => ({
+				now: () => db.prepare(sql).run(...values),
 				run: async () => db.prepare(sql).run(...values),
 				first: async () => db.prepare(sql).get(...values) ?? null,
 				all: async () => ({ results: db.prepare(sql).all(...values) }),
 			}),
 		}),
+		// As on Cloudflare: all of them, or none.
+		batch: async (statements) => {
+			db.exec("BEGIN");
+			try { const results = statements.map((statement) => statement.now()); db.exec("COMMIT"); return results; } catch (error) { db.exec("ROLLBACK"); throw error; }
+		},
 	};
 }
 

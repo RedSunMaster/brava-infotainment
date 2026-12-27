@@ -5,7 +5,9 @@ import { Explorer, cellKey, distanceM, toCellSpace, type DiscoveredPlace, type L
 import { FOG_LAYER_ID, FogLayer } from "../lib/fogLayer";
 import { applyHeatmapLayer, encodeRoads, heatLines, removeHeatmapLayer, roadNetwork, HEATMAP_LAYER_ID } from "../lib/heatmapLayer";
 import type { ExplorationLoad } from "../explorationMain";
-import { cellsInside, contains, outlineFromNominatim, shareExplored, type SuburbOutline } from "../lib/suburbs";
+import { cellsInside, contains, outlineFromNominatim, SuburbTally, type SuburbOutline } from "../lib/suburbs";
+import { FixClock } from "../lib/drives";
+import { loadNotice } from "../lib/loadNotice";
 import { newMilestones, type Milestone } from "../lib/milestones";
 import { MAP_SOURCE_EVENT, offlineMapShown } from "../lib/mapSource";
 import { queueSpot, readPending, writePending, type PendingLookups } from "../lib/explorePending";
@@ -74,7 +76,7 @@ const MISS_FOR_MS = 7 * 24 * 3600 * 1000;
 const RETRY_AFTER_MS = 60_000;
 /** Suburbs already discovered before progress existed are looked up this many at a time per start, at most. */
 const BACKFILL_MAX = 40;
-const outlines = new Map<string, { outline: SuburbOutline; cells?: number[] }>();
+const outlines = new Map<string, { outline: SuburbOutline; cells?: ReadonlySet<number> }>();
 let misses: Record<string, number> = {};
 let outlinesLoaded = false;
 function loadOutlines(): void {
@@ -97,26 +99,26 @@ const outlineAt = (pos: LngLat) => [...outlines.values()].find(entry => contains
 /** About a kilometre square, for remembering where no suburb was found. */
 const missKey = ([lng, lat]: LngLat) => `${Math.round(lng * 100)},${Math.round(lat * 100)}`;
 const missed = (pos: LngLat) => Date.now() - (misses[missKey(pos)] ?? 0) < MISS_FOR_MS;
-function shareOf(id: string, cells: ReadonlySet<number>): number | null {
+function shareOf(id: string, tally: SuburbTally): number | null {
 	const entry = outlines.get(id);
 	if (!entry) return null;
-	entry.cells ??= cellsInside(entry.outline);
-	return shareExplored(entry.cells, cells);
+	entry.cells ??= new Set(cellsInside(entry.outline));
+	return tally.share(id, entry.cells);
 }
 
 const KIND_LABEL: Record<DiscoveredPlace["kind"], string> = { place: "New town or city discovered", locality: "New suburb discovered", neighborhood: "New neighbourhood discovered", area: "Area uncovered" };
 const KIND_ORDER: DiscoveredPlace["kind"][] = ["place", "locality", "neighborhood"];
 
-function suburbsOf(explorer: Explorer): SuburbProgress[] {
+function suburbsOf(explorer: Explorer, tally: SuburbTally): SuburbProgress[] {
 	const out: SuburbProgress[] = [];
 	for (const suburb of explorer.suburbs) {
-		const share = shareOf(suburb.id, explorer.cells);
+		const share = shareOf(suburb.id, tally);
 		if (share !== null) out.push({ id: suburb.id, name: suburb.name, share });
 	}
 	return out.sort((a, b) => b.share - a.share);
 }
 
-const statsOf = (explorer: Explorer): ExploreStats => ({ areaKm2: explorer.areaM2 / 1e6, distanceKm: explorer.distanceM / 1000, newDistanceKm: explorer.newDistanceM / 1000, places: [...explorer.places].reverse(), startedAt: explorer.startedAt, suburbs: suburbsOf(explorer), milestones: [...explorer.milestones].reverse() });
+const statsOf = (explorer: Explorer, tally: SuburbTally): ExploreStats => ({ areaKm2: explorer.areaM2 / 1e6, distanceKm: explorer.distanceM / 1000, newDistanceKm: explorer.newDistanceM / 1000, places: [...explorer.places].reverse(), startedAt: explorer.startedAt, suburbs: suburbsOf(explorer, tally), milestones: [...explorer.milestones].reverse() });
 
 function insideRing([x, y]: LngLat, ring: LngLat[]): boolean {
 	let inside = false;
@@ -174,6 +176,10 @@ async function placesAt([lng, lat]: LngLat, token: string): Promise<DiscoveredPl
  */
 export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, mapLoaded: boolean, profileId: string, fogOn: boolean, heatmapOn: boolean, token: string | undefined, routeSource: React.RefObject<() => LngLat[] | null>, puckSource: React.RefObject<() => LngLat | null>, puckFogRef: React.RefObject<number>) {
 	const explorerRef = useRef<Explorer | null>(null);
+	/** How much of each suburb that map has explored. */
+	const tallyRef = useRef(new SuburbTally(new Set()));
+	const setExplorer = useCallback((explorer: Explorer) => { explorerRef.current = explorer; tallyRef.current = new SuburbTally(explorer.cells); }, []);
+	const clockRef = useRef(new FixClock());
 	const fogRef = useRef<FogLayer | null>(null);
 	if (!fogRef.current) fogRef.current = new FogLayer();
 	// The route always shows through the fog.
@@ -189,6 +195,8 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const dirty = useRef(false);
 	const [stats, setStats] = useState<ExploreStats | null>(null);
 	const [notices, setNotices] = useState<DiscoveryNotice[]>([]);
+	/** Set when the saved file was damaged: one line saying what became of it. */
+	const [loadProblem, setLoadProblem] = useState<string | null>(null);
 	const statsTimer = useRef<number | undefined>(undefined);
 	const lookup = useRef<{ pos: LngLat; time: number; busy: boolean } | null>(null);
 	/** Spots passed with no signal, looked up once Mapbox and Nominatim can be reached again (kept across restarts). */
@@ -205,7 +213,7 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 			statsTimer.current = undefined;
 			const explorer = explorerRef.current;
 			if (!explorer) return;
-			const next = statsOf(explorer);
+			const next = statsOf(explorer, tallyRef.current);
 			// Milestones reached since the last look. A map saved before milestones existed gets the ones it had already
 			// reached quietly, as does a suburb just given its outline.
 			const { all, announce } = newMilestones({ areaKm2: next.areaKm2, newRoadsKm: next.newDistanceKm, places: explorer.places.filter(place => place.kind !== "area").length, suburbs: next.suburbs }, new Set(explorer.milestones.map(item => item.id)));
@@ -227,11 +235,12 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const blocked = useRef(false);
 	/** Set when explored ground or discoveries change, so labels on it are checked again. */
 	const labelsDirty = useRef(true);
+	// The number of cells goes with it, so the main process can watch for a shrinking map without reading it all again.
 	const save = useCallback((cleared = false) => {
 		const explorer = explorerRef.current;
 		if (!explorer || !dirty.current || blocked.current) return;
 		dirty.current = false;
-		void ipcRenderer.invoke("exploration:save", profileId, JSON.stringify(explorer.toJSON()), cleared).catch(() => { dirty.current = true; });
+		void ipcRenderer.invoke("exploration:save", profileId, JSON.stringify(explorer.toJSON()), cleared, explorer.cells.size).catch(() => { dirty.current = true; });
 	}, [profileId]);
 
 	const notify = useCallback((item: Omit<DiscoveryNotice, "key">) => {
@@ -299,6 +308,7 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const apply = useCallback((pos: LngLat, time: number) => {
 		const explorer = explorerRef.current!;
 		const result = explorer.addFix(pos, time);
+		tallyRef.current.add(result.added);
 		// The fog clears outward from the car.
 		if (result.added.length) { fogRef.current!.addCells(result.added, true, pos); dirty.current = true; labelsDirty.current = true; refreshStats(); }
 		if (result.heatChanged) { dirty.current = true; if (heatmapOnRef.current) refreshHeatmap(); }
@@ -380,13 +390,14 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 				if (!readable) {
 					console.error("Explore map could not be read; not saving over it, trying again.", result);
 					blocked.current = true;
-					if (!explorerRef.current) explorerRef.current = new Explorer();
+					if (!explorerRef.current) setExplorer(new Explorer());
 					retry = window.setTimeout(load, 15_000);
 				} else {
 					const explorer = Explorer.fromJSON(result.status === "ok" ? result.data : null);
 					if (explorerRef.current) { explorer.merge(explorerRef.current); dirty.current = true; }
-					explorerRef.current = explorer;
+					setExplorer(explorer);
 					blocked.current = false;
+					setLoadProblem(loadNotice("explored map", result));
 				}
 				fogRef.current!.setCells(explorerRef.current!.cells);
 				for (const fix of queued.current.splice(0)) apply(fix.pos, fix.time);
@@ -432,10 +443,10 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		};
 	}, [profileId]);
 
-	/** Feed every real GPS fix here. */
-	const recordFix = useCallback((pos: LngLat) => {
+	/** Feed every real GPS fix here, with the time the receiver took it where it says. */
+	const recordFix = useCallback((pos: LngLat, fixTime: number | null = null) => {
 		if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
-		const time = Date.now();
+		const time = clockRef.current.time(fixTime, Date.now());
 		if (!explorerRef.current) { queued.current.push({ pos, time }); return; }
 		apply(pos, time);
 	}, [apply]);
@@ -553,13 +564,14 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	// Lets the dev tools drive the explorer without a GPS receiver; never in packaged builds.
 	useEffect(() => {
 		if (process.env.NODE_ENV === "production") return;
-		(window as unknown as { __bravaExplore?: unknown }).__bravaExplore = { recordFix, stats: () => explorerRef.current && statsOf(explorerRef.current) };
+		(window as unknown as { __bravaExplore?: unknown }).__bravaExplore = { recordFix, stats: () => explorerRef.current && statsOf(explorerRef.current, tallyRef.current) };
 	}, [recordFix]);
 
 	const reset = useCallback(() => {
 		const explorer = explorerRef.current;
 		if (!explorer) return;
 		explorer.reset();
+		setExplorer(explorer);
 		fogRef.current!.setCells([]);
 		if (heatmapOnRef.current) refreshHeatmap(true);
 		lookup.current = null;
@@ -567,14 +579,15 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		// Cleared on purpose: no backup of the old map is kept for this one.
 		save(true);
 		refreshStats(true);
-	}, [save, refreshHeatmap, refreshStats]);
+	}, [save, setExplorer, refreshHeatmap, refreshStats]);
 
 	const shareAround = useCallback((center: LngLat, radiusM: number) => explorerRef.current?.shareAround(center, radiusM) ?? 0, []);
 	const dismissNotice = useCallback((key: string) => setNotices(list => list.filter(item => item.key !== key)), []);
 
-	// For the phone (see useFogSync). Nothing while the saved map is unread.
-	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${explorer.heatTotal}:${savedTrips.current.length}:${savedTrips.current[savedTrips.current.length - 1]?.start}` : null; }, [profileId]);
+	// For the phone (see useFogSync). Nothing while the saved map is unread. Heat alone does not make a new version: driving
+	// known roads would send the whole map again and again, and a finished trip sends it anyway.
+	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${savedTrips.current.length}:${savedTrips.current[savedTrips.current.length - 1]?.start}` : null; }, [profileId]);
 	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat, heatSince } = explorer.toJSON(); return { v, cells, ...(heat ? { heat } : {}), ...(heatSince ? { heatSince } : {}), roads: encodeRoads(roads(explorer)) }; }, [roads]);
 
-	return { recordFix, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
+	return { recordFix, loadProblem, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
 }

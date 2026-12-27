@@ -110,12 +110,28 @@ export function areaM2(outline: SuburbOutline): number {
 }
 
 /**
- * Progress through a suburb, 0 to 1, from its cells: the share explored, scaled so FULLY_EXPLORED of the ground is 1
- * (all of it that can be seen).
+ * How much of each suburb one map has explored, kept as running counts: a suburb is counted cell by cell the first time it
+ * is asked about, and from then on only newly explored cells are looked at. (Counting them all again every couple of
+ * seconds made the map stutter once a few dozen suburbs were known.)
  */
-export function shareExplored(cells: readonly number[], explored: ReadonlySet<number>): number {
-	if (!cells.length) return 0;
-	let seen = 0;
-	for (const key of cells) if (explored.has(key)) seen++;
-	return Math.min(1, seen / cells.length / FULLY_EXPLORED);
+export class SuburbTally {
+	private readonly counts = new Map<string, { cells: ReadonlySet<number>; seen: number }>();
+	constructor(private readonly explored: ReadonlySet<number>) {}
+
+	/** Every cell explored since must be passed here, once. */
+	add(added: readonly number[]): void {
+		for (const count of this.counts.values()) for (const key of added) if (count.cells.has(key)) count.seen++;
+	}
+
+	/** Progress through a suburb, 0 to 1: the share of its cells explored, scaled so FULLY_EXPLORED of the ground is 1 (all of it that can be seen). */
+	share(id: string, cells: ReadonlySet<number>): number {
+		if (!cells.size) return 0;
+		let count = this.counts.get(id);
+		if (!count) {
+			let seen = 0;
+			for (const key of cells) if (this.explored.has(key)) seen++;
+			this.counts.set(id, count = { cells, seen });
+		}
+		return Math.min(1, count.seen / cells.size / FULLY_EXPLORED);
+	}
 }

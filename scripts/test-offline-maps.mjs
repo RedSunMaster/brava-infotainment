@@ -95,7 +95,6 @@ function routingWith({ mapbox, valhalla }) {
 	const mapboxStub = {
 		getMapboxRoute: async () => mapbox(),
 		getMapboxRoutes: async () => [await mapbox()],
-		snapToRoadMapbox: async trail => trail[trail.length - 1],
 	};
 	const routing = load("lib/routing", { http: fake.http, "./mapboxDirections": mapboxStub });
 	return { routing, requests: fake.requests };
@@ -140,7 +139,9 @@ test("when offline routing is not set up either, Mapbox's connection error is th
 
 test("offline routing finding no road says so, instead of the connection error", async () => {
 	const { routing } = routingWith({ mapbox: async () => { throw new Error("Route calculation timed out. Try again."); }, valhalla: () => [400, { error_code: 442, error: "No path could be found for input" }] });
-	await assert.rejects(routing.getRoute([172.6, -43.5], [172.7, -43.4], "mapbox"), /No drivable route/);
+	await assert.rejects(routing.getRoute([172.6, -43.5], [172.7, -43.4], "mapbox"), error => /No drivable route/.test(error.message) && !offline.noRoadThere(error), "Mapbox may still know one");
+	assert.ok(offline.noRoadThere(new Error("No drivable route was found for this location.")));
+	assert.ok(!offline.noRoadThere(new Error("Route calculation timed out. Try again.")));
 });
 
 test("offline reverse geocoding formats Photon POI and street results", () => {

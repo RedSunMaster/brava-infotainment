@@ -1,4 +1,4 @@
-import { driveStats, type Trip } from "./drives";
+import { driveStats, NO_TRIPS, type Trip, type TripTotals } from "./drives";
 import { computeStreaks, currentChallenges, type ChallengeProgress } from "./driveChallenges";
 import type { PacmanSummary } from "./pacman";
 import type { ExploreStats } from "../hooks/useExploration";
@@ -18,7 +18,7 @@ const LIST = 20;
  * (`name`), so the phone can say "Home → Countdown Hornby" and send the car there again. Trip tracks are shared only when
  * the driver turns that on (`sharedTracks`), and explored cells never leave the car.
  */
-export function carStats(profile: string, trips: readonly Trip[], explore: ExploreStats, pacman: PacmanSummary, now: number, family: Family | null = null, name: (point: LngLat) => string | null = () => null, openId: string | null = null) {
+export function carStats(profile: string, trips: readonly Trip[], explore: ExploreStats, pacman: PacmanSummary, now: number, family: Family | null = null, name: (point: LngLat) => string | null = () => null, openId: string | null = null, earlier: TripTotals = NO_TRIPS) {
 	const challenge = ({ title, display, done, fraction }: ChallengeProgress) => ({ title, display, done, fraction });
 	const challenges = currentChallenges(now, trips);
 	const { score, dots, pellets, bestStreak, caught, ghostsEaten, fruit, today, bestDay } = pacman;
@@ -29,7 +29,7 @@ export function carStats(profile: string, trips: readonly Trip[], explore: Explo
 		profile,
 		drivers: family?.drivers ?? [],
 		carDistanceM: family?.carDistanceM ?? null,
-		driving: driveStats(trips, now),
+		driving: driveStats(trips, now, earlier),
 		streaks: computeStreaks(trips, now),
 		challenges: { daily: challenges.daily.map(challenge), weekly: challenges.weekly.map(challenge) },
 		recentTrips: trips.slice(-LIST).reverse().map((trip) => ({

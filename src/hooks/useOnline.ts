@@ -1,14 +1,5 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+import { internet } from "../lib/internet";
 
-/** Whether the computer has a network connection. A network with no internet behind it still counts as online. */
-export function useOnline(): boolean {
-	const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
-	useEffect(() => {
-		const update = () => setOnline(navigator.onLine);
-		window.addEventListener("online", update);
-		window.addEventListener("offline", update);
-		update();
-		return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
-	}, []);
-	return online;
-}
+/** Whether there is internet (see lib/internet.ts). A hotspot that has lost its own signal is offline too, after a while. */
+export const useOnline = (): boolean => useSyncExternalStore(internet.subscribe, internet.online, internet.online);

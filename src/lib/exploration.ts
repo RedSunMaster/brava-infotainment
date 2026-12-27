@@ -36,6 +36,11 @@ const MIN_STEP_M = 8;
 /** A longer jump (or a longer silence) is a GPS gap: the two ends are not joined up. */
 const MAX_JOIN_M = 2_000;
 const MAX_JOIN_MS = 120_000;
+/** A jump faster than a car can go (metres per second) is a GPS glitch, not distance driven. */
+export const MAX_PLAUSIBLE_MS = 70;
+/** On top of that speed, this much is let through: fixes held up while the screen was busy arrive in a bunch, all at once. */
+const JUMP_SLACK_M = 100;
+const plausible = (metres: number, ms: number): boolean => metres <= (MAX_PLAUSIBLE_MS * Math.max(0, ms)) / 1000 + JUMP_SLACK_M;
 /** How much of the current drive is kept for finding loops. */
 const MAX_TRACK_M = 20_000;
 const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
@@ -195,6 +200,8 @@ export class Explorer {
 	milestonesKnown = true;
 	private track: TrackPoint[] = [];
 	private lastTime = 0;
+	/** A fix further off than the car could have driven, held back until the next one says whether the car really is there. */
+	private held: { pos: LngLat; time: number } | null = null;
 	/** Distance driven since this drive last uncovered anything; credited as new road once it does. */
 	private sinceNew = 0;
 	private loopCooldownUntil = 0;
@@ -208,7 +215,15 @@ export class Explorer {
 		const [x, y] = toCellSpace(pos);
 		if (last) {
 			const step = distanceM(last.pos, pos);
-			if (time - this.lastTime > MAX_JOIN_MS || step > MAX_JOIN_M) {
+			const held = this.held;
+			this.held = null;
+			const jumped = time - this.lastTime <= MAX_JOIN_MS && !plausible(step, time - this.lastTime);
+			// One stray fix uncovers nothing. A second one that agrees with it starts a new line there, not joined to the old.
+			if (jumped && !(held && plausible(distanceM(held.pos, pos), time - held.time))) {
+				this.held = { pos, time };
+				return { added };
+			}
+			if (jumped || time - this.lastTime > MAX_JOIN_MS || step > MAX_JOIN_M) {
 				this.endDrive();
 			} else if (step < MIN_STEP_M) {
 				this.lastTime = time;
@@ -240,7 +255,7 @@ export class Explorer {
 	}
 
 	/** Forgets the drive in progress (so a loop never joins two separate drives). */
-	endDrive(): void { this.track = []; this.loopCooldownUntil = 0; this.heatCooldown.clear(); }
+	endDrive(): void { this.track = []; this.held = null; this.loopCooldownUntil = 0; this.heatCooldown.clear(); }
 
 	/** Increments travel heat for a road cell. */
 	addHeat(key: number, count = 1): boolean {
@@ -410,6 +425,7 @@ export class Explorer {
 		this.suburbs = [];
 		this.milestonesKnown = true;
 		this.track = [];
+		this.held = null;
 		this.startedAt = Date.now();
 		this.loopCooldownUntil = 0;
 	}

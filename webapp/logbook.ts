@@ -1,7 +1,7 @@
 /** The car logbook card: odometer, fuel, servicing and reminders. */
 import { element } from "./stats";
-import { dueList, economy, EMPTY, fuelPerKm, monthSpend, odometerNow, type Book, type Entry, type Reminders, type TripTag } from "../src/lib/logbook";
-import { KEPT_HEADER } from "./cache";
+import { dueList, economy, fuelPerKm, monthSpend, odometerNow, type Book, type Entry, type Reminders, type TripTag } from "../src/lib/logbook";
+import { editLogbook, readLogbook } from "./logbookSave";
 import type { Api } from "./api";
 
 function field(label: string, type: string, value = "") {
@@ -17,30 +17,20 @@ function field(label: string, type: string, value = "") {
 export function logbook(api: Api, carDistanceM: () => number | null) {
 	const card = element("article");
 	let book: Book | null = null;
-	/** Showing the phone's kept copy, which may be out of date and so is not saved over the real one. */
-	let kept = false;
 	let editing: string | null = null;
 	let showAll = false;
 	const message = element("p", "", "muted");
 	message.setAttribute("role", "status");
 
-	async function read(): Promise<Book> {
-		const response = await api("/logbook");
-		if (!response.ok) throw new Error();
-		kept = response.headers.has(KEPT_HEADER);
-		return ((await response.json()) as { value: Book | null }).value ?? EMPTY;
-	}
-
-	async function save(next: Book) {
-		if (kept) { message.textContent = "You're offline. The logbook can be changed once you're connected."; return; }
+	async function save(change: (book: Book) => Book) {
 		message.textContent = "Saving…";
-		try {
-			if (!(await api("/logbook", { method: "PUT", body: JSON.stringify(next) })).ok) throw new Error();
-			book = next;
-			editing = null;
-			message.textContent = "";
-			draw();
-		} catch { message.textContent = "Could not save. Check your internet and try again."; }
+		const saved = await editLogbook(api, change);
+		if (saved === "offline") { message.textContent = "You're offline. Leave this open and try again once you're connected."; return; }
+		if (saved === "failed") { message.textContent = "Could not save. Check your internet and try again."; return; }
+		book = saved;
+		editing = null;
+		message.textContent = "";
+		draw();
 	}
 
 	function form(title: string, fields: ReturnType<typeof field>[], submit: () => void) {
@@ -66,25 +56,29 @@ export function logbook(api: Api, carDistanceM: () => number | null) {
 		const reading = field("Odometer now (km)", "number");
 		const setOdometer = form(odo === null ? "Set the odometer" : "Correct the odometer", [reading], () => {
 			const km = Number(reading.input.value);
-			if (km > 0) void save({ ...current, odometer: { km, carDistanceM: carDistanceM() ?? 0 } });
+			if (km > 0) void save((book) => ({ ...book, odometer: { km, carDistanceM: carDistanceM() ?? 0 } }));
 		});
 
 		const add = (type: Entry["type"]) => {
 			const date = field("Date", "date", today), at = field("Odometer (km)", "number", odo === null ? "" : String(odo));
 			const litres = field("Litres", "number"), cost = field("Cost ($)", "number"), note = field("Note", "text");
 			const shown = type === "fuel" ? [date, at, litres, cost] : [date, at, cost, note];
+			// One for the form, so saving again after a reply went missing does not add the entry twice.
+			const id = crypto.randomUUID();
 			return form(type === "fuel" ? "Add a fill-up" : "Add servicing", shown, () => {
 				if (!date.input.value || !(Number(at.input.value) > 0)) { message.textContent = "A date and an odometer reading are needed."; return; }
-				const entry: Entry = { id: Date.now().toString(36), type, date: date.input.value, odo: Number(at.input.value), litres: Number(litres.input.value) || undefined, cost: Number(cost.input.value) || undefined, note: note.input.value.trim() || undefined };
-				void save({ ...current, entries: [entry, ...current.entries].slice(0, 500) });
+				const entry: Entry = { id, type, date: date.input.value, odo: Number(at.input.value), litres: Number(litres.input.value) || undefined, cost: Number(cost.input.value) || undefined, note: note.input.value.trim() || undefined };
+				void save((book) => ({ ...book, entries: [entry, ...book.entries.filter((other) => other.id !== id)].slice(0, 500) }));
 			});
 		};
 
 		const wof = field("WOF due", "date", current.reminders.wof), rego = field("Rego due", "date", current.reminders.rego);
 		const service = field("Next service at (km)", "number", current.reminders.serviceKm?.toString());
 		const reminders = form("Set reminders", [wof, rego, service], () => {
-			const next: Reminders = { wof: wof.input.value || undefined, rego: rego.input.value || undefined, serviceKm: Number(service.input.value) || undefined };
-			void save({ ...current, reminders: next });
+			const typed: Reminders = { wof: wof.input.value || undefined, rego: rego.input.value || undefined, serviceKm: Number(service.input.value) || undefined };
+			// Only what was changed here: the others may have been set on another phone since.
+			const next = Object.fromEntries(Object.entries(typed).filter(([key, value]) => value !== (current.reminders[key as keyof Reminders] || undefined)));
+			void save((book) => ({ ...book, reminders: { ...book.reminders, ...next } }));
 		});
 
 		const editForm = (entry: Entry) => {
@@ -99,7 +93,7 @@ export function logbook(api: Api, carDistanceM: () => number | null) {
 				event.preventDefault();
 				if (!date.input.value || !(Number(at.input.value) > 0)) { message.textContent = "A date and an odometer reading are needed."; return; }
 				const changed: Entry = { ...entry, date: date.input.value, odo: Number(at.input.value), litres: Number(litres.input.value) || undefined, cost: Number(cost.input.value) || undefined, note: note.input.value.trim() || undefined };
-				void save({ ...current, entries: current.entries.map((other) => other.id === entry.id ? changed : other) });
+				void save((book) => ({ ...book, entries: book.entries.map((other) => other.id === entry.id ? changed : other) }));
 			});
 			return body;
 		};
@@ -116,7 +110,7 @@ export function logbook(api: Api, carDistanceM: () => number | null) {
 			text.append(element("span", entry.type === "fuel" ? `Fuel${entry.litres ? ` · ${entry.litres} L` : ""}` : `Service${entry.note ? ` · ${entry.note}` : ""}`),
 				element("small", `${entry.date} · ${entry.odo} km${entry.cost ? ` · $${entry.cost.toFixed(2)}` : ""}`));
 			edit.addEventListener("click", () => { editing = entry.id; draw(); });
-			remove.addEventListener("click", () => { if (confirm("Remove this entry?")) void save({ ...current, entries: current.entries.filter((other) => other.id !== entry.id) }); });
+			remove.addEventListener("click", () => { if (confirm("Remove this entry?")) void save((book) => ({ ...book, entries: book.entries.filter((other) => other.id !== entry.id) })); });
 			const buttons = element("div", undefined, "chips");
 			buttons.append(edit, remove);
 			row.append(text, buttons);
@@ -145,7 +139,7 @@ export function logbook(api: Api, carDistanceM: () => number | null) {
 		// An open form is left alone.
 		if (card.querySelector("details[open]") || editing) return;
 		try {
-			book = await read();
+			({ book } = await readLogbook(api));
 			draw();
 		} catch {
 			if (!book) card.replaceChildren(element("h2", "Logbook"), element("p", "Could not load the logbook.", "muted"));
@@ -154,19 +148,16 @@ export function logbook(api: Api, carDistanceM: () => number | null) {
 
 	/** Marks a trip for the trip log, or clears its mark. Returns the logbook as saved, or null if it could not be. */
 	async function tag(start: number, value: TripTag | null): Promise<Book | null> {
-		try {
-			// Read first, so nothing changed elsewhere is lost.
-			const current = await read();
-			if (kept) return null;
+		const saved = await editLogbook(api, (current) => {
 			const tags = { ...current.tags };
 			if (value) tags[String(start)] = value;
 			else delete tags[String(start)];
-			const next = { ...current, tags };
-			if (!(await api("/logbook", { method: "PUT", body: JSON.stringify(next) })).ok) return null;
-			book = next;
-			if (card.hasChildNodes()) draw();
-			return next;
-		} catch { return null; }
+			return { ...current, tags };
+		});
+		if (typeof saved === "string") return null;
+		book = saved;
+		if (card.hasChildNodes()) draw();
+		return saved;
 	}
 	return { card, load, tag };
 }

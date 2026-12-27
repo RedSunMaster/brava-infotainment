@@ -61,6 +61,29 @@ export function tilesAround(center: LngLat, radiusM: number, max = 16): [number,
 	return out.sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy)).slice(0, max);
 }
 
+/**
+ * The tiles to get now, of those still missing: not the ones that failed less than `retryMs` ago, and those never tried
+ * before any that failed longer ago, so one that keeps failing never holds up the rest.
+ */
+export function tilesDue(missing: readonly [number, number][], failed: ReadonlyMap<string, number>, now: number, retryMs: number): [number, number][] {
+	const failedAt = ([tx, ty]: [number, number]) => failed.get(tileKey(tx, ty)) ?? 0;
+	return missing.filter(tile => now - failedAt(tile) >= retryMs).sort((a, b) => failedAt(a) - failedAt(b));
+}
+
+/**
+ * Gets tiles one at a time: first every one already saved on this computer, and only then the rest over the network, which
+ * can take minutes to give up on each. `use` is given each tile, or null for one that could not be had, and says whether to carry on.
+ */
+export async function getTiles<T>(tiles: readonly [number, number][], get: (tx: number, ty: number, savedOnly: boolean) => Promise<T | null>, use: (tile: [number, number], data: T | null) => boolean): Promise<void> {
+	const unsaved: [number, number][] = [];
+	for (const tile of tiles) {
+		const data = await get(tile[0], tile[1], true);
+		if (data === null) unsaved.push(tile);
+		else if (!use(tile, data)) return;
+	}
+	for (const tile of unsaved) if (!use(tile, await get(tile[0], tile[1], false))) return;
+}
+
 /** The west, south, east and north edges of a tile, in degrees. */
 export function tileBounds(tx: number, ty: number): [number, number, number, number] {
 	const lat = (row: number) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / TILES))) * 180) / Math.PI;

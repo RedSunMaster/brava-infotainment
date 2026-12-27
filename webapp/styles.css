@@ -6,8 +6,12 @@ html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, sans-serif; }
 button, input { font: inherit; color: inherit; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); min-height: 48px; padding: 0 16px; }
 button { font-weight: 600; }
-/* The map's own controls keep the size and colours Mapbox gives them. */
+/* The map's own buttons keep the shape Mapbox gives them, but not its small white squares. */
 .mapboxgl-map button { min-height: 0; padding: 0; border: 0; border-radius: 4px; background-color: transparent; }
+.mapboxgl-ctrl-group:not(:empty) { border-radius: 12px; border: 1px solid var(--line); background: var(--raised); box-shadow: none; }
+.mapboxgl-ctrl-group button { width: 48px; height: 48px; }
+/* Mapbox's icon is dark grey, blue once following. This makes the grey light and leaves the blue blue. */
+.mapboxgl-ctrl-geolocate .mapboxgl-ctrl-icon { filter: invert(1) hue-rotate(180deg); }
 button.primary, button[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 button.danger { background: var(--bad); border-color: var(--bad); color: var(--on-primary); }
 button:disabled { opacity: 0.45; }
@@ -39,6 +43,7 @@ button.icon { flex: none; width: 48px; padding: 0; }
 #pair-form label { display: flex; justify-content: space-between; font-weight: 600; }
 #code-count { color: var(--muted); font-weight: 400; }
 #code { width: 100%; min-height: 64px; text-align: center; font: 600 clamp(18px, 5.6vw, 24px) ui-monospace, monospace; letter-spacing: 1px; text-transform: uppercase; }
+#pair-ended { margin: 0; padding: 12px 16px; border: 1px solid var(--primary); border-radius: 12px; }
 #pair-error { margin: 0; color: var(--bad); }
 #pair-error:empty { display: none; }
 #pair-button { min-height: 56px; }
@@ -55,7 +60,7 @@ body:has(#main:not([hidden])), body:has(#watch:not([hidden])) { overflow: hidden
 #map-area { position: relative; flex: 1; min-height: 160px; }
 /* A held finger drops a pin, so it must not also select text or open the phone's own menu. */
 #map { position: absolute; inset: 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.map-chips { position: absolute; left: 12px; top: calc(12px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100% - 68px); }
+.map-chips { position: absolute; left: 12px; top: calc(12px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 8px; max-width: calc(100% - 82px); }
 .chip { flex: none; min-height: 40px; border-radius: 20px; font-size: 14px; }
 #status { position: absolute; left: 12px; right: 12px; bottom: 36px; margin: 0; padding: 10px 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
 #sheet { flex: 0 1 auto; max-height: 62%; overflow: auto; padding: 16px; background: var(--paper); border-top: 1px solid var(--line); }
@@ -85,7 +90,8 @@ body:has(#main:not([hidden])), body:has(#watch:not([hidden])) { overflow: hidden
 .hero .dots { height: 56px; max-width: 100%; margin: 4px 0 10px; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
 .tiles div { background: var(--raised); border-radius: 12px; padding: 10px; }
-.tiles strong { font-size: 18px; }
+/* A figure and its unit stay on one line, so every tile in a row is the same height. */
+.tiles strong { font-size: min(18px, 4.6vw); white-space: nowrap; }
 .tiles small { font-size: 12px; }
 .bar { margin-bottom: 14px; }
 .bar:last-child { margin-bottom: 0; }
@@ -157,6 +163,7 @@ button.trip .route { width: 44px; height: 44px; background: var(--raised); borde
 .page article.trips { padding: 4px 16px; }
 .page > h2 { margin: 16px 4px 8px; }
 .parts { margin: 16px 0 4px; }
+.page > .parts { margin-bottom: 16px; }
 .parts .chip { flex: 1; }
 .page > .tiles { margin: 0; }
 
@@ -165,7 +172,9 @@ button.trip .route { width: 44px; height: 44px; background: var(--raised); borde
 .page > header.detail strong { font-size: 22px; }
 .back { justify-self: start; margin-bottom: 8px; padding: 0 14px; }
 .back::before { content: "‹ "; }
-.route-card .route { width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--raised); border-radius: 12px; }
+.route-map { position: relative; overflow: hidden; background: var(--raised); border-radius: 12px; }
+.route-map img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.route-card .route { position: relative; width: 100%; height: auto; aspect-ratio: 16 / 9; }
 .route-card .route .line { stroke-width: 4; }
 .route-card small { margin-top: 8px; }
 .page article .tiles { margin: 0 0 8px; }

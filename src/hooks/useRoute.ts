@@ -73,15 +73,35 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   if (!map?.isStyleLoaded()) { alternativesDirty.current = true; return; }
   alternativesDirty.current = false;
   if (!routes.length) {
-   if (map.getLayer("route-alternatives")) map.removeLayer("route-alternatives");
+   for (const name of ["route-alternatives", "route-alternatives-casing"]) if (map.getLayer(name)) map.removeLayer(name);
    if (map.getSource("route-alternatives")) map.removeSource("route-alternatives");
    return;
   }
-  const data: GeoJSON.FeatureCollection<GeoJSON.LineString> = { type: "FeatureCollection", features: routes.filter(coords => coords.length >= 2).map(coords => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } })) };
-  if (!map.getSource("route-alternatives")) {
-   map.addSource("route-alternatives", { type: "geojson", data });
-   map.addLayer({ id: "route-alternatives", type: "line", source: "route-alternatives", slot: "middle", minzoom: 5, layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#6b7480", "line-opacity": 0.95, "line-width": 9, "line-emissive-strength": 0.6 } }, map.getLayer("route-casing") ? "route-casing" : map.getLayer("route") ? "route" : undefined);
-  } else (map.getSource("route-alternatives") as mapboxgl.GeoJSONSource).setData(data);
+  const data: GeoJSON.FeatureCollection<GeoJSON.LineString> = { type: "FeatureCollection", features: routes.flatMap((coords, index) => coords.length < 2 ? [] : [{ type: "Feature" as const, properties: { index }, geometry: { type: "LineString" as const, coordinates: coords } }]) };
+  // The map is dark at dawn, dusk and night, so the line is pale there. It stays grey, thinner than the chosen route, either way.
+  const dark = theme.palette.mode === "dark";
+  const color = dark ? "#b7c3d1" : "#6b7480", edge = dark ? "#1f2833" : "#ffffff";
+  const source = map.getSource("route-alternatives") as mapboxgl.GeoJSONSource | undefined;
+  if (source) {
+   source.setData(data);
+   map.setPaintProperty("route-alternatives", "line-color", color);
+   map.setPaintProperty("route-alternatives-casing", "line-color", edge);
+   return;
+  }
+  map.addSource("route-alternatives", { type: "geojson", data });
+  const below = map.getLayer("route-casing") ? "route-casing" : map.getLayer("route") ? "route" : undefined;
+  const layer = { type: "line", source: "route-alternatives", slot: "middle", minzoom: 5, layout: { "line-cap": "round", "line-join": "round" } } as const;
+  map.addLayer({ ...layer, id: "route-alternatives-casing", paint: { "line-color": edge, "line-width": 14, "line-emissive-strength": 1 } }, below);
+  map.addLayer({ ...layer, id: "route-alternatives", paint: { "line-color": color, "line-width": 9, "line-emissive-strength": 1 } }, below);
+ }
+ /** The alternative route under a tap at this point of the screen, or null. A finger is wide, so near the line will do, but not on the chosen route's line. */
+ function alternativeAt({ x, y }: { x: number; y: number }): [number, number][] | null {
+  const map = mapRef.current;
+  if (!map?.getLayer("route-alternatives")) return null;
+  const under = (layer: string, reach: number) => map.getLayer(layer) ? map.queryRenderedFeatures([[x - reach, y - reach], [x + reach, y + reach]], { layers: [layer] }) : [];
+  if (under("route", 12).length) return null;
+  const hit = under("route-alternatives", 12)[0] ?? under("route-alternatives", 38)[0];
+  return hit ? alternatives.current[Number(hit.properties?.index)] ?? null : null;
  }
  function drawRoute(coords: [number, number][], congestion?: string[]) {
   const split = legEnd.current?.coords === coords && legEnd.current.index > 0 && legEnd.current.index < coords.length - 1 ? legEnd.current.index : null;
@@ -210,5 +230,5 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
  }
  /** The route line on the map now (a preview or the active route), or null. */
  const drawnCoords = (): [number, number][] | null => drawn.current?.coords ?? null;
- return { coordsRef, maneuversRef, maneuvers, fetchRoute, applyRoute, refreshTimings, drawRoute, drawAlternatives, drawConditions, clearRoute, trimRouteByDistance, drawnCoords, setLegEnd };
+ return { coordsRef, maneuversRef, maneuvers, fetchRoute, applyRoute, refreshTimings, drawRoute, drawAlternatives, alternativeAt, drawConditions, clearRoute, trimRouteByDistance, drawnCoords, setLegEnd };
 }

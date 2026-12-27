@@ -38,7 +38,7 @@ export const DJ_PAGE = `<!doctype html>
 		const response = await fetch(path, { ...init, headers: { authorization: "Bearer " + token } });
 		const data = await response.json();
 		if (response.status === 410 || response.status === 401) ended = true;
-		if (!response.ok) throw new Error(data.error);
+		if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
 		return data;
 	};
 	const row = (name, artists, button) => {
@@ -92,7 +92,7 @@ export const DJ_PAGE = `<!doctype html>
 				else if (Date.now() - waiting.at > 30000) { pending.delete(id); $("note").textContent = "The car did not answer. Try again."; waiting.done(null); }
 			}
 		} catch (error) {
-			$("now").textContent = ended ? "This session has ended." : "Lost the connection. Trying again…";
+			$("now").textContent = ended ? "This session has ended." : error.status === 503 ? error.message : "Lost the connection. Trying again…";
 		}
 		if (ended) { $("search").hidden = true; $("results").replaceChildren(); $("note").textContent = ""; }
 		else setTimeout(poll, pending.size ? 1500 : 5000);

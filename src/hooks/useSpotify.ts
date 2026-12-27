@@ -6,6 +6,9 @@ import { isLeftover, pastPlayerIds, rememberPlayerId } from "../lib/spotifyLefto
 import { jumpMethod, skipsTo, splitQueue, stepToQueued } from "../lib/queueSplit";
 import { activeAccount, claimAccessToken, generateChallenge, generateVerifier, EXPIRY_KEY, SCOPES, SCOPE_KEY, TOKEN_KEY, accounts, saveAccount } from "../lib/spotifyAccount";
 import { inProgress, parseAudiobooks, parseEpisodes, parseShows, playBody, type SpotifyEpisode, type SpotifyShow } from "../lib/spotifyShows";
+import { busyHoldMs, isPassing, OFFLINE, pollInterval, readPages, refusal, renewUntilDone, UNREACHABLE } from "../lib/spotifyRequests";
+import { cancelResume, mayResume } from "../lib/spotifyResume";
+import { internet } from "../lib/internet";
 export type { SpotifyEpisode, SpotifyShow } from "../lib/spotifyShows";
 
 // Use SPOTIFY_CLIENT_ID — set this in your .env (no NEXT_PUBLIC_ prefix in Electron)
@@ -40,6 +43,18 @@ declare global {
 
 // ─── Token helpers ────────────────────────────────────────────────────────────
 
+/** With no signal behind a hotspot a request can hang for minutes instead of failing: after this long it is worth checking. */
+const SLOW_MS = 8_000;
+/** A request to Spotify, which also shows whether there is internet (see lib/internet.ts). */
+async function ask(url: string, init: RequestInit): Promise<Response> {
+	const slow = setTimeout(internet.suspect, SLOW_MS);
+	try {
+		const response = await fetch(url, init);
+		internet.reached();
+		return response;
+	} catch (cause) { internet.suspect(); throw cause; } finally { clearTimeout(slow); }
+}
+
 function getStoredToken(): string | null {
 	claimAccessToken();
 	const token = localStorage.getItem(TOKEN_KEY);
@@ -71,6 +86,9 @@ let renewal: Promise<string | null> | null = null;
 let renewalAccount = "";
 /** True when the last renewal failed for a reason that may pass (no network yet at boot, a server error). */
 let renewalRetryable = false;
+/** After Spotify says "busy", nothing is read from it until then (by performance.now()). The limit is on the app, not on one account. */
+let heldUntil = 0;
+let busyInARow = 0;
 /** Swaps the saved refresh token for a new access token. Resolves null if there is none or it was refused. */
 function renewAccessToken(): Promise<string | null> {
 	// The profile can change while this runs: everything here belongs to the account it started for.
@@ -82,7 +100,7 @@ function renewAccessToken(): Promise<string | null> {
 		const refresh = await readRefreshToken(account);
 		if (!refresh) return null;
 		try {
-			const res = await fetch("https://accounts.spotify.com/api/token", {
+			const res = await ask("https://accounts.spotify.com/api/token", {
 				method: "POST",
 				headers: { "Content-Type": "application/x-www-form-urlencoded" },
 				body: new URLSearchParams({ client_id: CLIENT_ID, grant_type: "refresh_token", refresh_token: refresh }),
@@ -155,6 +173,7 @@ export interface SpotifyAlbum {
 }
 export interface UseSpotifyReturn {
 	error: string | null;
+	clearError: () => void;
 	track: SpotifyTrack | null;
 	isConnected: boolean;
 	isLoading: boolean;
@@ -208,8 +227,10 @@ export interface UseSpotifyReturn {
 	/** Liked songs, newest first (up to 500). */
 	/** Plays the liked songs from index onwards. */
 	playLiked: (items: SpotifyQueueItem[], index?: number) => Promise<void>;
-	/** Adds a song to the end of the play queue. */
-	addToQueue: (uri: string) => Promise<void>;
+	/** Every playlist and album that can be downloaded, up to `max`, without changing the lists the library shows. Fails if any part does. */
+	fetchDownloadable: (max: number) => Promise<{ kind: "playlist" | "album"; id: string; name: string }[]>;
+	/** Adds a song to the end of the play queue. `song` lets the copy on the car be used while the car plays its own music. */
+	addToQueue: (uri: string, song?: { name: string; artists: string }) => Promise<void>;
 	findSongs: (query: string) => Promise<SpotifyQueueItem[]>;
 	playSongs: (uris: string[]) => Promise<void>;
 	/** Saved podcasts and audiobooks. They need the extra permissions, so an older sign-in has to reconnect once. */
@@ -282,7 +303,6 @@ export const RESUME_KEY = "brava-resume-music";
 export const INAPP_PLAYER_KEY = "brava-inapp-player";
 export const INAPP_PLAYER_EVENT = "brava-inapp-player-changed";
 const inAppPlayerWanted = (): boolean => { try { return localStorage.getItem(INAPP_PLAYER_KEY) !== "false"; } catch { return true; } };
-let resumedThisLaunch = false;
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
@@ -291,9 +311,13 @@ export function useSpotify(): UseSpotifyReturn {
 	const [token, setToken] = useState<string | null>(() =>
 		typeof window !== "undefined" ? getStoredToken() : null,
 	);
+	// Requests read the token from here, so the hourly renewal does not change every callback (which reloaded the open library page).
+	const tokenRef = useRef<string | null>(token);
+	tokenRef.current = token;
+	const hasToken = !!token;
+	const clearError = useCallback(() => setError(null), []);
 	const [track, setTrack] = useState<SpotifyTrack | null>(null);
 	const [isLoading, setIsLoading] = useState(false);
-	const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
 	const [queue, setQueue] = useState<SpotifyQueueItem[]>([]);
 	const [playlists, setPlaylists] = useState<SpotifyPlaylist[]>([]);
@@ -335,25 +359,13 @@ export function useSpotify(): UseSpotifyReturn {
 	// ── Staying connected: with no access token, try the saved refresh token (this is what happens at
 	// start-up); with one, renew it shortly before it runs out. Either way there is nothing to sign in to. ──
 	useEffect(() => {
-		let cancelled = false;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		if (!token) {
-			// No network yet at boot is normal in a car, so a failed try is repeated until it works.
-			const attempt = (delay: number) => {
-				void renewAccessToken().then((renewed) => {
-					if (cancelled) return;
-					if (renewed) setToken(renewed);
-					else if (renewalRetryable) timer = setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay);
-				});
-			};
-			attempt(5_000);
-		} else {
-			const expiry = parseInt(localStorage.getItem(EXPIRY_KEY) ?? "0", 10);
-			timer = setTimeout(() => {
-				void renewAccessToken().then((renewed) => { if (!cancelled && renewed) setToken(renewed); });
-			}, Math.max(5_000, expiry - Date.now() - 120_000));
-		}
-		return () => { cancelled = true; if (timer) clearTimeout(timer); };
+		// No network yet at boot, or a dead spot when the hour is up, is normal in a car: a failed try is repeated until it works.
+		const renew = () => renewUntilDone(renewAccessToken, () => renewalRetryable, setToken);
+		if (!token) return renew();
+		let stop: (() => void) | undefined;
+		const expiry = parseInt(localStorage.getItem(EXPIRY_KEY) ?? "0", 10);
+		const timer = setTimeout(() => { stop = renew(); }, Math.max(5_000, expiry - Date.now() - 120_000));
+		return () => { clearTimeout(timer); stop?.(); };
 	}, [token]);
 
 	// ── OAuth: initiate PKCE — opens system browser via Electron IPC ─────────
@@ -420,54 +432,72 @@ export function useSpotify(): UseSpotifyReturn {
 	}, [exchangeCode]);
 	// ── API helper ───────────────────────────────────────────────────────────
 
-	const spotifyFetch = useCallback(
-		async (path: string, method = "GET", body?: object) => {
-			try {
-				if (method !== "GET") setError(null);
-				if (!token) throw new Error("Connect Spotify first.");
-				const send = (bearer: string) => fetch(`https://api.spotify.com/v1${path}`, {
-					method,
-					headers: {
-						Authorization: `Bearer ${bearer}`,
-						...(body ? { "Content-Type": "application/json" } : {}),
-					},
-					body: body ? JSON.stringify(body) : undefined,
-				});
-				let res = await send(token);
-				if (res.status === 401) {
-					// The access token ran out: renew it quietly and try once more.
-					const renewed = await renewAccessToken();
-					if (renewed) { setToken(renewed); res = await send(renewed); }
-				}
-				if (res.status === 401) {
-					setToken(null);
-					localStorage.removeItem(TOKEN_KEY);
-					localStorage.removeItem(EXPIRY_KEY);
-					throw new Error("Spotify session expired. Reconnect when parked.");
-				}
-				if (res.status === 204 || res.status === 202 || res.status === 200)
-					return res.headers.get("content-type")?.includes("json")
-						? res.json().catch((): null => null)
-						: null;
-				throw Object.assign(new Error(
-					res.status === 404
-						? "No Spotify playback device is active."
-						: res.status === 429
-							? "Spotify is busy. Try again shortly."
-							: res.status === 403
-							? "Spotify needs more permission for this. Reconnect when parked."
-							: "Spotify could not complete this action.",
-				), { status: res.status });
-			} catch (cause) {
-				setError(
-					cause instanceof Error ? cause.message : "Spotify is unavailable.",
-				);
-				if (method === "GET") return null;
-				throw cause;
+	/** What the playback check needs to know to pace itself (times by performance.now()). `run` numbers the checks: only the newest counts. */
+	const paceRef = useRef({ run: 0, reading: false, readAt: -Infinity, tickedAt: 0, failures: 0, playing: false, commandedAt: -Infinity });
+
+	/** One request to Spotify. Fails with a message fit for the screen, but does not show it. */
+	const request = useCallback(async (path: string, method = "GET", body?: object, timeoutMs?: number) => {
+		if (!tokenRef.current) throw new Error("Connect Spotify first.");
+		// Asking again while Spotify is limiting the app only makes it last longer. A tap on a control still goes through.
+		if (method === "GET" && performance.now() < heldUntil) throw Object.assign(new Error(refusal(429)), { status: 429 });
+		const send = (bearer: string) => ask(`https://api.spotify.com/v1${path}`, {
+			method,
+			headers: {
+				Authorization: `Bearer ${bearer}`,
+				...(body ? { "Content-Type": "application/json" } : {}),
+			},
+			body: body ? JSON.stringify(body) : undefined,
+			signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+		}).catch((): never => { throw new Error(OFFLINE); });
+		try {
+			let res = await send(tokenRef.current);
+			if (res.status === 401) {
+				// The access token ran out: renew it quietly and try once more.
+				const renewed = await renewAccessToken();
+				if (renewed) { tokenRef.current = renewed; setToken(renewed); res = await send(renewed); }
+				// Not reachable just now is not signed out: keep the token, or the player would be shut down and the music stop.
+				else if (renewalRetryable) throw new Error(UNREACHABLE);
 			}
-		},
-		[token],
-	);
+			if (res.status === 401) {
+				tokenRef.current = null;
+				setToken(null);
+				localStorage.removeItem(TOKEN_KEY);
+				localStorage.removeItem(EXPIRY_KEY);
+				const message = "Spotify session expired. Reconnect when parked.";
+				setError(message); // Whatever was being asked: nothing works until this is fixed.
+				throw new Error(message);
+			}
+			if (res.status === 429) heldUntil = performance.now() + busyHoldMs(res.headers.get("Retry-After"), ++busyInARow);
+			if (res.status !== 204 && res.status !== 202 && res.status !== 200) throw Object.assign(new Error(refusal(res.status)), { status: res.status });
+			const reply = res.status !== 204 && res.headers.get("content-type")?.includes("json")
+				// A reply cut off part-way is a failed read, not an empty answer. (Commands may answer with something that is not JSON.)
+				? await res.json().catch((): null => { if (method === "GET") throw new Error(OFFLINE); return null; })
+				: null;
+			busyInARow = 0;
+			paceRef.current.failures = 0;
+			setError((shown) => (isPassing(shown) ? null : shown));
+			return reply;
+		} finally {
+			if (method !== "GET") paceRef.current.commandedAt = performance.now();
+		}
+	}, []);
+	const show = useCallback((cause: unknown) => setError(cause instanceof Error ? cause.message : "Spotify is unavailable."), []);
+	/** Reads quietly (null if it fails, nothing on screen): what the app looks up by itself is not the driver's problem. Commands show why they failed. */
+	const spotifyFetch = useCallback(async (path: string, method = "GET", body?: object) => {
+		if (method === "GET") return request(path).catch((): null => null);
+		setError(null);
+		try { return await request(path, method, body); } catch (cause) { show(cause); throw cause; }
+	}, [request, show]);
+	/** Reads something the library was asked to show: null if it fails, and the reason goes on screen. */
+	const readForLibrary = useCallback((path: string) => request(path).catch((cause): null => { show(cause); return null; }), [request, show]);
+
+	// A lost connection is not news for long. It normally goes with the next request that works, but there may be none for an hour
+	// (a podcast in the in-app player).
+	useEffect(() => {
+		if (!isPassing(error)) return;
+		const timer = setTimeout(() => setError((shown) => (isPassing(shown) ? null : shown)), 30_000);
+		return () => clearTimeout(timer);
+	}, [error]);
 
 	// The account's own name, for the list of accounts.
 	useEffect(() => {
@@ -489,8 +519,8 @@ export function useSpotify(): UseSpotifyReturn {
 		uri: item.uri,
 	});
 	/** The song playing and what is queued after it, straight from Spotify. */
-	const readQueue = useCallback(async (): Promise<{ now: SpotifyQueueItem | null; next: SpotifyQueueItem[] } | null> => {
-		const data = await spotifyFetch("/me/player/queue");
+	const readQueue = useCallback(async (read: (path: string) => Promise<any> = spotifyFetch): Promise<{ now: SpotifyQueueItem | null; next: SpotifyQueueItem[] } | null> => {
+		const data = await read("/me/player/queue");
 		if (!data?.queue) return null;
 		return {
 			now: data.currently_playing?.uri ? asQueueItem(data.currently_playing) : null,
@@ -500,14 +530,14 @@ export function useSpotify(): UseSpotifyReturn {
 	const [queueAdded, setQueueAdded] = useState<SpotifyQueueItem[]>([]);
 	const fetchQueue = useCallback(async () => {
 		setIsLibraryLoading(true);
-		const data = await readQueue();
+		const data = await readQueue(readForLibrary);
 		if (data) {
 			const { added, rest } = splitQueue(data.next, readAdded());
 			storeAdded(added.map(item => item.uri));
 			setQueueAdded(added); setQueue(rest); setQueueNow(data.now);
 		}
 		setIsLibraryLoading(false);
-	}, [readQueue]);
+	}, [readQueue, readForLibrary]);
 
 	// Playlists come a page at a time (the first one small, so it shows at once); the rest load as you scroll.
 	const PLAYLIST_PAGE = 18;
@@ -521,7 +551,7 @@ export function useSpotify(): UseSpotifyReturn {
 		setPlaylistsLoading(true);
 		try {
 			const offset = reset ? 0 : playlistCount.current;
-			const data = await spotifyFetch(`/me/playlists?limit=${PLAYLIST_PAGE}&offset=${offset}`);
+			const data = await readForLibrary(`/me/playlists?limit=${PLAYLIST_PAGE}&offset=${offset}`);
 			if (data?.items) {
 				const page: SpotifyPlaylist[] = (data.items as any[]).filter(Boolean).map((pl) => ({
 					id: pl.id,
@@ -535,9 +565,17 @@ export function useSpotify(): UseSpotifyReturn {
 				setHasMorePlaylists(!!data.next);
 			}
 		} finally { playlistBusy.current = false; setPlaylistsLoading(false); }
-	}, [spotifyFetch]);
+	}, [readForLibrary]);
 	const fetchPlaylists = useCallback(() => loadPlaylists(true), [loadPlaylists]);
 	const fetchMorePlaylists = useCallback(() => loadPlaylists(false), [loadPlaylists]);
+	const fetchDownloadable = useCallback(async (max: number) => {
+		const playlists = await readPages<any>(offset => request(`/me/playlists?limit=50&offset=${offset}`), max);
+		const albums = await readPages<any>(offset => request(`/me/albums?limit=50&offset=${offset}`), max - playlists.length);
+		return [
+			...playlists.filter(Boolean).map(item => ({ kind: "playlist" as const, id: item.id as string, name: item.name as string })),
+			...albums.map(entry => entry?.album).filter(Boolean).map(item => ({ kind: "album" as const, id: item.id as string, name: item.name as string })),
+		];
+	}, [request]);
 
 	// Only the newest search may show its results: while typing, an older, slower reply must not replace them.
 	const searchRun = useRef(0);
@@ -554,7 +592,7 @@ export function useSpotify(): UseSpotifyReturn {
 				return;
 			}
 			setIsLibraryLoading(true);
-			const data = await spotifyFetch(`/search?q=${encodeURIComponent(key)}&type=track&limit=20`);
+			const data = await readForLibrary(`/search?q=${encodeURIComponent(key)}&type=track&limit=20`);
 			const found = data?.tracks?.items ? (data.tracks.items as any[]).filter(Boolean).map((item) => toQueueItem(item)) : null;
 			if (found) {
 				if (searchCache.current.size >= 50) searchCache.current.delete(searchCache.current.keys().next().value);
@@ -564,7 +602,7 @@ export function useSpotify(): UseSpotifyReturn {
 			if (found) setSearchResults(found);
 			setIsLibraryLoading(false);
 		},
-		[spotifyFetch],
+		[readForLibrary],
 	);
 
 	/** A search whose results go to the caller, leaving the library's own results alone. */
@@ -579,7 +617,7 @@ export function useSpotify(): UseSpotifyReturn {
 	const fetchAlbums = useCallback(async () => {
 		setIsLibraryLoading(true);
 		try {
-			const data = await spotifyFetch("/me/albums?limit=50");
+			const data = await readForLibrary("/me/albums?limit=50");
 			if (data?.items) setAlbums((data.items as any[]).map(entry => entry.album).filter(Boolean).map(album => ({
 				id: album.id,
 				name: album.name,
@@ -589,39 +627,41 @@ export function useSpotify(): UseSpotifyReturn {
 				uri: album.uri,
 			})));
 		} finally { setIsLibraryLoading(false); }
-	}, [spotifyFetch]);
+	}, [readForLibrary]);
 	const fetchCollectionTracks = useCallback(async (kind: "playlist" | "album" | "liked", id: string, albumArt: string, offset: number): Promise<{ items: SpotifyQueueItem[]; nextOffset: number | null }> => {
 		const base = kind === "liked" ? "/me/tracks" : kind === "playlist" ? `/playlists/${id}/tracks` : `/albums/${id}/tracks`;
-		const page = await spotifyFetch(`${base}?limit=10&offset=${offset}`);
+		const page = await request(`${base}?limit=10&offset=${offset}`);
 		if (!page?.items) throw new Error("Could not load songs. Try again.");
 		const items = (page.items as any[]).map(entry => kind === "album" ? entry : entry?.track)
 			.filter(item => item?.uri && item.type !== "episode" && (kind !== "liked" || (item.type === "track" && !item.is_local))).map(item => toQueueItem(item, albumArt));
 		return { items, nextOffset: page.next ? offset + page.items.length : null };
-	}, [spotifyFetch]);
+	}, [request]);
 
 	// ── Podcasts and audiobooks ──────────────────────────────────────────────
 	const [shows, setShows] = useState<SpotifyShow[]>([]);
 	const [audiobooks, setAudiobooks] = useState<SpotifyShow[]>([]);
 	const fetchShows = useCallback(async () => {
 		setIsLibraryLoading(true);
-		try { setShows(parseShows(await spotifyFetch("/me/shows?limit=50"))); } finally { setIsLibraryLoading(false); }
-	}, [spotifyFetch]);
+		// A failed load keeps the list already shown.
+		try { const data = await readForLibrary("/me/shows?limit=50"); if (data) setShows(parseShows(data)); } finally { setIsLibraryLoading(false); }
+	}, [readForLibrary]);
 	const fetchAudiobooks = useCallback(async () => {
 		setIsLibraryLoading(true);
-		try { setAudiobooks(parseAudiobooks(await spotifyFetch("/me/audiobooks?limit=50"))); } finally { setIsLibraryLoading(false); }
-	}, [spotifyFetch]);
-	const fetchEpisodes = useCallback(async (show: SpotifyShow): Promise<SpotifyEpisode[]> => {
+		try { const data = await readForLibrary("/me/audiobooks?limit=50"); if (data) setAudiobooks(parseAudiobooks(data)); } finally { setIsLibraryLoading(false); }
+	}, [readForLibrary]);
+	const readEpisodes = async (show: SpotifyShow, read: (path: string) => Promise<any>): Promise<SpotifyEpisode[]> => {
 		const path = show.kind === "audiobook" ? `/audiobooks/${show.id}/chapters?limit=50` : `/shows/${show.id}/episodes?limit=50`;
-		return parseEpisodes(await spotifyFetch(path), show.name);
-	}, [spotifyFetch]);
+		return parseEpisodes(await read(path), show.name);
+	};
+	const fetchEpisodes = useCallback((show: SpotifyShow) => readEpisodes(show, readForLibrary), [readForLibrary]);
 	const fetchContinueListening = useCallback(async (): Promise<SpotifyEpisode[]> => {
 		// Spotify has no "continue listening" call, so look at the newest episodes of the first few saved podcasts.
 		const list = shows.length ? shows : parseShows(await spotifyFetch("/me/shows?limit=50"));
-		const batches = await Promise.all(list.slice(0, 8).map(show => fetchEpisodes(show)));
+		const batches = await Promise.all(list.slice(0, 8).map(show => readEpisodes(show, spotifyFetch)));
 		return batches.flatMap(batch => inProgress(batch)).slice(0, 10);
-	}, [shows, spotifyFetch, fetchEpisodes]);
+	}, [shows, spotifyFetch]);
 
-	// ── Polling: fetch current playback every 3 s ────────────────────────────
+	// ── What is playing: read from the in-app player every second, or asked of Spotify less often (see pollInterval) ──
 
 	// The song just tapped is shown at once, before Spotify has started it. Reports of the old song are ignored until the new one arrives
 	// (or a few seconds pass), so the display does not flick back.
@@ -641,20 +681,39 @@ export function useSpotify(): UseSpotifyReturn {
 	/** The song did not start after all: go back to what Spotify says is playing. */
 	const cancelAnnounce = useCallback(() => { announcedRef.current = null; }, []);
 
-	const fetchPlayback = useCallback(async () => {
+	/** Reads what is playing. With `scheduled`, Spotify's servers are only asked when it is time to; in between, the song's clock runs on. */
+	const readPlayback = useCallback(async (scheduled: boolean) => {
 		// When this app is the active player, read it locally: no network round trip, so no lag or stale values.
 		const local = playerRef.current ? await playerRef.current.getCurrentState().catch((): null => null) : null;
+		const pace = paceRef.current;
+		const now = performance.now();
+		const sinceTick = now - pace.tickedAt;
+		pace.tickedAt = now;
 		if (local) {
+			// Any answer still on its way from Spotify is out of date, and once this player stops being the active one it is asked at once.
+			pace.run++; pace.reading = false; pace.readAt = -Infinity;
 			activeDeviceRef.current = ownDeviceRef.current;
 			showTrack(trackFromSdkState(local));
 			if (!volumeSettleRef.current) void playerRef.current!.getVolume().then((v) => { if (!volumeSettleRef.current && typeof v === "number") setVolumeState(Math.round(v * 100)); }).catch((): void => undefined);
 			return;
 		}
-		const data = await spotifyFetch("/me/player?additional_types=episode");
+		if (scheduled && (pace.reading || now - pace.readAt < pollInterval({ failures: pace.failures, sinceCommandMs: now - pace.commandedAt, playing: pace.playing }) - 100)) {
+			if (!announcedRef.current) setTrack((t) => (t?.isPlaying ? { ...t, progressMs: Math.min(t.durationMs, t.progressMs + sinceTick) } : t));
+			return;
+		}
+		const run = ++pace.run;
+		pace.reading = true;
+		pace.readAt = now;
+		let data: any;
+		try { data = await request("/me/player?additional_types=episode", "GET", undefined, 15_000); }
+		catch { if (run === pace.run) { pace.failures++; pace.reading = false; } return; } // Not known is not "nothing playing": the song stays as it was.
+		if (run !== pace.run) return;
+		pace.reading = false;
 		activeDeviceRef.current = data?.device?.id ?? null;
 		// Nothing is loaded in the in-app player (checked above), so "playing on it" is left from before the car was switched off.
 		const leftover = isLeftover(data?.device?.id, ownDeviceRef.current, pastPlayerIds());
 		leftoverRef.current = leftover;
+		pace.playing = !!data?.is_playing && !leftover;
 		if (!data?.item) {
 			showTrack(null);
 			return;
@@ -677,20 +736,19 @@ export function useSpotify(): UseSpotifyReturn {
 		if (!volumeSettleRef.current) {
 			setVolumeState(data.device?.volume_percent ?? 50);
 		}
-	}, [spotifyFetch]);
+	}, [request, showTrack]);
+	const fetchPlayback = useCallback(() => readPlayback(false), [readPlayback]);
 
 	useEffect(() => {
-		if (!token) {
+		if (!hasToken) {
 			setTrack(null);
 			return;
 		}
-		const poll = () => fetchPlayback().catch(() => setTrack(null));
-		poll();
-		pollRef.current = setInterval(poll, 1000);
-		return () => {
-			if (pollRef.current) clearInterval(pollRef.current);
-		};
-	}, [token, fetchPlayback]);
+		paceRef.current.readAt = -Infinity;
+		void readPlayback(true);
+		const timer = setInterval((): void => void readPlayback(true), 1000);
+		return () => clearInterval(timer);
+	}, [hasToken, readPlayback]);
 
 	// ── The app as its own Spotify player (Web Playback SDK) ──────────────────
 	// Registers a "Brava" device inside this window, so no spotifyd / desktop app is needed.
@@ -702,9 +760,6 @@ export function useSpotify(): UseSpotifyReturn {
 	/** True when what Spotify last reported belongs to a player of ours that is not actually playing it. */
 	const leftoverRef = useRef(false);
 	const [ownReady, setOwnReady] = useState(false);
-	const tokenRef = useRef<string | null>(token);
-	tokenRef.current = token;
-	const hasToken = !!token;
 	const [inApp, setInApp] = useState(inAppPlayerWanted);
 	useEffect(() => {
 		const update = () => setInApp(inAppPlayerWanted());
@@ -716,6 +771,7 @@ export function useSpotify(): UseSpotifyReturn {
 		let player: SpotifyPlayer | null = null;
 		let cancelled = false;
 		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		let stopRenewing: (() => void) | undefined;
 		const start = () => {
 			if (cancelled || !window.Spotify) return;
 			player = new window.Spotify.Player({
@@ -723,9 +779,11 @@ export function useSpotify(): UseSpotifyReturn {
 				// apart by device id, preferring the car's own player when it is online.
 				name: process.env.SPOTIFY_DEVICE_NAME || "Brava",
 				getOAuthToken: (cb) => {
-					const current = tokenRef.current ?? getStoredToken();
-					if (current) cb(current);
-					else void renewAccessToken().then((t) => { if (t) cb(t); });
+					// An expired token (the renewal is still being retried) would be refused and look like a sign-in problem: wait for the new one.
+					const current = getStoredToken();
+					if (current) { cb(current); return; }
+					stopRenewing?.();
+					stopRenewing = renewUntilDone(renewAccessToken, () => renewalRetryable, (renewed) => { setToken(renewed); cb(renewed); });
 				},
 				volume: initialPlayerVolume() / 100,
 			});
@@ -777,7 +835,7 @@ export function useSpotify(): UseSpotifyReturn {
 			window.onSpotifyWebPlaybackSDKReady = start;
 			loadScript(2000);
 		}
-		return () => { cancelled = true; clearTimeout(retryTimer); ownDeviceRef.current = null; playerRef.current = null; player?.disconnect(); };
+		return () => { cancelled = true; clearTimeout(retryTimer); stopRenewing?.(); ownDeviceRef.current = null; playerRef.current = null; player?.disconnect(); };
 	}, [hasToken, playerEpoch, inApp]);
 
 	// ── The car's own player ─────────────────────────────────────────────────
@@ -809,24 +867,28 @@ export function useSpotify(): UseSpotifyReturn {
 	}, [inApp, findCarDevice]);
 
 	// ── Optional: carry on with the last music a few seconds after start-up (Settings > Music on start) ──
-	// Once per launch, and never takes over a phone or other device that is already playing.
+	// Once per launch, only just after it, and never once the driver has used the controls (see spotifyResume) or while a phone or other
+	// device is already playing.
 	useEffect(() => {
 		// With the in-app player, wait until it has registered; with the car's own player (spotifyd) there is nothing to wait for.
-		if (resumedThisLaunch || (inApp ? !ownReady : !hasToken)) return;
+		if (!mayResume() || (inApp ? !ownReady : !hasToken)) return;
 		let wanted = false;
 		try { wanted = localStorage.getItem(RESUME_KEY) === "true"; } catch { /* Off. */ }
 		if (!wanted) return;
 		const timer = setTimeout(() => {
-			resumedThisLaunch = true;
 			void (async () => {
+				if (!mayResume()) return;
 				const current = await spotifyFetch("/me/player");
-				if (current?.is_playing && !isLeftover(current.device?.id, ownDeviceRef.current, pastPlayerIds())) return;
+				if (current?.is_playing && !isLeftover(current.device?.id, ownDeviceRef.current, pastPlayerIds())) { cancelResume(); return; }
 				const id = await findCarDevice();
-				if (id) await spotifyFetch("/me/player", "PUT", { device_ids: [id], play: true }).catch((): void => undefined);
+				// Asked again: with a slow connection the driver may have started something in the meantime.
+				if (!mayResume()) return;
+				cancelResume();
+				if (id) await request("/me/player", "PUT", { device_ids: [id], play: true }).catch((): void => undefined);
 			})();
 		}, 3000);
 		return () => clearTimeout(timer);
-	}, [ownReady, hasToken, inApp, spotifyFetch, findCarDevice]);
+	}, [ownReady, hasToken, inApp, request, spotifyFetch, findCarDevice]);
 
 	/** True when this app is the active Spotify player, so controls can run locally and instantly. */
 	const localPlayer = useCallback(async (): Promise<boolean> => !!playerRef.current && !!(await playerRef.current.getCurrentState().catch((): null => null)), []);
@@ -841,7 +903,7 @@ export function useSpotify(): UseSpotifyReturn {
 			if (id) {
 				await spotifyFetch("/me/player", "PUT", { device_ids: [id], play: true });
 				leftoverRef.current = false;
-				setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 800);
+				setTimeout(() => { void fetchPlayback(); }, 800);
 				return;
 			}
 		}
@@ -889,7 +951,7 @@ export function useSpotify(): UseSpotifyReturn {
 			},
 			resume: local ? () => player.resume() : () => spotifyFetch("/me/player/play", "PUT"),
 		});
-		await fetchPlayback().catch(() => setTrack(null));
+		await fetchPlayback();
 	}), [enqueueTransport, spotifyFetch, fetchPlayback, cancelAnnounce]);
 	const next = useCallback(() => step("next"), [step]);
 	const previous = useCallback(() => step("previous"), [step]);
@@ -951,7 +1013,7 @@ export function useSpotify(): UseSpotifyReturn {
 		async (uri: string) => {
 			await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", { uris: [uri] });
 			setTimeout(() => {
-				void fetchPlayback().catch(() => setTrack(null));
+				void fetchPlayback();
 			}, 600);
 		},
 		[spotifyFetch, fetchPlayback, onCarDevice],
@@ -994,7 +1056,7 @@ export function useSpotify(): UseSpotifyReturn {
 				waitForShuffleOff: () => confirm(state => state.shuffle_state === false),
 				waitForSelection: () => confirm(matchesSelection),
 			});
-			setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 600);
+			setTimeout(() => { void fetchPlayback(); }, 600);
 		} finally { selectingRef.current = false; }
 	}, [onCarDevice, spotifyFetch, track?.shuffle, fetchPlayback]);
 
@@ -1069,7 +1131,7 @@ export function useSpotify(): UseSpotifyReturn {
 			if ((cause as { status?: number })?.status !== 404) throw cause;
 			await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", { uris: [uri] });
 			leftoverRef.current = false;
-			setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 600);
+			setTimeout(() => { void fetchPlayback(); }, 600);
 			return;
 		}
 		storeAdded([...readAdded(), uri].slice(-50));
@@ -1091,11 +1153,11 @@ export function useSpotify(): UseSpotifyReturn {
 	const likedId = track?.id ?? null;
 	useEffect(() => {
 		setTrackLiked(null);
-		if (!likedId || !token || needsReconnect) return;
+		if (!likedId || !hasToken || needsReconnect) return;
 		let cancelled = false;
 		void spotifyFetch(`/me/tracks/contains?ids=${encodeURIComponent(likedId)}`).then(result => { if (!cancelled && Array.isArray(result)) setTrackLiked(!!result[0]); });
 		return () => { cancelled = true; };
-	}, [likedId, token, needsReconnect, spotifyFetch]);
+	}, [likedId, hasToken, needsReconnect, spotifyFetch]);
 	const toggleLikeCurrent = useCallback(async () => {
 		if (!likedId || trackLiked === null) return;
 		const next = !trackLiked;
@@ -1108,7 +1170,7 @@ export function useSpotify(): UseSpotifyReturn {
 	const playSongs = useCallback(async (uris: string[]) => {
 		if (!uris.length) return;
 		await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", { uris: uris.slice(0, 100) });
-		setTimeout(() => { void fetchPlayback().catch(() => setTrack(null)); }, 600);
+		setTimeout(() => { void fetchPlayback(); }, 600);
 	}, [spotifyFetch, fetchPlayback, onCarDevice]);
 
 	const playEpisodes = useCallback(
@@ -1116,7 +1178,7 @@ export function useSpotify(): UseSpotifyReturn {
 			if (!episodes[index]) return;
 			await spotifyFetch(await onCarDevice("/me/player/play"), "PUT", playBody(episodes, index));
 			setTimeout(() => {
-				void fetchPlayback().catch(() => setTrack(null));
+				void fetchPlayback();
 			}, 600);
 		},
 		[spotifyFetch, fetchPlayback, onCarDevice],
@@ -1124,6 +1186,7 @@ export function useSpotify(): UseSpotifyReturn {
 
 	return {
 		error,
+		clearError,
 		shows,
 		audiobooks,
 		fetchShows,
@@ -1169,6 +1232,7 @@ export function useSpotify(): UseSpotifyReturn {
 		albums,
 		fetchAlbums,
 		fetchCollectionTracks,
+		fetchDownloadable,
 		playLiked,
 		addToQueue,
 		findSongs,

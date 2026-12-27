@@ -67,9 +67,9 @@ test("time ago is short", () => {
 	assert.equal(timeAgo(now + 60_000, now), "now");
 });
 test("what is read aloud: who, where, and no links or pictures", () => {
-	assert.equal(spokenNotification(notif({ text: "Running late 😀 see https://x.co/a" })), "Message from Sam: Running late see a link");
-	assert.equal(spokenNotification(notif({ conversation: "Family", sender: "Sam" })), "Message from Sam in Family: Running late");
-	assert.equal(spokenNotification(notif({ conversation: "Sam", sender: "Sam" })), "Message from Sam: Running late");
+	assert.equal(spokenNotification(notif({ text: "Running late 😀 see https://x.co/a" })), "Message from Sam. Running late see a link");
+	assert.equal(spokenNotification(notif({ conversation: "Family", sender: "Sam" })), "Message from Sam in Family. Running late");
+	assert.equal(spokenNotification(notif({ conversation: "Sam", sender: "Sam" })), "Message from Sam. Running late");
 	assert.equal(spokenNotification(notif({ kind: "other", appName: "Calendar", title: "Dentist", text: "3 pm" })), "Calendar: Dentist. 3 pm");
 	assert.equal(spokenNotification(notif({ text: "", sender: null, title: "" })), "Message from Someone.");
 });
@@ -148,7 +148,7 @@ test("several new messages are read in order, naming each sender once", () => {
 	assert.equal(spokenNotification(notif({ messages: thread(["Sam", "Hi", 1], ["Sam", "Running late 😀", 2]) })), "2 messages from Sam. Sam: Hi. Running late");
 	assert.equal(spokenNotification(notif({ sender: "Mum", conversation: "Family", messages: thread(["Dad", "Dinner at 6", 1], ["Mum", "Bring bread", 2], ["Mum", "And milk", 3]) })), "3 messages in Family. Dad: Dinner at 6. Mum: Bring bread. And milk");
 	// One new message after the driver's reply reads as before.
-	assert.equal(spokenNotification(notif({ text: "Thanks", messages: thread(["Sam", "Hi", 1], [null, "On my way", 2], ["Sam", "Thanks", 3]) })), "Message from Sam: Thanks");
+	assert.equal(spokenNotification(notif({ text: "Thanks", messages: thread(["Sam", "Hi", 1], [null, "On my way", 2], ["Sam", "Thanks", 3]) })), "Message from Sam. Thanks");
 });
 test("who a notification is from", () => {
 	assert.equal(whoFrom(notif()), "Sam");

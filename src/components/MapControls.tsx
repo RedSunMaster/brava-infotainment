@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isBool, usePersistentState } from "../lib/usePersistentState";
 import { INAPP_PLAYER_EVENT, INAPP_PLAYER_KEY, RESUME_KEY } from "../hooks/useSpotify";
 import {
 	Box,
 	Typography,
 } from "@mui/material";
+import { keyframes } from "@mui/material/styles";
 import type { CameraMode, Orientation, RoutingProvider } from "../constants";
 import CloseRounded from "@mui/icons-material/CloseRounded";
 import ExploreRounded from "@mui/icons-material/ExploreRounded";
@@ -34,6 +35,7 @@ import SatelliteAltRounded from "@mui/icons-material/SatelliteAltRounded";
 import SportsEsportsRounded from "@mui/icons-material/SportsEsportsRounded";
 import HistoryRounded from "@mui/icons-material/HistoryRounded";
 import BuildRounded from "@mui/icons-material/BuildRounded";
+import VoicePicker from "./VoicePicker";
 import VoiceVolumes from "./VoiceVolumes";
 import SoundPosition from "./SoundPosition";
 import ToneEqualizer from "./ToneEqualizer";
@@ -48,7 +50,7 @@ import WifiPanel from "./WifiPanel";
 import WifiRounded from "@mui/icons-material/WifiRounded";
 import BluetoothRounded from "@mui/icons-material/BluetoothRounded";
 import type { GpsStatus } from "../hooks/useGps";
-import { useKeyboardActions } from "../contexts/KeyboardContext";
+import { useKeyboard, useKeyboardActions } from "../contexts/KeyboardContext";
 import DriveButton from "./DriveButton";
 import DestinationSearch, { topSheetSx } from "./DestinationSearch";
 import type { PlaceSlot, PlaceTarget, SavedPlaces } from "../lib/savedPlaces";
@@ -83,6 +85,46 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 	return (
 		<Box sx={{ display: "grid", gap: 1.25 }}>
 			<Box><Typography sx={{ fontSize: 25, fontWeight: 700 }}>{title}</Typography>{hint && <Typography sx={{ fontSize: 20, color: "text.secondary" }}>{hint}</Typography>}</Box>
+			{children}
+		</Box>
+	);
+}
+
+// Fades out the bottom of a list that has more below. It runs on the list's own scrolling, so the fade is gone at the end of the list,
+// and a list that fits (nothing to scroll) never has it.
+const FADE = "linear-gradient(#000 calc(100% - 72px), transparent)";
+const moreBelow = keyframes({ from: { maskImage: FADE, maskSize: "100% 100%" }, to: { maskImage: FADE, maskSize: "100% calc(100% + 72px)" } });
+
+/** Space left between the settings sheet and whatever is below it. */
+const SHEET_GAP = 12;
+/** Never shorter than this, however much is stacked on the dock. */
+const SHEET_MIN = 420;
+/** How tall the settings sheet can be: from its top down to the music card, or to the keyboard while that is up. */
+export function settingsHeight(top: number, dockTop: number, keyboardTop: number | null): number {
+	return Math.max(SHEET_MIN, Math.min(dockTop, keyboardTop ?? dockTop) - top - SHEET_GAP);
+}
+
+/**
+ * The settings sheet. Settings only opens while parked, so there is no map to keep in view and it takes all the room above the music
+ * card. The dock changes height (side docks, a message on top of it), so that room is measured.
+ */
+function SettingsSheet({ children }: { children: React.ReactNode }) {
+	const sheet = useRef<HTMLDivElement>(null);
+	const [height, setHeight] = useState<number | null>(null);
+	const { isVisible } = useKeyboard();
+	useLayoutEffect(() => {
+		const measure = () => {
+			if (!sheet.current) return;
+			const topOf = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().top;
+			setHeight(settingsHeight(sheet.current.getBoundingClientRect().top, topOf("[data-dock]") ?? window.innerHeight, topOf("[data-keyboard]") ?? null));
+		};
+		measure();
+		const watch = new ResizeObserver(measure);
+		for (const part of document.querySelectorAll("[data-dock], [data-top-overlay], html")) watch.observe(part);
+		return () => watch.disconnect();
+	}, [isVisible]);
+	return (
+		<Box ref={sheet} role="region" data-map-obstruction aria-label="Settings" sx={{ ...topSheetSx, height: height ?? "min(1100px, 62vh)", display: "flex", flexDirection: "column", gap: 1.5, overflow: "hidden" }}>
 			{children}
 		</Box>
 	);
@@ -168,8 +210,6 @@ interface Props {
 	onDockSideChange?: (side: "bottom" | "left" | "right") => void;
 	hazardAlerts?: boolean;
 	onHazardAlertsChange?: (value: boolean) => void;
-	/** One-line description of which guidance voice is in use. */
-	voiceStatus?: string;
 	voiceEngine?: "natural" | "system";
 	onVoiceEngineChange?: (engine: "natural" | "system") => void;
 	onTestVoice?: () => void;
@@ -217,7 +257,6 @@ export default function MapControls({
 	onSetPlace,
 	savedPlaces = {}, favourites = [], onPlaceMarker, onRemoveFavourite, onGoToPlace,
 	hazardAlerts = true, onHazardAlertsChange, onCustomiseDock, dockSide = "bottom", onDockSideChange, showClouds = true, onShowCloudsChange, mapDetail = false, onMapDetailChange, showNight = true, onShowNightChange, globeIdle = true, onGlobeIdleChange,
-	voiceStatus,
 	voiceEngine = "natural", onVoiceEngineChange,
 	onTestVoice, onTestAlert, onTestMessage,
 	routePreferences = [], onRoutePreferencesChange,
@@ -308,27 +347,15 @@ export default function MapControls({
 				/>
 			)}
 			{panel === "settings" && !settingsLocked && (
-				<Box
-					role="region"
-					data-map-obstruction
-					aria-label="Settings"
-					sx={{
-						...topSheetSx,
-						height: "min(820px, 45vh)",
-						display: "flex",
-						flexDirection: "column",
-						gap: 1.5,
-						overflow: "hidden",
-					}}
-				>
+				<SettingsSheet>
 					<Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
 						<Typography sx={{ fontSize: 32, fontWeight: 800 }}>Settings</Typography>
 						<DriveButton aria-label="Close panel" onClick={close}><CloseRounded /></DriveButton>
 					</Box>
 					{/* One row held to the sheet's height: the tab list and the section each scroll on their own instead of the
 					    taller of them stretching the row past the bottom of the sheet (which hid the end of a section). */}
-					<Box sx={{ display: "grid", gridTemplateColumns: "clamp(150px, 20vw, 220px) minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)", gap: 2, flex: 1, minHeight: 0, "& .settings-option": { minHeight: "clamp(76px, 8vw, 88px)", minWidth: 0, px: 1, fontSize: "clamp(19px, 2.4vw, 26px)" } }}>
-						<Box role="tablist" aria-label="Settings sections" sx={{ display: "flex", flexDirection: "column", gap: 1, overflowY: "auto", overflowX: "hidden", minHeight: 0, scrollbarWidth: "none", "&::-webkit-scrollbar": { display: "none" }, "& > *": { flexShrink: 0 } }}>
+					<Box sx={{ display: "grid", gridTemplateColumns: "clamp(150px, 23vw, 248px) minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)", gap: 2, flex: 1, minHeight: 0, "& .settings-option": { minHeight: "clamp(76px, 8vw, 88px)", minWidth: 0, px: 1, fontSize: "clamp(19px, 2.4vw, 26px)" } }}>
+						<Box role="tablist" aria-label="Settings sections" sx={{ animation: `${moreBelow} linear`, animationTimeline: "scroll(self)", display: "flex", flexDirection: "column", gap: 1, overflowY: "auto", overflowX: "hidden", minHeight: 0, scrollbarWidth: "none", "&::-webkit-scrollbar": { display: "none" }, "& > *": { flexShrink: 0 } }}>
 							{SETTINGS_TABS.map(({ id, label, icon }) => <DriveButton key={id} role="tab" aria-selected={tab === id} color="inherit" variant={tab === id ? "contained" : "text"} onClick={() => setTab(id)} sx={{ justifyContent: "flex-start", gap: 1.5, px: 2, minHeight: 80, ...(tab === id ? {} : { color: "text.secondary" }) }}>{icon}{label}</DriveButton>)}
 						</Box>
 						<Box role="tabpanel" sx={{ display: "grid", gap: 3, alignContent: "start", overflowY: "auto", minHeight: 0, pr: 0.5 }}>
@@ -365,8 +392,9 @@ export default function MapControls({
 								<Section title="Tone (EQ)" hint="Turn down the bass or shape the sound. Cuts below 120 Hz also reduce the subwoofer.">
 									<ToneEqualizer />
 								</Section>
-								{onVoiceEngineChange && <Section title="Guidance voice" hint={`${voiceStatus ?? ""} The master volume is on the music player.`.trim()}>
+								{onVoiceEngineChange && <Section title="Guidance voice" hint="Speaks directions, alerts and messages. The master volume is on the music player.">
 									<Options label="Guidance voice" columns={2} value={voiceEngine} onChange={onVoiceEngineChange} items={[["natural", "Natural"], ["system", "System"]] as const} />
+									{voiceEngine === "natural" && <VoicePicker onTest={onTestVoice} />}
 									<VoiceVolumes onTestGuidance={onTestVoice} onTestAlert={onTestAlert} onTestMessage={onTestMessage} />
 								</Section>}
 								<Section title="Music on start" hint="Carry on with your last music a few seconds after the app starts. Never interrupts another device that is already playing.">
@@ -428,7 +456,7 @@ export default function MapControls({
 							</>}
 						</Box>
 					</Box>
-				</Box>
+				</SettingsSheet>
 			)}
 		</>
 	);

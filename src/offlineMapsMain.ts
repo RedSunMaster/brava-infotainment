@@ -22,6 +22,7 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { createZstdDecompress } from "zlib";
 import { ensurePython } from "./downloaderSetupMain";
+import { syncFolder, writeDurable } from "./durableFile";
 import {
 	MAP_MAX_ZOOM, NEEDED_BYTES, NZ_BBOX, OFFLINE_MAP_SCHEME, OSM_URL, PARTS, PHOTON_DUMP_URL, PHOTON_JAR_URL, PHOTON_PORT, PROTOMAPS_BUILDS_URL, VALHALLA_PORT,
 	javaMajor, latestProtomapsBuild, photonQuery, photonReverseQuery, pmtilesAsset, tileAddress, type OfflineMapsStatus, type OfflinePart,
@@ -55,8 +56,39 @@ async function readMarker(): Promise<Marker> {
 async function updateMarker(change: (current: Marker) => Marker): Promise<void> {
 	await mkdir(root(), { recursive: true });
 	const next = change(await readMarker());
-	await writeFile(`${marker()}.tmp`, JSON.stringify(next), "utf8");
-	await rename(`${marker()}.tmp`, marker());
+	await writeDurable(marker(), JSON.stringify(next));
+}
+
+/** Flushes a file, or everything in a folder, to the disk: half an hour of building must not be lost with the ignition a moment later. */
+async function syncAll(path: string): Promise<void> {
+	if ((await stat(path)).isDirectory()) {
+		for (const name of await readdir(path)) await syncAll(join(path, name));
+		await syncFolder(path);
+		return;
+	}
+	const file = await open(path, "r+");
+	try { await file.sync(); } finally { await file.close(); }
+}
+
+/**
+ * Puts back the marker of any part whose data is there without one (the marker was lost to a power cut), instead of saying it was
+ * never downloaded. Each part's data only gets its real name once it is finished, so if it is there it is whole.
+ */
+async function repairMarker(): Promise<void> {
+	const saved = await readMarker();
+	const found: Marker = {};
+	const updated = async (path: string) => Math.round((await stat(path)).mtimeMs);
+	if (!saved.map && existsSync(mapFile())) found.map = { updated: await updated(mapFile()) };
+	if (!saved.search && existsSync(photonData()) && existsSync(photonJar())) {
+		const java = await findJava();
+		if (java) found.search = { updated: await updated(photonData()), java };
+	}
+	if (!saved.routing && existsSync(tilesFile()) && existsSync(venvPython())) {
+		// Settings still naming the folder it was built in mean the switch to the new routing was cut short: it has to be built again.
+		const config = await readFile(routingConfig(), "utf8").then(text => JSON.parse(text) as Record<string, any>).catch((): null => null);
+		if (config?.mjolnir?.tile_extract === tilesFile()) found.routing = { updated: await updated(tilesFile()), bin: await valhallaBin() };
+	}
+	if (Object.keys(found).length) await updateMarker(current => ({ ...found, ...current }));
 }
 
 // ── Running programs ─────────────────────────────────────────────────────────
@@ -135,6 +167,7 @@ async function download(url: string, file: string, label: string, signal: AbortS
 		report(`${label}… ${Math.round(received / 1e6)}${total > have ? ` of ${Math.round(total / 1e6)}` : ""} MB`);
 	});
 	await pipeline(body, createWriteStream(part, { flags: resumed ? "a" : "w" }), { signal });
+	await syncAll(part);
 	await rename(part, file);
 	await rm(tagFile, { force: true });
 }
@@ -184,6 +217,9 @@ function routingSettings(base: Record<string, any>, dir: string): Record<string,
 	return config;
 }
 
+/** Where pip put Valhalla's programs. pyvalhalla's own launchers only work with that folder on PATH, so they are run from there. */
+const valhallaBin = async (): Promise<string> => (await run(venvPython(), ["-c", "import os, valhalla; print(os.path.join(os.path.dirname(valhalla.__file__), 'bin'))"])).split(/\r?\n/).pop() as string;
+
 async function installRouting(signal: AbortSignal): Promise<void> {
 	const python = await ensurePython(report);
 	if (!existsSync(venvPython())) {
@@ -192,8 +228,7 @@ async function installRouting(signal: AbortSignal): Promise<void> {
 	}
 	report("Installing Valhalla…");
 	await run(venvPython(), ["-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", PYVALHALLA], { signal, onLine: line => report(`Installing Valhalla… ${line}`) });
-	// pyvalhalla's own launchers only work with their folder on PATH, so its programs are run from where they are installed.
-	const bin = (await run(venvPython(), ["-c", "import os, valhalla; print(os.path.join(os.path.dirname(valhalla.__file__), 'bin'))"])).split(/\r?\n/).pop() as string;
+	const bin = await valhallaBin();
 	const program = (name: string) => join(bin, windows ? `${name}.exe` : name);
 
 	const osm = join(root(), "osm", "new-zealand.osm.pbf");
@@ -220,10 +255,12 @@ async function installRouting(signal: AbortSignal): Promise<void> {
 	if (!existsSync(join(work, "tiles.tar"))) throw new Error("The routing build finished without any tiles.");
 
 	report("Switching to the new routing…");
+	await syncAll(work);
 	await stopRouting();
 	await rm(routingDir(), { recursive: true, force: true });
 	await rename(work, routingDir());
-	await writeFile(routingConfig(), JSON.stringify(routingSettings(base, routingDir())), "utf8");
+	await writeDurable(routingConfig(), JSON.stringify(routingSettings(base, routingDir())));
+	await syncFolder(root());
 	await rm(osm, { force: true });
 	await updateMarker(current => ({ ...current, routing: { updated: Date.now(), bin } }));
 	void startRouting();
@@ -338,8 +375,10 @@ async function installMap(signal: AbortSignal): Promise<void> {
 		signal,
 		onLine: line => { const sizes = /transferred ([\d.]+ \w+)/i.exec(line); report(sizes ? `Downloading the map… ${sizes[1]}` : "Downloading the map…"); },
 	});
+	await syncAll(next);
 	await closeMapReader();
 	await rename(next, mapFile());
+	await syncFolder(join(root(), "map"));
 	await updateMarker(current => ({ ...current, map: { updated: Date.now() } }));
 }
 
@@ -406,12 +445,18 @@ async function serveMap(request: Request): Promise<Response> {
 
 // ── Search (Photon) ──────────────────────────────────────────────────────────
 
-/** A Java 21 or newer: the computer's own, or one downloaded into the offline maps folder. */
-async function ensureJava(signal: AbortSignal): Promise<string> {
-	const own = join(root(), "java", "bin", windows ? "java.exe" : "java");
-	for (const java of ["java", own]) {
+const ownJava = () => join(root(), "java", "bin", windows ? "java.exe" : "java");
+/** A Java 21 or newer already here: the computer's own, or one downloaded into the offline maps folder. */
+async function findJava(): Promise<string | undefined> {
+	for (const java of ["java", ownJava()]) {
 		try { if ((javaMajor(await run(java, ["-version"])) ?? 0) >= 21) return java; } catch { /* Not there: try the next. */ }
 	}
+	return undefined;
+}
+
+async function ensureJava(signal: AbortSignal): Promise<string> {
+	const found = await findJava();
+	if (found) return found;
 	const os = windows ? "windows" : process.platform === "darwin" ? "mac" : "linux";
 	const cpu = process.arch === "arm64" ? "aarch64" : "x64";
 	const archive = join(root(), windows ? "java.zip" : "java.tar.gz");
@@ -424,7 +469,7 @@ async function ensureJava(signal: AbortSignal): Promise<string> {
 	await rename(join(unpacked, top), join(root(), "java"));
 	await rm(unpacked, { recursive: true, force: true });
 	await rm(archive, { force: true });
-	return own;
+	return ownJava();
 }
 
 async function installSearch(signal: AbortSignal): Promise<void> {
@@ -445,9 +490,11 @@ async function installSearch(signal: AbortSignal): Promise<void> {
 	const finished = /Finished import of (\d+)/i.exec(output);
 	if (!finished || Number(finished[1]) === 0) throw new Error("Search was built without any places in it. Try again later.");
 	report("Switching to the new search…");
+	await syncAll(join(work, "photon_data"));
 	await stopPhoton();
 	await rm(photonData(), { recursive: true, force: true });
 	await rename(join(work, "photon_data"), photonData());
+	await syncFolder(searchDir());
 	await rm(work, { recursive: true, force: true });
 	await rm(dump, { force: true });
 	await updateMarker(current => ({ ...current, search: { updated: Date.now(), java } }));
@@ -575,7 +622,10 @@ export function registerOfflineMapsIpc(): void {
 			return null;
 		}
 	});
-	app.whenReady().then(() => startRouting()).catch((): void => undefined);
+	app.whenReady().then(async () => {
+		await repairMarker().catch((cause: unknown) => console.warn("Offline maps marker not checked:", cause));
+		await startRouting();
+	}).catch((): void => undefined);
 	app.on("will-quit", () => {
 		routingWanted = false;
 		cancel?.abort();

@@ -1,7 +1,7 @@
 import { app, ipcMain } from "electron";
 import { readFileSync } from "fs";
-import { open, rename } from "fs/promises";
 import { join } from "path";
+import { writeDurable } from "./durableFile";
 import { parseLastPosition, positionToSave, type Fix, type LastPosition } from "./lib/lastPosition";
 
 const file = () => join(app.getPath("userData"), "last-position.json");
@@ -17,17 +17,6 @@ function read(): LastPosition | null {
 	return saved;
 }
 
-// The car's power is cut with the ignition: write a second file, flush it to the disk, then swap it in, so there is always a whole one.
-async function write(position: LastPosition): Promise<void> {
-	const target = file(), temporary = `${target}.tmp`;
-	const handle = await open(temporary, "w", 0o600);
-	try { await handle.writeFile(JSON.stringify(position)); await handle.sync(); } finally { await handle.close(); }
-	await rename(temporary, target);
-	if (process.platform === "win32") return;
-	const dir = await open(app.getPath("userData"), "r");
-	try { await dir.sync(); } finally { await dir.close(); }
-}
-
 /** Every report from the receiver comes through here; the ones worth keeping are saved. Simulated drives never reach this. */
 export function rememberFix(fix: Fix & { track?: number | null }): void {
 	if ((fix.speed ?? 0) > 1 && typeof fix.track === "number" && Number.isFinite(fix.track)) heading = fix.track;
@@ -37,7 +26,7 @@ export function rememberFix(fix: Fix & { track?: number | null }): void {
 	if (!next) return;
 	saved = next;
 	writing = true;
-	write(next)
+	writeDurable(file(), JSON.stringify(next), 0o600)
 		.catch((error: unknown) => { saved = previous; console.warn("[GPS] could not save the last position:", error); })
 		.finally(() => { writing = false; });
 }

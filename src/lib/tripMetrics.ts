@@ -7,3 +7,11 @@ export function remainingTrip(maneuvers: NormalizedManeuver[], currentStep: numb
  return { km: Math.max(0, km), seconds: Math.max(0, seconds) };
 }
 
+/** How much longer the trip gets when a stop is added, against what was left of it (see remainingTrip) where the new route starts. */
+export function detourLabel(next: NormalizedManeuver[], left: { km: number; seconds: number }): string {
+ const minutes = Math.round((next.reduce((sum, step) => sum + (step.time ?? 0), 0) - left.seconds) / 60);
+ const km = next.reduce((sum, step) => sum + (step.length ?? 0), 0) - left.km;
+ if (minutes <= 0) return km < 0.3 ? "No detour" : `+${km.toFixed(1)} km`;
+ return `+${minutes} min detour`;
+}
+

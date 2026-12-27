@@ -133,3 +133,11 @@ test("every function can be made bigger, hazard lights included", () => {
 	assert.ok(L.usedCells(fitted) <= 8);
 	assert.ok(fitted.some(i => i.id === "hazards"));
 });
+
+test("the tape goes only over the tiles that do nothing yet, once per stretch of neighbours", () => {
+	const vehicle = id => !["volume", "playPause", "nextTrack"].includes(id);
+	assert.deepEqual(L.tileRuns(L.DEFAULT_LAYOUT, vehicle), [{ start: 1, span: 13 }]); // one cover, edge to edge, as before
+	const mixed = [{ id: "fan", span: 3 }, { id: "ac", span: 1 }, { id: "volume", span: 3 }, { id: "nextTrack", span: 1 }, { id: "demist", span: 2 }, { id: "hazards", span: 1 }];
+	assert.deepEqual(L.tileRuns(mixed, vehicle), [{ start: 1, span: 4 }, { start: 9, span: 3 }]);
+	assert.deepEqual(L.tileRuns(mixed, () => false), []);
+});

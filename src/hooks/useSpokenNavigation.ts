@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { kokoroVoice } from "../lib/kokoroVoice";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { naturalVoice } from "../lib/naturalVoice";
+import { readAloudStatus, whyNoDirections, whySilent } from "../lib/readAloud";
+import { MUSIC_NETWORK_KEY } from "../lib/phoneSync";
+import { onNetwork } from "./usePhoneMusic";
 import { masterVolume, voiceLevels } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
 import type { VoiceKind } from "../lib/voiceLevels";
@@ -10,28 +13,44 @@ import { bandFor, quietForNotice, shouldAnnounce, thresholds, type Band } from "
 
 export type { GuidanceStep } from "../lib/spokenGuidance";
 
-// How long to wait for the natural voice to make a phrase that was not prepared in time
-// before using the system voice. The GPU makes a phrase in well under a second.
-const WAIT_GPU_MS = 3500;
-const WAIT_CPU_MS = 4500;
-/** How many manoeuvres ahead are prepared in the background. */
-const PREPARE_AHEAD = 5;
+/** How long to wait for a phrase that was not prepared in time before using the system voice, or giving up if there is none. */
+const WAIT_MS = 4500;
+const WAIT_ALONE_MS = 8000;
+/** Something the driver asked to hear is worth a longer wait, as long as the button says so. */
+const WAIT_ASKED_MS = 30_000;
+/** A long message keeps the music down for all of it. */
+const ASKED_DUCK_MS = 180_000;
+/** How many manoeuvres ahead are prepared in the background. More would keep the car's two cores busy for phrases a change of route throws away. */
+const PREPARE_AHEAD = 3;
+const HOME_CHECK_MS = 60_000;
 
 export type VoiceEngine = "natural" | "system";
 
-function systemSpeak(text: string, volume: number) {
-	if (!("speechSynthesis" in window)) return;
+/** The computer's own voice, if it has one: Linux often has none, and then says nothing without reporting it. */
+const systemVoice = () => "speechSynthesis" in window && window.speechSynthesis.getVoices().length > 0;
+
+function systemSpeak(text: string, volume: number, onEnd?: () => void): boolean {
+	if (!systemVoice()) return false;
 	const utterance = new SpeechSynthesisUtterance(text);
 	utterance.lang = "en-NZ";
 	utterance.volume = volume;
 	const release = audioDucking.begin();
-	utterance.onend = release;
-	utterance.onerror = release;
+	const end = () => { release(); onEnd?.(); };
+	utterance.onend = end;
+	utterance.onerror = end;
 	window.speechSynthesis.speak(utterance);
+	return true;
+}
+
+/** The list of system voices arrives some time after the page starts. */
+function onVoices(listener: () => void): () => void {
+	if (!("speechSynthesis" in window)) return () => undefined;
+	window.speechSynthesis.addEventListener("voiceschanged", listener);
+	return () => window.speechSynthesis.removeEventListener("voiceschanged", listener);
 }
 
 function stopSpeaking() {
-	kokoroVoice.stop();
+	naturalVoice.stop();
 	if ("speechSynthesis" in window) window.speechSynthesis.cancel();
 }
 
@@ -67,6 +86,10 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 	const distanceRef = useRef(distance);
 	distanceRef.current = distance;
 	const supported = true;
+	const status = useSyncExternalStore(naturalVoice.subscribe, () => naturalVoice.status);
+	const hasSystemVoice = useSyncExternalStore(onVoices, systemVoice);
+	/** Why nothing can be said at all, or null when it can (or soon will be). */
+	const silent = !hasSystemVoice && (engine === "system" || status === "missing" || status === "downloading" || status === "failed") ? whyNoDirections(engine, status) : null;
 
 	const setEngine = useCallback((next: VoiceEngine) => {
 		setEngineState(next);
@@ -76,7 +99,7 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 	/** How loud a prompt of this kind is right now: its own level, under the master volume where the app has to apply that itself. */
 	const levelFor = (kind: VoiceKind) => voiceLevels.get()[kind] * appScale(masterVolume.get());
 	useEffect(() => {
-		const apply = () => kokoroVoice.setVolume(levelFor(speakingKind.current));
+		const apply = () => naturalVoice.setVolume(levelFor(speakingKind.current));
 		apply();
 		const stops = [voiceLevels.subscribe(apply), masterVolume.subscribe(apply)];
 		return () => stops.forEach((stop) => stop());
@@ -85,15 +108,23 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 	// Load the natural voice shortly after startup so it is ready before the first trip.
 	useEffect(() => {
 		if (engine !== "natural") return;
-		const timer = window.setTimeout(() => kokoroVoice.load(), 2000);
-		return () => window.clearTimeout(timer);
+		// Which voice is the driver's own choice, and this runs again when the driver changes.
+		naturalVoice.reload();
+		const timer = window.setTimeout(() => naturalVoice.load(), 2000);
+		// Its files are too big for the phone's data, so they are fetched by themselves only on the Wi-Fi chosen for downloads.
+		const home = window.setInterval(() => {
+			const chosen = localStorage.getItem(MUSIC_NETWORK_KEY) ?? "";
+			if (naturalVoice.status !== "missing" || !chosen) return;
+			void onNetwork(chosen).then((there) => { if (there) naturalVoice.download(); }, (): void => undefined);
+		}, HOME_CHECK_MS);
+		return () => { window.clearTimeout(timer); window.clearInterval(home); };
 	}, [engine]);
 
 	// Make the phrases for the next few manoeuvres ahead of time, nearest first, in both the
 	// "In 300 metres, …" and the close-up form.
 	useEffect(() => {
 		if (!active || engine !== "natural" || !steps.length) return;
-		kokoroVoice.load();
+		naturalVoice.load();
 		const phrases: string[] = [];
 		for (let i = 0; i < Math.min(PREPARE_AHEAD, steps.length); i++) {
 			const away = i === 0 ? distanceRef.current : steps[i - 1].lengthM;
@@ -101,32 +132,38 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 			const reminder = away == null ? null : Math.min(away, thresholds(speedRef.current).reminder);
 			phrases.push(...announcementParts(steps, i, "advance", away), ...announcementParts(steps, i, "advance", reminder), ...announcementParts(steps, i, "near", null));
 		}
-		kokoroVoice.prepareAll([...new Set(phrases.filter(Boolean))]);
+		naturalVoice.prepareAll([...new Set(phrases.filter(Boolean))]);
 	}, [active, engine, steps]);
 
 	const say = useCallback(async (parts: string[], kind: VoiceKind = "guidance") => {
 		const token = ++request.current;
 		stopSpeaking();
 		speakingKind.current = kind;
-		kokoroVoice.setVolume(levelFor(kind));
+		naturalVoice.setVolume(levelFor(kind));
 		const text = parts.join(" ");
-		if (engine === "natural" && kokoroVoice.status === "ready") {
-			const wait = kokoroVoice.device === "webgpu" ? WAIT_GPU_MS : WAIT_CPU_MS;
-			const started = performance.now();
-			const clips = await Promise.all(parts.map((part) => kokoroVoice.audioFor(part, wait)));
-			// A newer announcement (or mute) has replaced this one while it was being made.
+		// Only something the driver tapped to hear is reported on its button.
+		const asked = kind === "messages";
+		const report = (phase: "preparing" | "speaking" | null) => { if (asked && token === request.current) readAloudStatus.set(phase && { text, phase }); };
+		readAloudStatus.set(asked ? { text, phase: "preparing" } : null);
+		if (engine === "natural") {
+			naturalVoice.load();
+			if (asked && naturalVoice.status !== "ready") await naturalVoice.settled(WAIT_ASKED_MS);
 			if (token !== request.current) return;
-			if (clips.every((clip): clip is AudioBuffer => !!clip)) {
-				console.info(`[voice] natural voice (${kokoroVoice.device === "webgpu" ? "GPU" : "CPU"}), ready after ${Math.round(performance.now() - started)} ms: ${text}`);
-				const release = audioDucking.begin();
-				void kokoroVoice.play(clips, DUCK_LEAD_S).finally(release);
-				return;
+			if (naturalVoice.status === "ready") {
+				let release = (): void => undefined;
+				const result = await naturalVoice.speak(parts, {
+					withinMs: asked ? WAIT_ASKED_MS : systemVoice() ? WAIT_MS : WAIT_ALONE_MS, asReady: asked, leadSeconds: DUCK_LEAD_S,
+					onStart: () => { release = audioDucking.begin(asked ? ASKED_DUCK_MS : undefined); report("speaking"); },
+				});
+				release();
+				if (result === "spoken") report(null);
+				// Said, or replaced by a newer announcement (or mute) while it was being made.
+				if (result !== "late" || token !== request.current) return;
 			}
-			console.info(`[voice] natural voice was not ready within ${wait} ms, using the system voice: ${text}`);
-		} else if (engine === "natural") {
-			console.info(`[voice] natural voice is ${kokoroVoice.status}, using the system voice: ${text}`);
+			console.info(`[voice] natural voice is ${naturalVoice.status}, using the system voice: ${kind}`);
 		}
-		systemSpeak(text, levelFor(kind));
+		if (systemSpeak(text, levelFor(kind), () => report(null))) report("speaking");
+		else if (asked) readAloudStatus.set({ text, phase: "failed", reason: engine === "natural" ? whySilent(naturalVoice) : "This computer has no system voice. Choose Natural in Settings, Sound." });
 	}, [engine]);
 
 	// Speaks something other than a turn instruction, unless the driver has muted guidance.
@@ -156,7 +193,13 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 	const test = useCallback(() => { void say(["In 200 metres,", "Turn left onto Millstream Drive."]); }, [say]);
 
 	// Reads text aloud on request (a phone message the driver tapped), at the Messages volume, whether or not guidance is muted.
-	const readAloud = useCallback((text: string) => { if (text.trim()) void say([text], "messages"); }, [say]);
+	const readAloud = useCallback((text: string) => {
+		if (!text.trim()) return;
+		const now = readAloudStatus.get();
+		// Tapped again while it is being read: stop.
+		if (now?.text === text && now.phase !== "failed") { request.current++; stopSpeaking(); readAloudStatus.set(null); return; }
+		void say([text], "messages");
+	}, [say]);
 	const testMessage = useCallback(() => { void say(["Message from Sam: running ten minutes late."], "messages"); }, [say]);
 
 	// The same, for an alert, so its own volume can be judged.
@@ -183,6 +226,7 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 			if (!(finishing.current && !active && !muted)) {
 				request.current++;
 				stopSpeaking();
+				readAloudStatus.set(null);
 			}
 			if (!active) { lastSpoken.current = null; pendingNotice.current = null; }
 			return;
@@ -209,5 +253,5 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 
 	useEffect(() => () => { request.current++; stopSpeaking(); }, []);
 
-	return { muted, supported, engine, setEngine, test, testAlert, readAloud, testMessage, speak, announce, finish, reachedStop, sample, toggleMute: () => setMuted((value) => !value) };
+	return { muted, supported, silent, engine, setEngine, test, testAlert, readAloud, testMessage, speak, announce, finish, reachedStop, sample, toggleMute: () => setMuted((value) => !value) };
 }

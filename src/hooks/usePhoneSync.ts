@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ipcRenderer } from "electron";
 import { remoteBridge } from "./useRemoteDestination";
 import { readFamily, sharedHistory, sharedPlaces, sharedTracks, SHARE_PLACES_KEY, SHARE_TRIPS_KEY, type Family } from "../lib/phoneSync";
+import { carDistance } from "../lib/carDistance";
 import type { Trip } from "../lib/drives";
 import { applyPlaceEdit, type PlaceEdit } from "../lib/placeEdits";
 import { SERVICE_ID } from "../lib/profiles";
@@ -84,7 +85,7 @@ export function usePhoneSync({ saved, favourites, trips, tripsLoaded, profiles, 
 		if (mine.length) onPlacesChanged();
 	}, 10000);
 	useEvery(FAMILY_MS, async () => {
-		const found = await readFamily(profiles, (channel, id) => ipcRenderer.invoke(channel, id), Date.now(), [SERVICE_ID]);
+		const found = await readFamily(profiles, (channel, id) => ipcRenderer.invoke(channel, id), Date.now(), [SERVICE_ID], (sums) => carDistance(localStorage, sums));
 		if (found) setFamily(found);
 	}, 15000);
 	useEvery(20000, async () => {
