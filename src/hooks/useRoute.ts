@@ -3,7 +3,7 @@ import type mapboxgl from "mapbox-gl";
 import { getRoute, NormalizedManeuver, type NormalizedRoute } from "../lib/routing";
 import type { RoutingProvider } from "../constants";
 import { alpha, useTheme } from "@mui/material";
-import { LOOK_EVENT, gameLookOn } from "../lib/mapStyle";
+import { LOOK_EVENT, routeColour } from "../lib/mapStyle";
 import { routeLineMetrics, routeLineProgress, trafficGradient } from "../lib/routeLine";
 import type { RouteStretch } from "../lib/routeConditions";
 
@@ -42,7 +42,7 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   };
   map.on("style.load", restore);
   map.on("sourcedata", restoreWhenReady);
-  // A game look coming on or off changes the route's colour.
+  // A change of map style changes the route's colour.
   window.addEventListener(LOOK_EVENT, restore);
   if (map.isStyleLoaded()) restore();
   return () => { map.off("style.load", restore); map.off("sourcedata", restoreWhenReady); window.removeEventListener(LOOK_EVENT, restore); };
@@ -128,8 +128,7 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   else (map.getSource("route") as mapboxgl.GeoJSONSource).setData(data);
   const total = metrics.current.meters[metrics.current.meters.length - 1];
   // A bright core inside a thick white outline stands out on light and dark maps alike, in any weather.
-  // (Pink in Pac-Man mode, where blue is the maze's walls.)
-  const core = gameLookOn() ? "#ff3ea5" : theme.palette.mode === "dark" ? "#3d8bff" : "#0b5ce6";
+  const core = routeColour(theme.palette.mode === "dark");
   const width: mapboxgl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 8, 5, 12, 9, 15, 14, 18, 22];
   const casingWidth: mapboxgl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 8, 9, 12, 15, 15, 22, 18, 34];
   const trim = { "line-trim-offset": [0, progress.current] as [number, number], "line-trim-fade-range": [0, total > 0 ? Math.min(0.02, 12 / total) : 0] as [number, number] };
@@ -159,7 +158,7 @@ export function useRoute(mapRef: React.RefObject<mapboxgl.Map | null>) {
   const source = map.getSource("route-later") as mapboxgl.GeoJSONSource | undefined;
   if (source) source.setData(data);
   else map.addSource("route-later", { type: "geojson", data, tolerance: 0 });
-  const core = gameLookOn() ? "#ff3ea5" : theme.palette.mode === "dark" ? "#3d8bff" : "#0b5ce6";
+  const core = routeColour(theme.palette.mode === "dark");
   const paint: mapboxgl.LineLayerSpecification["paint"] = {
    "line-color": alpha(core, 0.5),
    "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 12, 5, 15, 8, 18, 12],

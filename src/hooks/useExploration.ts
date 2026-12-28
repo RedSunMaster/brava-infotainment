@@ -3,12 +3,13 @@ import { ipcRenderer } from "electron";
 import type mapboxgl from "mapbox-gl";
 import { Explorer, cellKey, distanceM, toCellSpace, type DiscoveredPlace, type LngLat } from "../lib/exploration";
 import { FOG_LAYER_ID, FogLayer } from "../lib/fogLayer";
-import { applyHeatmapLayer, encodeRoads, heatLines, removeHeatmapLayer, roadNetwork, HEATMAP_LAYER_ID } from "../lib/heatmapLayer";
+import { applyHeatmapLayer, encodeRoads, heatLines, removeHeatmapLayer, roadNetwork, HEATMAP_LAYER_ID, type HeatmapGeoJson } from "../lib/heatmapLayer";
 import type { ExplorationLoad } from "../explorationMain";
 import { cellsInside, contains, outlineFromNominatim, SuburbTally, type SuburbOutline } from "../lib/suburbs";
 import { FixClock } from "../lib/drives";
 import { loadNotice } from "../lib/loadNotice";
 import { newMilestones, type Milestone } from "../lib/milestones";
+import { setBasemapSetting } from "../lib/basemapSettings";
 import { MAP_SOURCE_EVENT, offlineMapShown } from "../lib/mapSource";
 import { queueSpot, readPending, writePending, type PendingLookups } from "../lib/explorePending";
 
@@ -461,11 +462,11 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		const setLabels = (hide: boolean, hidePlaces: boolean) => {
 			try {
 				if (hide !== labelsHidden) {
-					for (const name of LABEL_SWITCHES) map.setConfigProperty("basemap", name, !hide);
+					for (const name of LABEL_SWITCHES) setBasemapSetting(map, name, !hide);
 					labelsHidden = hide;
 				}
 				if (hidePlaces !== placesHidden) {
-					map.setConfigProperty("basemap", "showPlaceLabels", !hidePlaces);
+					setBasemapSetting(map, "showPlaceLabels", !hidePlaces);
 					placesHidden = hidePlaces;
 				}
 			} catch { /* Style not ready; tried again. */ }
@@ -567,10 +568,12 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 		(window as unknown as { __bravaExplore?: unknown }).__bravaExplore = { recordFix, stats: () => explorerRef.current && statsOf(explorerRef.current, tallyRef.current) };
 	}, [recordFix]);
 
+	const [cleared, setCleared] = useState(0);
 	const reset = useCallback(() => {
 		const explorer = explorerRef.current;
 		if (!explorer) return;
 		explorer.reset();
+		setCleared(times => times + 1);
 		setExplorer(explorer);
 		fogRef.current!.setCells([]);
 		if (heatmapOnRef.current) refreshHeatmap(true);
@@ -589,5 +592,8 @@ export function useExploration(mapRef: React.RefObject<mapboxgl.Map | null>, map
 	const fogVersion = useCallback(() => { const explorer = explorerRef.current; return explorer && !blocked.current ? `${profileId}:${explorer.startedAt}:${explorer.cells.size}:${savedTrips.current.length}:${savedTrips.current[savedTrips.current.length - 1]?.start}` : null; }, [profileId]);
 	const fogMap = useCallback(() => { const explorer = explorerRef.current; if (!explorer || blocked.current) return null; const { v, cells, heat, heatSince } = explorer.toJSON(); return { v, cells, ...(heat ? { heat } : {}), ...(heatSince ? { heatSince } : {}), roads: encodeRoads(roads(explorer)) }; }, [roads]);
 
-	return { recordFix, loadProblem, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
+	/** The roads driven and how often, for the map styles that show them (Ink, Constellations). Null while the saved map is unread. A new function when they were cleared, so that they are asked for again. */
+	const drivenRoads = useCallback((): HeatmapGeoJson | null => { const explorer = explorerRef.current; return explorer ? heatLines(roads(explorer), explorer.heat) : null; }, [roads, cleared]);
+
+	return { recordFix, drivenRoads, loadProblem, seedHeat, stats, notices, dismissNotice, reset, shareAround, fogVersion, fogMap };
 }

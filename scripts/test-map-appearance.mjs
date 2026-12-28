@@ -4,9 +4,13 @@ import test from "node:test";
 import ts from "typescript";
 const transpile = text => ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText;
 const dataUrl = code => "data:text/javascript;base64," + Buffer.from(code).toString("base64");
-const sunlightUrl = dataUrl(transpile(await readFile(new URL("../src/lib/sunlight.ts", import.meta.url), "utf8")));
-const compiled = transpile((await readFile(new URL("../src/lib/mapStyle.ts", import.meta.url), "utf8")).replace('"./sunlight"', JSON.stringify(sunlightUrl)));
-const { applyMapAppearance, applyTerrain, applyTraffic, setTrafficAppearance, fogFor, weatherStrength, spaceShare, presetFor, glowLight, skyPeriod, setLightPreset, PRESET_FADE_MS, MAP_STYLE } = await import("data:text/javascript;base64," + Buffer.from(compiled).toString("base64"));
+/** A source file as a module, with the ones it imports from the app inside it. */
+async function moduleUrl(url) {
+ let code = transpile(await readFile(url, "utf8"));
+ for (const [, path] of code.matchAll(/from "(\.[^"]+)"/g)) code = code.replace(`"${path}"`, JSON.stringify(await moduleUrl(new URL(`${path}.ts`, url))));
+ return dataUrl(code);
+}
+const { applyMapAppearance, applyTerrain, applyTraffic, setTrafficAppearance, fogFor, weatherStrength, spaceShare, presetFor, glowLight, skyPeriod, setLightPreset, PRESET_FADE_MS, MAP_STYLE } = await import(await moduleUrl(new URL("../src/lib/mapStyle.ts", import.meta.url)));
 const now = Date.now();
 const weather = { temp: 10, code: 63, cloudCover: 90, precipitation: 2, observedAt: now };
 function fixture() {

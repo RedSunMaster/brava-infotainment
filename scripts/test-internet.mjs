@@ -58,7 +58,7 @@ async function car({ network = true, mapbox = true } = {}) {
 			if (name === "react") return React;
 			if (name === "@mui/material") return new Proxy({}, { get: (_, key) => key });
 			if (name.endsWith("/DriveButton")) return { __esModule: true, default: "DriveButton" };
-			if (name.endsWith("/mapStyle")) return { MAP_STYLE: "", applyTerrain() {} };
+			if (name.endsWith("/mapStyle")) return { MAP_STYLE: "", applyTerrain: map => map.setTerrain({}) };
 			const target = resolve(dirname(path), name);
 			return load([target + ".ts", target + ".tsx"].find(existsSync));
 		}, module, module.exports);
@@ -194,14 +194,18 @@ each("the offer for the downloaded copy shows with the hotspot still connected, 
 each("the map agrees: the downloaded one with no internet, and back with it, without asking twice", async () => {
 	const app = await car();
 	const { MapSourceSwitcher, offlineMapShown } = app.load("src/lib/mapSource.ts");
-	const map = { on() {}, off() {}, getConfig: () => ({}), removeImport() {}, addImport() {}, setTerrain() {} };
-	const switcher = new MapSourceSwitcher(map, false, {}, () => ({}), () => true);
+	let fonts, hills = "on", loading = false;
+	// As Mapbox does, it takes no hills until the turn after a new basemap.
+	const map = { on() {}, off() {}, getConfig: () => ({}), removeImport() {}, addImport() { loading = true; setTimeout(() => { loading = false; }, 0); }, setGlyphsUrl(url) { fonts = url; }, setTerrain(terrain) { if (terrain && loading) throw new Error("Style is not done loading"); hills = terrain ? "on" : "off"; } };
+	const switcher = new MapSourceSwitcher(map, false, {}, () => ({ glyphs: "bravamap://fonts" }), () => true);
 	app.internet.watch();
 	await app.pass(31);
 	app.state.signal = "refused";
 	await app.pass(90);
 	assert.equal(app.internet.online(), false);
 	assert.equal(offlineMapShown(), true);
+	assert.equal(hills, "off");
+	assert.equal(fonts, "bravamap://fonts", "the names are drawn with this map's fonts, not those of the map before it");
 	const before = app.asked.length;
 	await app.pass(600);
 	assert.ok(app.asked.length - before <= 62, `${app.asked.length - before} tries in ten minutes`);
@@ -210,6 +214,8 @@ each("the map agrees: the downloaded one with no internet, and back with it, wit
 	await app.pass(30);
 	assert.equal(app.internet.online(), true);
 	assert.equal(offlineMapShown(), false);
+	await app.pass(1);
+	assert.equal(hills, "on", "the hills come back with the signal");
 	switcher.dispose();
 });
 

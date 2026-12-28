@@ -7,7 +7,10 @@ import spaceShuttle from "../../public/models/space_shuttle.glb";
 import textureUrl from "../../public/models/texture.jpg";
 import type { CameraMode, Orientation } from "../constants";
 import { ZOOM_LEVEL } from "../constants";
-import { createPacman } from "../lib/pacmanModel";
+import { LOOK_INFO, type MapLook } from "../lib/mapLooks";
+import type { Motion, PuckModel } from "../lib/pacmanModel";
+import { carNow } from "../looks/lookData";
+import { lookStyle } from "../looks/styles";
 import { lookAheadCamera, puckModelScale, smoothToward } from "../lib/cameraLookAhead";
 import { puckOffset, puckScreenPoint } from "../lib/cameraPadding";
 import { routeCache, type RouteBounds } from "../lib/routeLocate";
@@ -60,11 +63,13 @@ export function usePositionPuck(
 	lookAheadRef?: React.RefObject<{ enabled: boolean; distanceToNextM: number | null; significantTurn?: boolean }>,
 	/** How much fog (0–1) lies over the car on screen, from Explore mode: the car then shows as a faint outline. */
 	fogOverPuckRef?: React.RefObject<number>,
-	/** True while Pac-Man mode is on: the car is then drawn as Pac-Man instead of the shuttle, and the following camera looks straight down. */
-	pacmanRef?: React.RefObject<boolean>,
+	/** True while the map is only seen from above (Pac-Man's game, the Minecraft map): the following camera then looks straight down. */
+	topDownRef?: React.RefObject<boolean>,
 	/** False until there is a real position: the car is only where it was last time, so its pulse is grey. */
 	liveRef?: React.RefObject<boolean>,
 	routeBounds?: () => RouteBounds,
+	/** The map style showing, which the car matches: Pac-Man, the pointer of a Minecraft map, or the shuttle. */
+	lookRef?: React.RefObject<MapLook>,
 ) {
 	const speedMsRef = useRef<number>(0);
 	const distancesFor = useRef(routeCache()).current;
@@ -179,7 +184,7 @@ export function usePositionPuck(
 			side: THREE.DoubleSide,
 		});
 		const pulseBlue = pulseMat.color.clone();
-		const pulseYellow = new THREE.Color().setRGB(1, 0.8, 0.05, THREE.LinearSRGBColorSpace);
+		const pulseOf = Object.fromEntries(Object.entries(LOOK_INFO).map(([id, { pulse }]) => [id, id === "default" || !pulse ? pulseBlue : new THREE.Color().setStyle(pulse, THREE.LinearSRGBColorSpace)])) as Record<MapLook, THREE.Color>;
 		const pulseGrey = new THREE.Color(0x94a3b8);
 		const pulseRing = new THREE.Mesh(ringGeo, pulseMat);
 		pulseRing.rotation.x = -Math.PI / 2;
@@ -196,12 +201,40 @@ export function usePositionPuck(
 		let shuttle: THREE.Object3D | null = null;
 		let fogShown = 0;
 		let lastRenderAt = performance.now();
-		// Pac-Man mode's car, shown instead of the shuttle.
-		const pacman = createPacman();
-		scene.add(pacman.group);
-		// Everything drawn, in the scene's units: the pulse ring at its widest (1.8 × 4), Pac-Man, and the shuttle once loaded; with room to spare.
-		const drawnBounds = new THREE.Box3(new THREE.Vector3(-7.2, -0.5, -7.2), new THREE.Vector3(7.2, 0.5, 7.2))
-			.union(new THREE.Box3().setFromObject(pacman.group).expandByScalar(0.5));
+		// Everything drawn, in the scene's units: the pulse ring at its widest (1.8 × 4) and the car, with room to spare.
+		const ringBounds = new THREE.Box3(new THREE.Vector3(-7.2, -0.5, -7.2), new THREE.Vector3(7.2, 0.5, 7.2));
+		const withRing = (car: THREE.Object3D) => new THREE.Box3().setFromObject(car).expandByScalar(0.5).union(ringBounds);
+		let shuttleBounds = ringBounds;
+		// The map styles' own cars, each made the first time its style is on, and shown instead of the shuttle.
+		const styleCars: Partial<Record<MapLook, PuckModel & { bounds: THREE.Box3 }>> = {};
+		let lookShown: MapLook = "default";
+		/** The style's car, or null when the shuttle is the car. */
+		function styleCar(): (PuckModel & { bounds: THREE.Box3 }) | null {
+			const style = lookStyle(lookShown);
+			if (!style) return null;
+			let car = styleCars[lookShown];
+			if (!car) {
+				const model = style.createCar();
+				scene.add(model.group);
+				car = styleCars[lookShown] = { ...model, bounds: model.bounds ? model.bounds.clone().union(ringBounds) : withRing(model.group) };
+			}
+			return car;
+		}
+
+		// How the car is moving, for the styles' cars and the styles themselves. Speeding up and braking come from the last two fixes.
+		const motion: Motion = { accel: 0, turn: 0, onScreen: 0 };
+		let fixAt = 0, fixSpeed = 0, lastBrg: number | null = null;
+		function readMotion(dt: number, bearing: number) {
+			const at = gpsFixTimeRef.current, speed = speedMsRef.current;
+			if (at !== fixAt) {
+				const since = (at - fixAt) / 1000;
+				// Fixes closer together than this say more about the clock than about the car.
+				if (since > 0.15) { motion.accel = fixAt && since < 3 ? (speed - fixSpeed) / since : 0; fixAt = at; fixSpeed = speed; }
+			} else if (performance.now() - at > 2500) motion.accel = 0;
+			if (dt > 0 && lastBrg !== null) motion.turn += (turnBetween(lastBrg, bearing) / dt - motion.turn) * Math.min(1, dt * 6);
+			lastBrg = bearing;
+			motion.onScreen = bearing - map.getBearing();
+		}
 
 		const texture = new THREE.Texture();
 		texture.colorSpace = THREE.SRGBColorSpace;
@@ -232,7 +265,7 @@ export function usePositionPuck(
 				});
 				if (!disposed) {
 					shuttle = gltf.scene; scene.add(gltf.scene);
-					drawnBounds.union(new THREE.Box3().setFromObject(gltf.scene).expandByScalar(0.5));
+					shuttleBounds = withRing(gltf.scene);
 					// The outline: the same shape, 8% bigger about its middle.
 					const centre = new THREE.Box3().setFromObject(gltf.scene).getCenter(new THREE.Vector3());
 					const copy = gltf.scene.clone(true);
@@ -277,12 +310,20 @@ export function usePositionPuck(
 			if (fogShown < 0.01) fogShown = 0;
 			for (const body of bodyMaterials) body.opacity = 1 - 0.85 * fogShown;
 			outlineMaterial.opacity = 0.9 * fogShown;
-			const pac = pacmanRef?.current ?? false;
-			if (outline) outline.visible = fogShown > 0 && !pac;
-			if (shuttle) shuttle.visible = !pac;
-			pacman.group.visible = pac;
+			lookShown = lookRef?.current ?? "default";
+			const car = styleCar();
+			if (outline) outline.visible = fogShown > 0 && !car;
+			if (shuttle) shuttle.visible = !car;
+			for (const other of Object.values(styleCars)) other.group.visible = other === car;
+			// The styles' cars have no outline: they just fade.
+			const opacity = car ? (1 - 0.6 * fogShown).toFixed(2) : "";
+			if (overlayCanvas.style.opacity !== opacity) overlayCanvas.style.opacity = opacity;
+			drawnBounds = car?.bounds ?? shuttleBounds;
 			const frameAt = performance.now();
-			if (pac) pacman.update(Math.min((frameAt - lastRenderAt) / 1000, 0.1), speedMsRef.current);
+			const dt = Math.min((frameAt - lastRenderAt) / 1000, 0.1);
+			readMotion(dt, brg);
+			carNow.pos = [pos[0], pos[1]]; carNow.bearing = brg; carNow.speedMs = speedMsRef.current; carNow.accel = motion.accel;
+			car?.update(dt, speedMsRef.current, motion);
 			lastRenderAt = frameAt;
 			setPulse();
 
@@ -298,37 +339,42 @@ export function usePositionPuck(
 			if (!overlayPlaced) return;
 			camera.projectionMatrix.multiplyMatrices(crop, full);
 			renderer.render(scene, camera);
+			pulseDrawn = pulseRing.visible;
 		}
 
 		// ── Parked: the pulse on its own ─────────────────────────────────────
-		// Parked with the camera still, only the pulse ring (and Pac-Man's mouth) moves. It used to redraw the whole map 30 times a
+		// Parked with the camera still, only the pulse ring moves. It used to redraw the whole map 30 times a
 		// second to do that, which kept the car computer's main thread busy most of the time even with nobody driving, so every tap
 		// waited behind a map frame. Now the car's small canvas redraws by itself, with the matrix of the last map frame (the camera and
 		// the car have not moved), and the map is only drawn again when something on it changes.
 		let overlayPlaced = false;
+		let pulseDrawn = false;
 		let idleTimer = 0;
 		let fixSeen = 0;
 		function stopIdle() { if (idleTimer) { window.clearTimeout(idleTimer); idleTimer = 0; } }
 		function setPulse() {
 			const pt = (Date.now() % 1800) / 1800;
-			// The pulse is blue, or Pac-Man yellow in Pac-Man mode (where blue is the maze's walls). Grey while there is no fix yet.
-			pulseMat.color.copy(liveRef?.current === false ? pulseGrey : pacmanRef?.current ? pulseYellow : pulseBlue);
+			// The pulse is the style's own colour. Grey while there is no fix yet, which is the only pulse some of them have.
+			pulseMat.color.copy(liveRef?.current === false ? pulseGrey : pulseOf[lookShown]);
+			pulseRing.visible = LOOK_INFO[lookShown].pulse !== null || liveRef?.current === false;
 			pulseRing.scale.setScalar(1 + pt * 3);
 			pulseMat.opacity = (1 - pt) * 0.7 * (1 - 0.7 * fogShown);
 		}
 		function idleTick() {
 			idleTimer = 0;
 			if (disposed) return;
-			// Something the map has to show changed: a new fix, the car moving, fog coming or going, Pac-Man mode switching. Draw it all.
+			// Something the map has to show changed: a new fix, the car moving, fog coming or going, another map style. Draw it all.
 			const fog = Math.min(1, Math.max(0, fogOverPuckRef?.current ?? 0));
-			const pac = pacmanRef?.current ?? false;
-			if (gpsFixTimeRef.current !== fixSeen || speedMsRef.current > 0.5 || Math.abs(fog - fogShown) > 0.01 || pac !== pacman.group.visible) { map.triggerRepaint(); return; }
+			if (gpsFixTimeRef.current !== fixSeen || speedMsRef.current > 0.5 || Math.abs(fog - fogShown) > 0.01 || (lookRef?.current ?? "default") !== lookShown) { map.triggerRepaint(); return; }
 			if (!overlayPlaced) return;
 			setPulse();
-			const frameAt = performance.now();
-			if (pac) pacman.update(Math.min((frameAt - lastRenderAt) / 1000, 0.1), 0);
+			const frameAt = performance.now(), car = styleCar();
+			carNow.speedMs = 0;
+			motion.accel = motion.turn = 0;
+			car?.update(Math.min((frameAt - lastRenderAt) / 1000, 0.1), 0, motion);
 			lastRenderAt = frameAt;
-			renderer.render(scene, camera);
+			// A pointer with no pulse is already drawn as it should be.
+			if (!car?.still || pulseRing.visible || pulseDrawn) { renderer.render(scene, camera); pulseDrawn = pulseRing.visible; }
 			idleTimer = window.setTimeout(idleTick, IDLE_FRAME_MS);
 		}
 
@@ -336,6 +382,7 @@ export function usePositionPuck(
 		const crop = new THREE.Matrix4();
 		const corner = new THREE.Vector4();
 		let overlayW = 0, overlayH = 0, overlayAt = "";
+		let drawnBounds = ringBounds;
 		const STEP = 64;
 		/**
 		 * Puts the car's canvas over the part of the map the car (and its pulse) covers this frame: the corners of everything drawn are
@@ -474,7 +521,7 @@ export function usePositionPuck(
 							],
 							bearing: lerpBearing(recenter.bearing, goalBearing, e),
 							// Pac-Man mode looks straight down.
-							pitch: recenter.pitch + ((heading && !pacmanRef?.current ? 45 : 0) - recenter.pitch) * e,
+							pitch: recenter.pitch + ((heading && !topDownRef?.current ? 45 : 0) - recenter.pitch) * e,
 							zoom: recenter.zoom + (cameraZoomRef.current - recenter.zoom) * e,
 							offset: puckOffset(map, mapOffset.current),
 							duration: 0,
@@ -487,7 +534,7 @@ export function usePositionPuck(
 							recenterRef.current = null;
 							// Following carries on from where the recentre ended: straight down in Pac-Man mode, tilted otherwise. A remembered
 							// pitch from the other mode (flat after Pac-Man, tilted before it) would otherwise snap the view and ease it back again.
-							cameraPitchRef.current = pacmanRef?.current ? 0 : 45;
+							cameraPitchRef.current = topDownRef?.current ? 0 : 45;
 						}
 					} else if (
 						followingRef.current === "following" &&
@@ -495,7 +542,7 @@ export function usePositionPuck(
 						!cameraTransitionRef.current
 					) {
 					// Pac-Man mode looks straight down (the view still turns with the car's heading).
-					const topDown = pacmanRef?.current ?? false;
+					const topDown = topDownRef?.current ?? false;
 					const targetBearing =
 						orientationRef.current === "heading" ? renderBearingRef.current : 0;
 					const lookAhead = lookAheadRef?.current;
@@ -602,7 +649,7 @@ export function usePositionPuck(
             ringGeo.dispose();
             pulseMat.dispose();
             outlineMaterial.dispose();
-            pacman.dispose();
+            for (const car of Object.values(styleCars)) { car.dispose(); scene.remove(car.group); }
             scene.traverse((child) => {
                 if (child instanceof THREE.Mesh && child !== pulseRing) {
                     child.geometry.dispose();

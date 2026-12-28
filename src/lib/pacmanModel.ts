@@ -4,7 +4,7 @@ import { spriteVoxels, voxelMesh, type VoxelLook } from "./voxels";
 
 /**
  * The Pac-Man car in 3D pixel art: the arcade's own sprite, every pixel a block, two blocks thick, lying flat on the ground
- * (the map is always seen from above in this mode). The sprite faces right; here its right is the front of the model, +Z, so
+ * (the game is always seen from above). The sprite faces right; here its right is the front of the model, +Z, so
  * the car's heading turns it as the arcade turned Pac-Man. It chomps through the arcade's frames: closed, half open, wide
  * open, half open.
  */
@@ -18,10 +18,24 @@ const THICKNESS = 2;
 const CYCLE = [2, 1, 0, 1];
 const RESTING = 1;
 
-export interface PacmanModel {
+/** How the car is moving, for a style's car to show. */
+export interface Motion {
+	/** Metres per second squared: more than 0 speeding up, less than 0 braking. */
+	accel: number;
+	/** Degrees a second, more than 0 to the right. */
+	turn: number;
+	/** Degrees clockwise from the top of the screen that the car points: turned back by this, words are upright. */
+	onScreen: number;
+}
+/** A map style's own car, drawn instead of the shuttle. */
+export interface PuckModel {
 	group: THREE.Group;
-	/** Moves the chomp on by `dt` seconds; it chomps faster the faster the car goes. */
-	update: (dt: number, speedMs: number) => void;
+	/** Moves its animation on by `dt` seconds, for a car going this fast. Called on every frame, and 30 times a second while parked. */
+	update: (dt: number, speedMs: number, motion: Motion) => void;
+	/** Everything it ever draws, in the scene's units, if that is more than the group holds to begin with (words, flames, a tail). */
+	bounds?: THREE.Box3;
+	/** It never moves by itself, so there is nothing to draw again while the car is parked. */
+	still?: boolean;
 	dispose: () => void;
 }
 
@@ -31,7 +45,7 @@ export interface PacmanModel {
  */
 const screen = (hex: number): THREE.Color => new THREE.Color().setRGB(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255, THREE.LinearSRGBColorSpace);
 
-export function createPacman(): PacmanModel {
+export function createPacman(): PuckModel {
 	const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
 	const box = new THREE.BoxGeometry(1, 1, 1);
 	const frames = PACMAN_FRAMES.map(sprite => voxelMesh(spriteVoxels(sprite, { X: { count: THICKNESS }, P: { count: THICKNESS + 1 } }), LOOK, box, material, "ground", screen));

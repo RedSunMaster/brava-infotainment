@@ -42,6 +42,7 @@ import { routeLineMetrics } from "./lib/routeLine";
 import { routeStretches } from "./lib/routeConditions";
 import { usePositionPuck } from "./hooks/usePuckPosition";
 import CarControls from "./components/CarControls";
+import { useLookLive } from "./hooks/useLookLive";
 import { useMapStyle } from "./hooks/useMapStyle";
 import { useGps } from "./hooks/useGps";
 import { useRemoteDestination, type RemoteDestination } from "./hooks/useRemoteDestination";
@@ -70,7 +71,7 @@ import { useCameraPadding } from "./hooks/useCameraPadding";
 import { useGlobeShowcase } from "./hooks/useGlobeShowcase";
 import { useSplash } from "./hooks/useSplash";
 import { wantsLocation } from "./lib/showcase";
-import { CLOUDS_KEY, DETAIL_KEY, NIGHT_KEY, applyDetail, applyNight, presetFor, setCloudsVisible, setLightPreset } from "./lib/mapStyle";
+import { CLOUDS_KEY, DETAIL_KEY, NIGHT_KEY, applyDetail, applyNight, presetFor, resolveWeather, setCloudsVisible, setLightPreset } from "./lib/mapStyle";
 import { useThemeMode } from "./ThemeContext";
 import DriveButton from "./components/DriveButton";
 import { recordFrequentPlace } from "./lib/frequentPlaces";
@@ -86,6 +87,7 @@ import { readPlays, songsAt, type Heard } from "./lib/soundtrack";
 import { useFreeDriveLimit } from "./hooks/useFreeDriveLimit";
 import { useOnline } from "./hooks/useOnline";
 import { PACMAN_GHOSTS_KEY, PACMAN_REGROW_KEY, PACMAN_SOUND_KEY, isSoundSetting, usePacman } from "./hooks/usePacman";
+import { isLookLayer, isMapLook, MAP_LOOK_KEY, seenFromAbove, shownLook, type MapLook } from "./lib/mapLooks";
 import { GAME_MODE_KEY, initialGameMode, isGameMode, type GameMode } from "./lib/gameModes";
 import { DEFAULT_REGROW, isRegrow } from "./lib/pacman";
 import GameModesPanel from "./components/GameModesPanel";
@@ -445,8 +447,12 @@ export default function App() {
 	// One game mode at a time. Fog of War was a switch before there were modes, so that switch carries over.
 	const [gameMode, setGameMode] = usePersistentState<GameMode>(GAME_MODE_KEY, initialGameMode((() => { try { return localStorage; } catch { return null; } })()), isGameMode);
 	const fogOn = gameMode === "fog";
-	const pacmanOnRef = useRef(false);
-	pacmanOnRef.current = gameMode === "pacman";
+	const [mapLook, setMapLook] = usePersistentState<MapLook>(MAP_LOOK_KEY, "default", isMapLook);
+	// The style on the map, which the car matches.
+	const lookRef = useRef<MapLook>("default");
+	lookRef.current = shownLook(mapLook, gameMode);
+	const topDownRef = useRef(false);
+	topDownRef.current = seenFromAbove(lookRef.current, gameMode);
 	const [pacmanRegrow, setPacmanRegrow] = usePersistentState(PACMAN_REGROW_KEY, DEFAULT_REGROW, isRegrow);
 	// The route line on the map (set once useRoute below exists) always shows through the fog.
 	const fogRouteRef = useRef<() => [number, number][] | null>(() => null);
@@ -454,12 +460,12 @@ export default function App() {
 	const fogPuckRef = useRef<() => [number, number] | null>(() => null);
 	const puckFogRef = useRef(0);
 	const [showHeatmap, setShowHeatmap] = usePersistentState(HEATMAP_KEY, false, isBool);
-	const explore = useExploration(mapRef, mapLoaded, activeProfile.id, fogOn, showHeatmap, process.env.MAPBOX_TOKEN, fogRouteRef, fogPuckRef, puckFogRef);
+	const explore = useExploration(mapRef, mapLoaded, activeProfile.id, fogOn, showHeatmap && gameMode !== "pacman", process.env.MAPBOX_TOKEN, fogRouteRef, fogPuckRef, puckFogRef);
 	const [pacmanGhosts, setPacmanGhosts] = usePersistentState(PACMAN_GHOSTS_KEY, true, isBool);
 	const [pacmanSound, setPacmanSound] = usePersistentState<"off" | "quiet" | "normal">(PACMAN_SOUND_KEY, "normal", isSoundSetting);
 	const pacman = usePacman(mapRef, mapLoaded, activeProfile.id, gameMode === "pacman", pacmanRegrow, fogPuckRef, pacmanGhosts, pacmanSound);
 	// Pac-Man is played from straight above; the map can still be turned by hand.
-	useTopDownLock(mapRef, mapLoaded, gameMode === "pacman");
+	useTopDownLock(mapRef, mapLoaded, topDownRef.current);
 	// Every real or simulated fix goes to Fog of War's map (always) and to Pac-Man (which eats dots only while it is the mode).
 	// Trips: every drive is recorded and scored, whichever mode is on. The ghost is only drawn in Ghost Race.
 	const driveLimitRef = useRef<() => number | null>(() => null);
@@ -488,7 +494,7 @@ export default function App() {
 	const recordExploreFix = useCallback((pos: [number, number], speed: number, bearing: number | null, time: number | null = null) => { exploreFix(pos, time ?? undefined); pacmanFix(pos); driveFix(pos, speed, bearing, time); freeLimitFixRef.current(pos); }, [exploreFix, pacmanFix, driveFix]);
 	const [showTraffic, setShowTraffic] = useState(() => { try { return localStorage.getItem("brava-show-traffic") !== "off"; } catch { return true; } });
 	useEffect(() => { try { localStorage.setItem("brava-show-traffic", showTraffic ? "on" : "off"); } catch { /* Keep the choice for this session. */ } }, [showTraffic]);
-	useTrafficLayer(mapRef, mapLoaded, showTraffic, navActive || !!pendingDest);
+	useTrafficLayer(mapRef, mapLoaded, showTraffic && gameMode !== "pacman", navActive || !!pendingDest);
 	const routeMeters = useMemo(() => routeLineMetrics(activeRoute?.coords ?? []).meters, [activeRoute?.coords]);
 	const routeHazards = useRouteHazards(activeRoute?.coords, hazardAlerts);
 	const routeAlerts = useMemo(() => activeRoute ? buildRouteAlerts({ incidents: activeRoute.incidents, closures: activeRoute.closures, hazards: routeHazards, trafficDelaySeconds: activeRoute.trafficDelaySeconds, meters: routeMeters, position: routePosition, stale: trafficStale, coords: activeRoute.coords }).filter(alert => !dismissedAlerts.has(alert.id)) : [], [activeRoute, routeMeters, routePosition, trafficStale, routeHazards, dismissedAlerts]);
@@ -629,15 +635,17 @@ export default function App() {
 		mapOffset,
 		lookAheadRef,
 		puckFogRef,
-		pacmanOnRef,
+		topDownRef,
 		positionLiveRef,
 		routeBounds,
+		lookRef,
 	);
 	fogPuckRef.current = puckPosition;
 
 	useMapStyle(mapRef, mapLoaded, period, weather, weatherAppearance, () => {
 		syncPuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
-	}, gameMode === "pacman");
+	}, lookRef.current, styleReady);
+	useLookLive(mapRef, lookRef.current, resolveWeather(weatherAppearance, weather).effect.rain?.intensity ?? 0, drives.trips, explore.drivenRoads);
 
 	/** Keeps the trip as it now is, to carry on with after the car has been switched off. */
 	function keepTrip() {
@@ -1039,7 +1047,7 @@ export default function App() {
 				const features = map.queryRenderedFeatures([
 					[point.x - 18, point.y - 18],
 					[point.x + 18, point.y + 18],
-				]);
+				]).filter(feature => !isLookLayer(feature.layer?.id));
 				const poi = map.queryRenderedFeatures([[point.x - 18, point.y - 18], [point.x + 18, point.y + 18]], { target: { featuresetId: "poi", importId: "basemap" } }).find(feature => typeof feature.properties?.name === "string" && feature.geometry.type === "Point");
 				const selected = poi && poi.geometry.type === "Point" ? { coords: poi.geometry.coordinates as [number, number], placeName: String(poi.properties.name) } : destinationFromFeatures(features, coords);
 				const place = selected?.coords ?? coords;
@@ -1651,6 +1659,9 @@ export default function App() {
 					onCustomiseDock={() => setDockEditing(true)}
 					showClouds={showClouds}
 					showNight={showNight}
+					mapLook={mapLook}
+					onMapLookChange={setMapLook}
+					playingPacman={gameMode === "pacman"}
 					mapDetail={mapDetail}
 					onMapDetailChange={setMapDetail}
 					globeIdle={globeIdle}

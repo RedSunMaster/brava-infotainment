@@ -3,11 +3,11 @@ import mapboxgl from "mapbox-gl";
 import "mapbox-gl/dist/mapbox-gl.css";
 import { ZOOM_LEVEL } from "../constants";
 import type { Start } from "../startPosition";
-import { applyClouds, applyDetail, NIGHT_MAX_ZOOM, applyNight, applyTerrain, applyTraffic, cloudsWanted, detailWanted, nightWanted, setCloudAppearance } from "../lib/mapStyle";
+import { applyClouds, applyDetail, LOOK_EVENT, NIGHT_MAX_ZOOM, applyNight, applyTerrain, applyTraffic, cloudsWanted, detailWanted, nightWanted, setCloudAppearance } from "../lib/mapStyle";
 import cloudsUrl from "../../public/textures/earth-clouds.webp";
 import lightsUrl from "../../public/textures/city-lights.webp";
 import { useThemeMode } from "../ThemeContext";
-import { MapSourceSwitcher, offlineMapReady, offlineMapShown, readMapSourceSetting, rootStyle } from "../lib/mapSource";
+import { MAP_SOURCE_EVENT, MapSourceSwitcher, offlineMapReady, offlineMapShown, readMapSourceSetting, rootStyle } from "../lib/mapSource";
 import { offlineBasemap } from "../lib/offlineStyle";
 
 /** How long after the style is in the rest of the app waits for the first view to be complete. */
@@ -61,18 +61,26 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 		// Only while the globe is in view: drawing the night side takes the car computer about 100 ms (a visible stutter every minute
 		// while driving, when it is not even shown). Zoomed in, it is just marked out of date and drawn once the camera comes back out.
 		let nightStale = false;
-		const drawNight = () => {
+		const drawNight = (evenLoading = false) => {
 			const map = mapRef.current;
-			if (!map || !map.isStyleLoaded() || !nightWanted()) return;
+			if (!map || !(evenLoading || map.isStyleLoaded()) || !nightWanted()) return;
 			if (map.getZoom() >= NIGHT_MAX_ZOOM) { nightStale = true; return; }
 			nightStale = false;
 			void applyNight(map, true, new Date(), lightsUrl);
 		};
-		const nightTimer = window.setInterval(drawNight, 60 * 1000);
+		const nightTimer = window.setInterval(() => drawNight(), 60 * 1000);
 		mapRef.current.on("zoom", () => { if (nightStale && mapRef.current!.getZoom() < NIGHT_MAX_ZOOM) drawNight(); });
 		const onVisible = () => { if (document.visibilityState === "visible") drawNight(); };
 		document.addEventListener("visibilitychange", onVisible);
-		window.addEventListener("focus", drawNight);
+		const onFocus = () => drawNight();
+		window.addEventListener("focus", onFocus);
+		// A map style without a night side may just have gone: the shadow may never have been drawn, or be hours old. The map always has
+		// tiles to reload then, which is no reason to wait.
+		const onLook = () => drawNight(true);
+		window.addEventListener(LOOK_EVENT, onLook);
+		// Mapbox's map comes back with its own lights, whose shadows cost a fifth of the frame rate. (A plain event is only the setting: lights set then would cut nightfall short.)
+		const onSource = (event: Event) => { const map = mapRef.current; if (map && event instanceof CustomEvent && !offlineMapShown() && !detailWanted()) applyDetail(map, false); };
+		window.addEventListener(MAP_SOURCE_EVENT, onSource);
 		mapRef.current.on("load", () => setMapLoaded(true));
 
 		const resize = new ResizeObserver(() => mapRef.current?.resize());
@@ -82,7 +90,9 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 			window.clearInterval(nightTimer);
 			window.clearTimeout(loadLimit);
 			document.removeEventListener("visibilitychange", onVisible);
-			window.removeEventListener("focus", drawNight);
+			window.removeEventListener("focus", onFocus);
+			window.removeEventListener(LOOK_EVENT, onLook);
+			window.removeEventListener(MAP_SOURCE_EVENT, onSource);
 			resize.disconnect();
 			// Remove the map after the other hooks have cleaned up their layers and markers (they run later in this same unmount),
 			// otherwise they touch a map that no longer has a style. This matters now that switching profiles remounts the app.

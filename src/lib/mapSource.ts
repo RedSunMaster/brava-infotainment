@@ -7,6 +7,7 @@
  * with no signal (a Mapbox style address as the whole style would leave it blank).
  */
 import type { Map as MapboxMap, StyleSpecification } from "mapbox-gl";
+import { settingsWithoutStyle } from "./basemapSettings";
 import { MAP_STYLE, applyTerrain } from "./mapStyle";
 import { answers, internet } from "./internet";
 
@@ -176,18 +177,28 @@ export class MapSourceSwitcher {
 		let current: Config = {};
 		try { current = (map.getConfig("basemap") ?? {}) as Config; } catch { /* None yet: the import failed to load. */ }
 		if (offline) this.standardConfig = { ...this.standardConfig, ...current };
-		const config = { ...this.standardConfig, ...current };
+		// Without the map style's own settings: it puts them on again if it is still on (see useMapStyle).
+		const config = { ...this.standardConfig, ...current, ...settingsWithoutStyle(map) };
 		try {
+			const data = offline ? this.offlineData() : standard;
 			map.removeImport("basemap");
-			map.addImport(basemap(offline, config, offline ? this.offlineData() : standard) as Parameters<MapboxMap["addImport"]>[0]);
+			// Mapbox keeps to the font address of the first map it had. Asked for the other map's fonts there, every tile with a name in it fails.
+			if (data?.glyphs) map.setGlyphsUrl(data.glyphs);
+			// It also still counts the icons as loaded, and would draw the first tiles without their arrows and road numbers instead of waiting.
+			(map as unknown as { style?: { imageManager?: { setLoaded?: (loaded: boolean, scope: string) => void } } }).style?.imageManager?.setLoaded?.(false, "basemap");
+			map.addImport(basemap(offline, config, data) as Parameters<MapboxMap["addImport"]>[0]);
 		} catch (error) { console.error("Could not switch the map:", error); return; }
 		this.offline = offline;
 		this.answers = 0;
 		this.failures = [];
 		offlineShown = offline;
 		// Hills come from Mapbox: none offline, back once Mapbox is.
-		try { if (offline) map.setTerrain(null); else applyTerrain(map); } catch { /* Style still loading: set with it. */ }
-		// Told a moment later: the new basemap finishes loading first (within this turn of the event loop).
-		window.setTimeout(() => window.dispatchEvent(new CustomEvent(MAP_SOURCE_EVENT, { detail: { offline } })), 0);
+		const hills = () => { try { if (offline) map.setTerrain(null); else applyTerrain(map); } catch { /* Still loading, or gone. */ } };
+		if (offline) hills();
+		// A moment later: the new basemap finishes loading first (within this turn of the event loop), and Mapbox takes no hills before that.
+		window.setTimeout(() => {
+			if (!offline && !this.offline && !this.disposed) hills();
+			window.dispatchEvent(new CustomEvent(MAP_SOURCE_EVENT, { detail: { offline } }));
+		}, 0);
 	}
 }

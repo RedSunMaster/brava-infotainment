@@ -19,6 +19,8 @@ import { useThemeMode } from "../ThemeContext";
 import { THEME_PREFERENCES } from "../lib/ambientTheme";
 import { resolveWeather, WEATHER_APPEARANCES, WEATHER_LABELS, type WeatherAppearance, type WeatherKind } from "../lib/mapStyle";
 import PaletteRounded from "@mui/icons-material/PaletteRounded";
+import MapStylePicker from "./MapStylePicker";
+import { MAP_LOOKS, type MapLook } from "../lib/mapLooks";
 import MusicNoteRounded from "@mui/icons-material/MusicNoteRounded";
 import TuneRounded from "@mui/icons-material/TuneRounded";
 import AutoModeRounded from "@mui/icons-material/AutoModeRounded";
@@ -193,6 +195,11 @@ interface Props {
 	onGoToPlace?: (coords: Coordinates, name: string, buildingCoords?: Coordinates) => void;
 	/** Starts dock customising (parked only); the settings sheet closes first. */
 	onCustomiseDock?: () => void;
+	/** How the map is drawn. */
+	mapLook?: MapLook;
+	onMapLookChange?: (look: MapLook) => void;
+	/** Pac-Man is being played, so its board is on the map whatever style is chosen. */
+	playingPacman?: boolean;
 	/** Clouds over the globe during the start-up flight. */
 	showClouds?: boolean;
 	/** The globe's day and night sides, from the real sun. */
@@ -258,6 +265,7 @@ export default function MapControls({
 	savedPlaces = {}, favourites = [], onPlaceMarker, onRemoveFavourite, onGoToPlace,
 	hazardAlerts = true, onHazardAlertsChange, onCustomiseDock, dockSide = "bottom", onDockSideChange, showClouds = true, onShowCloudsChange, mapDetail = false, onMapDetailChange, showNight = true, onShowNightChange, globeIdle = true, onGlobeIdleChange,
 	voiceEngine = "natural", onVoiceEngineChange,
+	mapLook = "default", onMapLookChange, playingPacman = false,
 	onTestVoice, onTestAlert, onTestMessage,
 	routePreferences = [], onRoutePreferencesChange,
 	showTraffic = true, onShowTrafficChange,
@@ -360,6 +368,9 @@ export default function MapControls({
 						</Box>
 						<Box role="tabpanel" sx={{ display: "grid", gap: 3, alignContent: "start", overflowY: "auto", minHeight: 0, pr: 0.5 }}>
 							{tab === "display" && <>
+								{onMapLookChange && <Section title="Map style" hint={playingPacman ? "Pac-Man is being played, so its board is on the map. The style chosen here comes back when you stop." : MAP_LOOKS.find(look => look.id === mapLook)!.description}>
+									<MapStylePicker value={mapLook} onChange={onMapLookChange} />
+								</Section>}
 								<Section title="Time of day" hint={reason}>
 									<Options label="Time of day" columns={5} value={preference} onChange={setPreference} items={THEME_PREFERENCES.map((value) => [value, value[0].toUpperCase() + value.slice(1)] as const)} />
 								</Section>

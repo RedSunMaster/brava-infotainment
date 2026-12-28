@@ -1,5 +1,7 @@
 import type { ExpressionSpecification, FogSpecification, Map } from "mapbox-gl";
 import type { AmbientWeather } from "./ambientTheme";
+import { setBasemapSetting } from "./basemapSettings";
+import { LOOK_INFO, nextDrawing, type MapLook } from "./mapLooks";
 import { MERCATOR_LATITUDE, renderLightsMask, renderNightMask, solarAltitude, sunPosition, type Sun } from "./sunlight";
 
 export const WEATHER_APPEARANCES = ["auto", "clear", "partly", "overcast", "fog", "drizzle", "rain", "storm", "snow", "blizzard"] as const;
@@ -107,6 +109,8 @@ function setShadowlessLights(map: LightsMap, preset?: string): boolean {
  return true;
 }
 
+/** Sent on the window when the map's lights were taken away, of which Mapbox says nothing itself: a style with solid parts puts its own on. */
+export const LIGHTS_EVENT = "brava-map-lights";
 /**
  * Shows the finer detail (see DETAIL_KEY) or leaves it out. The Standard style has no setting for shadows, so they are switched off with
  * a copy of its lights on the root style (which overrides the basemap's) that casts none, set again whenever the time of day changes
@@ -114,12 +118,13 @@ function setShadowlessLights(map: LightsMap, preset?: string): boolean {
  */
 export function applyDetail(map: LightsMap, detailed: boolean): boolean {
  try {
-  map.setConfigProperty("basemap", "show3dTrees", detailed);
-  map.setConfigProperty("basemap", "showHdRoads", detailed);
+  setBasemapSetting(map, "show3dTrees", detailed);
+  setBasemapSetting(map, "showHdRoads", detailed);
  } catch { return false; }
  if (detailed) {
   shadowless.delete(map);
   try { map.setLights(null as unknown as Parameters<Map["setLights"]>[0]); } catch { /* None were set. */ }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(LIGHTS_EVENT));
   return true;
  }
  if (!setShadowlessLights(map)) return false;
@@ -148,7 +153,8 @@ const CLOUD_BRIGHTNESS: Record<TimeOfDay, number> = { day: 1, dawn: 1, dusk: 1, 
  * it fades out as the camera comes in (the globe flattens into the ordinary map around zoom 5 to 6) and is not drawn at all beyond
  * zoom 6, so it costs nothing while driving.
  */
-export function applyClouds(map: Pick<Map, "getSource" | "getLayer" | "addSource" | "addLayer" | "setLayoutProperty">, url: string, visible: boolean) {
+export function applyClouds(map: Pick<Map, "getSource" | "getLayer" | "addSource" | "addLayer" | "setLayoutProperty">, url: string, wanted: boolean) {
+ const visible = wanted && !lookOverride;
  CLOUD_LAYERS.forEach((id, copy) => {
   if (!map.getSource(id)) map.addSource(id, { type: "image", url, coordinates: cloudCoordinates(cloudShift, copy as 0 | 1) });
   if (!map.getLayer(id)) map.addLayer({
@@ -164,7 +170,7 @@ export function applyClouds(map: Pick<Map, "getSource" | "getLayer" | "addSource
 }
 
 export function setCloudsVisible(map: Pick<Map, "getLayer" | "setLayoutProperty">, visible: boolean) {
- for (const id of CLOUD_LAYERS) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
+ for (const id of CLOUD_LAYERS) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible && !lookOverride ? "visible" : "none");
 }
 
 export function setCloudAppearance(map: Pick<Map, "getLayer" | "setPaintProperty">, period: TimeOfDay) {
@@ -245,10 +251,17 @@ type NightMap = Pick<Map, "getSource" | "getLayer" | "addSource" | "addLayer" | 
 /** The globe's night side is only drawn this far out (it is meant for the Earth seen from space). */
 export const NIGHT_MAX_ZOOM = 8;
 
+/** Shows the globe's clouds and night side as Settings says, or hides them under a look that has neither. For when the look changes. */
+export function showGlobeLayers(map: Pick<Map, "getLayer" | "setLayoutProperty">) {
+ setCloudsVisible(map, cloudsWanted());
+ if (map.getLayer(NIGHT_LAYER)) map.setLayoutProperty(NIGHT_LAYER, "visibility", nightWanted() && !lookOverride ? "visible" : "none");
+}
+
 export async function applyNight(map: NightMap, visible: boolean, date = new Date(), lightsUrl?: string) {
- if (!visible) { globeSun = null; if (map.getLayer(NIGHT_LAYER)) map.setLayoutProperty(NIGHT_LAYER, "visibility", "none"); repaintGlow(map as unknown as WeatherMap); return; }
+ if (!visible || lookOverride) { globeSun = null; if (map.getLayer(NIGHT_LAYER)) map.setLayoutProperty(NIGHT_LAYER, "visibility", "none"); repaintGlow(map as unknown as WeatherMap); return; }
  const url = await nightPicture(date, lightsUrl);
- if (!url) return;
+ // The look may have changed while the picture was drawn.
+ if (!url || lookOverride) { if (url) URL.revokeObjectURL(url); return; }
  globeSun = sunPosition(date);
  const previous = nightUrl;
  nightUrl = url;
@@ -259,7 +272,7 @@ export async function applyNight(map: NightMap, visible: boolean, date = new Dat
   id: NIGHT_LAYER, type: "raster", source: NIGHT_LAYER, slot: "middle", maxzoom: NIGHT_MAX_ZOOM,
   // It stays well after the lighting preset has been switched (at about zoom 4.6), so the map darkens underneath it instead of flashing bright.
   paint: { "raster-opacity": ["interpolate", ["linear"], ["zoom"], 0, 1, 3, 0.95, 4.5, 0.75, 6, 0.4, 7.5, 0], "raster-fade-duration": 0, "raster-resampling": "linear", "raster-emissive-strength": 1 },
- });
+ }, nextDrawing(map, NIGHT_LAYER)); // Under a style there is no night side, so by the time it is wanted there may be a route.
  map.setLayoutProperty(NIGHT_LAYER, "visibility", "visible");
  repaintGlow(map as unknown as WeatherMap);
  if (previous) setTimeout(() => URL.revokeObjectURL(previous), 5000);
@@ -286,7 +299,7 @@ export function applyTraffic(map: Pick<Map, "getSource" | "getLayer" | "addSourc
    "line-opacity": TRAFFIC_OPACITY,
    "line-emissive-strength": 1,
   },
- });
+ }, nextDrawing(map, "brava-traffic")); // A style's solid buildings may be there already, and hide the traffic behind them.
 }
 
 const FOG_COLORS: Record<TimeOfDay, { color: string; high: string; space: string; stars: number }> = {
@@ -387,15 +400,36 @@ const fadeTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
  * change the style's transition is stretched (and put back afterwards, so other changes such as route colours stay quick).
  * `smooth` is false for the very first lighting, which should simply be there.
  */
-/** A look that takes over the map from the time of day and the weather (Pac-Man mode's black board), or null for none. */
-let lookOverride: TimeOfDay | null = null;
-export function setLookOverride(preset: TimeOfDay | null): void { lookOverride = preset; }
-/** Whether a game's look is on the map, and the event sent when it comes on or goes off (so other drawing, like the route, can follow). */
-export const gameLookOn = (): boolean => lookOverride !== null;
+/** The map style on the map (see mapLooks.ts). */
+let mapLook: MapLook = "default";
+/** The style takes over the map from the time of day and the weather (every one but Default). */
+let lookOverride = false;
+/** It is night for the style: at the car, wherever the camera is (the globe is otherwise lit as day), as its own colours are too. */
+let lookIsDark = false;
+/** The light for the map: the style's, or `period` when it leaves that to the time of day. */
+const lookLight = (period: TimeOfDay): TimeOfDay => {
+ const { light } = LOOK_INFO[mapLook];
+ return light === "own" ? period : light === "clock" ? (lookIsDark ? "night" : "day") : light;
+};
+/** A style was just picked: its light is there at once, where the time of day's fades in. */
+let lookIsNew = false;
+/** Says which map style is on, and answers whether that is a change. */
+export function setMapLook(look: MapLook, period: TimeOfDay = "day"): boolean {
+ const isNew = look !== mapLook, dark = period === "night";
+ const changed = isNew || (look !== "default" && dark !== lookIsDark);
+ if (isNew) lookIsNew = true;
+ mapLook = look;
+ lookOverride = LOOK_INFO[look].light !== "own";
+ lookIsDark = dark;
+ return changed;
+}
+/** The route line's colour, which each style has its own of: blue is water on one, walls on another. The normal map's goes with the interface (`dark`); a style's ground is only dark at night, not at dusk or in fog. */
+export const routeColour = (dark: boolean): string => LOOK_INFO[mapLook].route[(mapLook === "default" ? dark : lookIsDark) ? 1 : 0];
+/** Sent on the window when the map style changes, or one other than Default turns to day or night (so other drawing, like the route, can follow). */
 export const LOOK_EVENT = "brava-look-changed";
 
 export function setLightPreset(map: Pick<Map, "setConfigProperty">, preset: TimeOfDay, smooth = true) {
- preset = lookOverride ?? preset;
+ preset = lookLight(preset);
  const style = (map as unknown as Transitions).style;
  if (smooth && typeof style?.setTransition === "function") {
   try {
@@ -466,12 +500,13 @@ const NIGHT_GLOW = { color: "#16264d", high: "#0b1431" };
 
 /** Fog, rain, snow and the dimming of the whole picture, each scaled by how close to the ground the camera is. */
 function paintWeather(map: WeatherMap, period: TimeOfDay, effect: WeatherEffect, strength: number, space = 0, glow = 1) {
- // A game's look has no weather: a clear night.
+ // Those looks have no weather.
  if (lookOverride) {
   map.setRain(null);
   map.setSnow(null);
-  // Black space and no stars, with a faint blue rim to the globe.
-  map.setFog({ color: "#000000", "high-color": "#00003a", "space-color": "#000000", "horizon-blend": 0.04, "star-intensity": 0 });
+  // Black space and no stars, with a faint blue rim to the globe, unless the style has a sky of its own.
+  const sky = LOOK_INFO[mapLook].sky?.[lookIsDark ? 1 : 0] ?? { haze: "#000000", high: "#00003a", stars: 0 };
+  map.setFog({ color: sky.haze, "high-color": sky.high, "space-color": "#000000", "horizon-blend": 0.04, "star-intensity": sky.stars });
   map.getCanvas().style.filter = "";
   return;
  }
@@ -521,8 +556,9 @@ export function applyMapAppearance(
  const zoom = map.getZoom ? map.getZoom() : 20;
  const { view, near } = look(map, period, lighting());
  const preset = presetFor(period, zoom, view, nightWanted(), view);
- // The first lighting is simply there; every change after that fades.
- setLightPreset(map, preset, shown.has(map));
+ // The first lighting is simply there, and a new map style's; every change after that fades.
+ setLightPreset(map, preset, shown.has(map) && !lookIsNew);
+ lookIsNew = false;
  if (map.getLayer && map.setPaintProperty) setCloudAppearance(map as Pick<Map, "getLayer" | "setPaintProperty">, view);
  const { effect } = resolveWeather(appearance, weather, now);
  const strength = map.getZoom && !near ? 0 : map.getZoom ? weatherStrength(zoom) : 1;

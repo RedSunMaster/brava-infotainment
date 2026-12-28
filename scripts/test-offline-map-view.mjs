@@ -84,6 +84,22 @@ test("the offline map passes Mapbox's style validation and has Standard's slots,
 	assert.ok(style.glyphs.startsWith("bravamap://") && style.sprite.startsWith("bravamap://"), "no fonts or icons from the internet");
 });
 
+test("every name on the offline map can be switched off, as the map styles without names do", () => {
+	const names = offlineBasemap().layers.filter(layer => layer.type === "symbol" && /place|label|road|poi/.test(layer.id));
+	assert.ok(names.length > 5);
+	for (const { id, filter } of names) assert.match(JSON.stringify(filter), /"config","show(Place|Road|PointOfInterest)Labels"/, id);
+});
+
+test("a map style can colour the offline names, and without one they keep their own", () => {
+	const style = offlineBasemap(), of = id => JSON.stringify(style.layers.find(layer => layer.id === id).paint);
+	for (const [id, setting] of [["roads_labels_minor", "offlineRoadLabels"], ["roads_labels_major", "offlineRoadLabels"], ["places_locality", "offlinePlaceLabels"], ["water_label_ocean", "offlineWaterLabels"]]) {
+		assert.equal(style.schema[setting].default, "");
+		assert.ok(of(id).includes(`["case",["==",["config","${setting}"],""],`), id);
+		assert.ok(of(id).includes("offlineLabelHalo"), id);
+	}
+	assert.ok(!of("roads_shields").includes("offline"), "numbers are on a white plate");
+});
+
 test("the map's own style is just the basemap import, so it loads with no network", () => {
 	const online = rootStyle(false, { lightPreset: "night" });
 	assert.deepEqual(online.imports, [{ id: "basemap", url: "mapbox://styles/mapbox/standard", config: { lightPreset: "night" } }]);
