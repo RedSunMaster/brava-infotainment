@@ -20,6 +20,8 @@ import { THEME_PREFERENCES } from "../lib/ambientTheme";
 import { resolveWeather, WEATHER_APPEARANCES, WEATHER_LABELS, type WeatherAppearance, type WeatherKind } from "../lib/mapStyle";
 import PaletteRounded from "@mui/icons-material/PaletteRounded";
 import MapStylePicker from "./MapStylePicker";
+import MapCarPicker from "./MapCarPicker";
+import type { MapCar } from "../lib/mapCars";
 import { MAP_LOOKS, type MapLook } from "../lib/mapLooks";
 import MusicNoteRounded from "@mui/icons-material/MusicNoteRounded";
 import TuneRounded from "@mui/icons-material/TuneRounded";
@@ -198,6 +200,9 @@ interface Props {
 	/** How the map is drawn. */
 	mapLook?: MapLook;
 	onMapLookChange?: (look: MapLook) => void;
+	/** The car on the Default map. */
+	mapCar?: MapCar;
+	onMapCarChange?: (car: MapCar) => void;
 	/** Pac-Man is being played, so its board is on the map whatever style is chosen. */
 	playingPacman?: boolean;
 	/** Clouds over the globe during the start-up flight. */
@@ -265,7 +270,7 @@ export default function MapControls({
 	savedPlaces = {}, favourites = [], onPlaceMarker, onRemoveFavourite, onGoToPlace,
 	hazardAlerts = true, onHazardAlertsChange, onCustomiseDock, dockSide = "bottom", onDockSideChange, showClouds = true, onShowCloudsChange, mapDetail = false, onMapDetailChange, showNight = true, onShowNightChange, globeIdle = true, onGlobeIdleChange,
 	voiceEngine = "natural", onVoiceEngineChange,
-	mapLook = "default", onMapLookChange, playingPacman = false,
+	mapLook = "default", onMapLookChange, mapCar = "shuttle", onMapCarChange, playingPacman = false,
 	onTestVoice, onTestAlert, onTestMessage,
 	routePreferences = [], onRoutePreferencesChange,
 	showTraffic = true, onShowTrafficChange,
@@ -370,6 +375,9 @@ export default function MapControls({
 							{tab === "display" && <>
 								{onMapLookChange && <Section title="Map style" hint={playingPacman ? "Pac-Man is being played, so its board is on the map. The style chosen here comes back when you stop." : MAP_LOOKS.find(look => look.id === mapLook)!.description}>
 									<MapStylePicker value={mapLook} onChange={onMapLookChange} />
+								</Section>}
+								{onMapCarChange && <Section title="Your car on the map" hint={playingPacman ? "Pac-Man is being played, so Pac-Man is the car. The one chosen here comes back on the Default map when you stop." : mapLook === "default" ? "Shown where you are on the Default map. The other map styles each have a car of their own." : `${MAP_LOOKS.find(look => look.id === mapLook)!.name} has a car of its own. The one chosen here is for the Default map.`}>
+									<MapCarPicker value={mapCar} onChange={onMapCarChange} />
 								</Section>}
 								<Section title="Time of day" hint={reason}>
 									<Options label="Time of day" columns={5} value={preference} onChange={setPreference} items={THEME_PREFERENCES.map((value) => [value, value[0].toUpperCase() + value.slice(1)] as const)} />

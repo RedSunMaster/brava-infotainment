@@ -13,7 +13,7 @@ import { stars } from "./stars";
 import { stitched } from "./stitched";
 import type { LookStyle } from "./types";
 
-/** How each map style is drawn, and its car. (Default is the map as it comes, with the shuttle.) */
+/** How each map style is drawn, and its car. (Default is the map as it comes, with the car chosen for it: see mapCars.ts.) */
 export const LOOK_STYLES: Record<Exclude<MapLook, "default">, LookStyle> = {
 	pacman: { apply: (map, { offline }) => applyPacmanStyle(map, offline), remove: removePacmanStyle, isOn: pacmanStyleOn, createCar: createPacman },
 	minecraft: { apply: (map, { offline, period }) => applyMinecraftStyle(map, offline, period), remove: removeMinecraftStyle, isOn: minecraftStyleOn, createCar: createPointer },

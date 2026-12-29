@@ -87,6 +87,7 @@ import { readPlays, songsAt, type Heard } from "./lib/soundtrack";
 import { useFreeDriveLimit } from "./hooks/useFreeDriveLimit";
 import { useOnline } from "./hooks/useOnline";
 import { PACMAN_GHOSTS_KEY, PACMAN_REGROW_KEY, PACMAN_SOUND_KEY, isSoundSetting, usePacman } from "./hooks/usePacman";
+import { isMapCar, MAP_CAR_KEY, type MapCar, type ShownCar } from "./lib/mapCars";
 import { isLookLayer, isMapLook, MAP_LOOK_KEY, seenFromAbove, shownLook, type MapLook } from "./lib/mapLooks";
 import { GAME_MODE_KEY, initialGameMode, isGameMode, type GameMode } from "./lib/gameModes";
 import { DEFAULT_REGROW, isRegrow } from "./lib/pacman";
@@ -451,6 +452,9 @@ export default function App() {
 	// The style on the map, which the car matches.
 	const lookRef = useRef<MapLook>("default");
 	lookRef.current = shownLook(mapLook, gameMode);
+	const [mapCar, setMapCar] = usePersistentState<MapCar>(MAP_CAR_KEY, "shuttle", isMapCar);
+	const mapCarRef = useRef<ShownCar>({ car: mapCar, period });
+	mapCarRef.current = { car: mapCar, period };
 	const topDownRef = useRef(false);
 	topDownRef.current = seenFromAbove(lookRef.current, gameMode);
 	const [pacmanRegrow, setPacmanRegrow] = usePersistentState(PACMAN_REGROW_KEY, DEFAULT_REGROW, isRegrow);
@@ -639,6 +643,7 @@ export default function App() {
 		positionLiveRef,
 		routeBounds,
 		lookRef,
+		mapCarRef,
 	);
 	fogPuckRef.current = puckPosition;
 
@@ -1661,6 +1666,8 @@ export default function App() {
 					showNight={showNight}
 					mapLook={mapLook}
 					onMapLookChange={setMapLook}
+					mapCar={mapCar}
+					onMapCarChange={setMapCar}
 					playingPacman={gameMode === "pacman"}
 					mapDetail={mapDetail}
 					onMapDetailChange={setMapDetail}

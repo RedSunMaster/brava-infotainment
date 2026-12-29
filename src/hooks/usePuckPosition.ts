@@ -4,10 +4,13 @@ import { ipcRenderer } from "electron";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import spaceShuttle from "../../public/models/space_shuttle.glb";
+import bravaModel from "../../public/models/brava.glb";
 import textureUrl from "../../public/models/texture.jpg";
 import type { CameraMode, Orientation } from "../constants";
 import { ZOOM_LEVEL } from "../constants";
 import { LOOK_INFO, type MapLook } from "../lib/mapLooks";
+import { createBravaCar } from "../lib/bravaCar";
+import type { MapCar, ShownCar } from "../lib/mapCars";
 import type { Motion, PuckModel } from "../lib/pacmanModel";
 import { carNow } from "../looks/lookData";
 import { lookStyle } from "../looks/styles";
@@ -68,8 +71,10 @@ export function usePositionPuck(
 	/** False until there is a real position: the car is only where it was last time, so its pulse is grey. */
 	liveRef?: React.RefObject<boolean>,
 	routeBounds?: () => RouteBounds,
-	/** The map style showing, which the car matches: Pac-Man, the pointer of a Minecraft map, or the shuttle. */
+	/** The map style showing, which the car matches: Pac-Man, the pointer of a Minecraft map, or on the Default map the car chosen for it. */
 	lookRef?: React.RefObject<MapLook>,
+	/** The car chosen for the Default map (the shuttle without this), and the time of day there. */
+	mapCarRef?: React.RefObject<ShownCar>,
 ) {
 	const speedMsRef = useRef<number>(0);
 	const distancesFor = useRef(routeCache()).current;
@@ -205,20 +210,45 @@ export function usePositionPuck(
 		const ringBounds = new THREE.Box3(new THREE.Vector3(-7.2, -0.5, -7.2), new THREE.Vector3(7.2, 0.5, 7.2));
 		const withRing = (car: THREE.Object3D) => new THREE.Box3().setFromObject(car).expandByScalar(0.5).union(ringBounds);
 		let shuttleBounds = ringBounds;
-		// The map styles' own cars, each made the first time its style is on, and shown instead of the shuttle.
+		// The map styles' own cars, each made the first time its style is on, and shown instead of the shuttle. The Default style's is the Brava.
 		const styleCars: Partial<Record<MapLook, PuckModel & { bounds: THREE.Box3 }>> = {};
 		let lookShown: MapLook = "default";
+		let carShown: MapCar = "shuttle";
+		function addCar(look: MapLook, model: PuckModel) {
+			scene.add(model.group);
+			return styleCars[look] = { ...model, bounds: model.bounds ? model.bounds.clone().union(ringBounds) : withRing(model.group) };
+		}
 		/** The style's car, or null when the shuttle is the car. */
 		function styleCar(): (PuckModel & { bounds: THREE.Box3 }) | null {
 			const style = lookStyle(lookShown);
-			if (!style) return null;
-			let car = styleCars[lookShown];
-			if (!car) {
-				const model = style.createCar();
-				scene.add(model.group);
-				car = styleCars[lookShown] = { ...model, bounds: model.bounds ? model.bounds.clone().union(ringBounds) : withRing(model.group) };
-			}
-			return car;
+			if (style) return styleCars[lookShown] ?? addCar(lookShown, style.createCar());
+			if (carShown !== "brava") return null;
+			loadBrava();
+			return styleCars.default ?? null;
+		}
+		// The Brava is a file, read the first time it is wanted. Until it is there, and if it cannot be read, the shuttle is the car.
+		let bravaAsked = false;
+		/** The app has just started with the Brava, which is still being read: until this time (0 for not waiting) the shuttle is not shown first. */
+		let bravaBy = 0;
+		/** Only while the Brava is still the car that is wanted, and never for long: there is always a car on the map. */
+		const awaitingBrava = () => carShown === "brava" && performance.now() < bravaBy;
+		let awaiting = false;
+		function loadBrava() {
+			if (bravaAsked) return;
+			bravaAsked = true;
+			new GLTFLoader().load(bravaModel, (gltf) => {
+				if (disposed) {
+					gltf.scene.traverse((child) => { if ((child as THREE.Mesh).isMesh) { (child as THREE.Mesh).geometry.dispose(); ((child as THREE.Mesh).material as THREE.Material).dispose(); } });
+					return;
+				}
+				addCar("default", createBravaCar(gltf.scene, () => mapCarRef?.current.period ?? "day"));
+				bravaBy = 0;
+				map.triggerRepaint();
+			}, undefined, (error) => {
+				console.error("Unable to load the Brava.", error);
+				bravaBy = 0;
+				if (!disposed) map.triggerRepaint();
+			});
 		}
 
 		// How the car is moving, for the styles' cars and the styles themselves. Speeding up and braking come from the last two fixes.
@@ -282,6 +312,7 @@ export function usePositionPuck(
 		};
 		img.onerror = () => console.error("Unable to load shuttle texture.");
 		img.src = textureUrl;
+		if (mapCarRef?.current.car === "brava") { bravaBy = performance.now() + 1500; loadBrava(); }
 
 		const m4 = new THREE.Matrix4();
 		const l4 = new THREE.Matrix4();
@@ -311,12 +342,15 @@ export function usePositionPuck(
 			for (const body of bodyMaterials) body.opacity = 1 - 0.85 * fogShown;
 			outlineMaterial.opacity = 0.9 * fogShown;
 			lookShown = lookRef?.current ?? "default";
+			carShown = mapCarRef?.current.car ?? "shuttle";
 			const car = styleCar();
-			if (outline) outline.visible = fogShown > 0 && !car;
-			if (shuttle) shuttle.visible = !car;
+			awaiting = awaitingBrava();
+			if (outline) outline.visible = fogShown > 0 && !car && !awaiting;
+			if (shuttle) shuttle.visible = !car && !awaiting;
 			for (const other of Object.values(styleCars)) other.group.visible = other === car;
-			// The styles' cars have no outline: they just fade.
-			const opacity = car ? (1 - 0.6 * fogShown).toFixed(2) : "";
+			// The styles' cars have no outline: they just fade. The Brava has its own.
+			car?.fog?.(fogShown);
+			const opacity = car && !car.fog ? (1 - 0.6 * fogShown).toFixed(2) : "";
 			if (overlayCanvas.style.opacity !== opacity) overlayCanvas.style.opacity = opacity;
 			drawnBounds = car?.bounds ?? shuttleBounds;
 			const frameAt = performance.now();
@@ -363,9 +397,9 @@ export function usePositionPuck(
 		function idleTick() {
 			idleTimer = 0;
 			if (disposed) return;
-			// Something the map has to show changed: a new fix, the car moving, fog coming or going, another map style. Draw it all.
+			// Something the map has to show changed: a new fix, the car moving, fog coming or going, another map style or car. Draw it all.
 			const fog = Math.min(1, Math.max(0, fogOverPuckRef?.current ?? 0));
-			if (gpsFixTimeRef.current !== fixSeen || speedMsRef.current > 0.5 || Math.abs(fog - fogShown) > 0.01 || (lookRef?.current ?? "default") !== lookShown) { map.triggerRepaint(); return; }
+			if (gpsFixTimeRef.current !== fixSeen || speedMsRef.current > 0.5 || Math.abs(fog - fogShown) > 0.01 || (lookRef?.current ?? "default") !== lookShown || (mapCarRef?.current.car ?? "shuttle") !== carShown || awaiting !== awaitingBrava()) { map.triggerRepaint(); return; }
 			if (!overlayPlaced) return;
 			setPulse();
 			const frameAt = performance.now(), car = styleCar();

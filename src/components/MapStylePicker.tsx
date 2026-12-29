@@ -31,12 +31,14 @@ const PIXEL_COLOURS: Record<string, string> = {
 
 const pixels = (rows: readonly string[], colours: Record<string, string>) => rows.flatMap((row, y) => [...row].map((pixel, x) => colours[pixel] && <rect key={`${x},${y}`} x={x} y={y} width="1.02" height="1.02" fill={colours[pixel]} />));
 
+/** How a picture on a button is framed, whatever is in it: 160 by 90. */
+export const PICTURE = { viewBox: "0 0 160 90", width: "100%", "aria-hidden": true, preserveAspectRatio: "xMidYMid slice", style: { display: "block", borderRadius: 8, aspectRatio: "16 / 9" } } as const;
+
 function Preview({ look }: { look: MapLook }) {
-	const frame = { viewBox: "0 0 160 90", width: "100%", "aria-hidden": true, preserveAspectRatio: "xMidYMid slice", style: { display: "block", borderRadius: 8, aspectRatio: "16 / 9" } } as const;
 	const Picture = PREVIEWS[look];
-	if (Picture) return <svg {...frame}><Picture /></svg>;
+	if (Picture) return <svg {...PICTURE}><Picture /></svg>;
 	if (look === "pacman") return (
-		<svg {...frame}>
+		<svg {...PICTURE}>
 			<rect width="160" height="90" fill="#000" />
 			<g fill="none" strokeLinecap="round"><path d={ROADS} stroke="#2323ff" strokeWidth="14" /><path d={ROADS} stroke="#000" strokeWidth="10" /></g>
 			<path d="M66 62l7.8-4.5a9 9 0 1 0 0 9Z" fill="#ffe600" />
@@ -44,13 +46,13 @@ function Preview({ look }: { look: MapLook }) {
 		</svg>
 	);
 	if (look === "minecraft") return (
-		<svg {...frame}>
+		<svg {...PICTURE}>
 			<g transform="scale(6.67)">{pixels(PIXELS, PIXEL_COLOURS)}</g>
 			<g transform="translate(70 53) scale(3.4)">{pixels(POINTER, POINTER_COLOURS)}</g>
 		</svg>
 	);
 	return (
-		<svg {...frame}>
+		<svg {...PICTURE}>
 			<rect width="160" height="90" fill="#eef0ea" /><rect x="60" y="68" width="50" height="30" fill="#bfe6b4" />
 			<path d={RIVER} fill="none" stroke="#9adcfb" strokeWidth="13" />
 			<path d={ROADS} fill="none" stroke="#b4bccb" strokeWidth="9" /><path d={ROADS} fill="none" stroke="#fff" strokeWidth="6" />

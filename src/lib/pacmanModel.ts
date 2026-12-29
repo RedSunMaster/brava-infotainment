@@ -36,6 +36,8 @@ export interface PuckModel {
 	bounds?: THREE.Box3;
 	/** It never moves by itself, so there is nothing to draw again while the car is parked. */
 	still?: boolean;
+	/** How much fog (0 to 1) lies over it: it shows itself as a ghost in an outline. Without this, all of it just fades. */
+	fog?: (over: number) => void;
 	dispose: () => void;
 }
 
