@@ -31,6 +31,7 @@
 			<button id="pair-button" class="primary" disabled>Pair with car</button>
 		</form>
 		<footer>
+			<button id="see-model" type="button">See the car in 3D</button>
 			<button class="install" type="button" hidden>Install app</button>
 			<p class="ios-hint" hidden>To install: tap Share, then Add to Home Screen.</p>
 		</footer>
@@ -141,6 +142,11 @@
 			<header><svg id="car-title-dots"></svg></header>
 		</section>
 
+		<section id="model-view" hidden>
+			<p id="model-note" class="muted" role="status" hidden></p>
+			<button id="model-retry" type="button" hidden>Try again</button>
+		</section>
+
 		<section id="settings-view" class="page" hidden>
 			<header><svg id="settings-title"></svg></header>
 			<article>
@@ -170,6 +176,7 @@
 			<button data-tab="home" data-icon="home" aria-current="page">Home</button>
 			<button data-tab="trips" data-icon="trips">Trips</button>
 			<button data-tab="car" data-icon="car">Car</button>
+			<button data-tab="model" data-icon="model">3D</button>
 			<button data-tab="settings" data-icon="settings">Settings</button>
 		</nav>
 	</main>

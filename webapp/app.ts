@@ -27,6 +27,7 @@ import { placeManager } from "./places";
 import { exportNote, logTrips, RANGES, rangeOf, tripCsv, type LogTrip, type Range } from "./export";
 import { fuelPerKm } from "../src/lib/logbook";
 import { watchDrive } from "./watch";
+import { carModel } from "./model";
 
 const KEY = "brava-pairing-code";
 const RECENT = "brava-recent";
@@ -383,8 +384,10 @@ $("send").addEventListener("click", async () => {
 	button.textContent = "Send to car";
 });
 
-type Tab = "home" | "trips" | "car" | "settings";
+type Tab = "home" | "trips" | "car" | "model" | "settings";
 let tab: Tab = "home";
+const model = carModel($("model-view"), $("model-note"), $("model-retry"));
+$("model-retry").addEventListener("click", () => void model.open());
 let stats: { stats: CarStats | null; updated: number | null } | null = null;
 let statsFailed = false;
 let statsKept = false;
@@ -626,6 +629,8 @@ async function loadStats() {
 
 function show(next: Tab) {
 	if (next !== "trips") openTrip = null;
+	if (next === "model") void model.open();
+	else if (tab === "model") model.close();
 	tab = next;
 	for (const button of document.querySelectorAll<HTMLButtonElement>("nav button")) {
 		const name = button.dataset.tab as Tab;
@@ -633,6 +638,7 @@ function show(next: Tab) {
 		if (name === next) button.setAttribute("aria-current", "page");
 		else button.removeAttribute("aria-current");
 	}
+	if (!code) { visit(next === "model"); return; }
 	if (next === "trips") drawTrips();
 	void loadStats();
 	if (next === "home") { void loadPlaces(); void saver.load(); }
@@ -678,8 +684,22 @@ async function pairingEnded() {
 	location.reload();
 }
 
+/** The 3D car is there for anyone. With no car paired, it and the way back to the pairing screen are the only tabs. */
+function visit(open: boolean) {
+	$("pair").hidden = open;
+	$("main").hidden = !open;
+	$("main").classList.toggle("visiting", open);
+}
+$("see-model").addEventListener("click", () => show("model"));
+
 function start() {
-	if (!code) { $("pair").hidden = false; return; }
+	const sync = backStack(window, depth, back);
+	new MutationObserver(sync).observe($("main"), { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
+	if (code) startPaired();
+	else $("pair").hidden = false;
+}
+
+function startPaired() {
 	$("pair").hidden = true;
 	$("main").hidden = false;
 	sent = sendTracker(api, () => !!(stats?.stats as { offersOnTrip?: boolean } | null | undefined)?.offersOnTrip);
@@ -696,8 +716,6 @@ function start() {
 	void loadStats();
 	// Opened with no signal: the map and everything else catch up when it returns.
 	window.addEventListener("online", () => { void loadMap(); void loadStats(); void loadPlaces(); });
-	const sync = backStack(window, depth, back);
-	new MutationObserver(sync).observe($("main"), { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
 }
 
 /** How many things are open over the home screen, each of which Back closes in turn. */
@@ -765,7 +783,7 @@ else {
 		localStorage.setItem(KEY, code);
 		localStorage.removeItem(ENDED_KEY);
 		if (another) location.reload();
-		else start();
+		else startPaired();
 	});
 	start();
 }

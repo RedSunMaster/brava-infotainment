@@ -30,6 +30,7 @@ strong { display: block; }
 [data-icon="car"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 16v-4l2-5h12l2 5v4zM4 12h16M7 16v3M17 16v3'/%3E%3C/svg%3E"); }
 [data-icon="trips"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 19h9a3.5 3.5 0 000-7H7a3.5 3.5 0 010-7h9'/%3E%3C/svg%3E"); }
 [data-icon="home"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5'/%3E%3C/svg%3E"); }
+[data-icon="model"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9'/%3E%3C/svg%3E"); }
 [data-icon="settings"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h9M19 7h1M4 17h1M11 17h9M16 4v6M8 14v6'/%3E%3C/svg%3E"); }
 .close { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
 button.icon { flex: none; width: 48px; padding: 0; }
@@ -47,7 +48,7 @@ button.icon { flex: none; width: 48px; padding: 0; }
 #pair-error { margin: 0; color: var(--bad); }
 #pair-error:empty { display: none; }
 #pair-button { min-height: 56px; }
-#pair footer { margin-top: auto; display: grid; text-align: center; color: var(--muted); }
+#pair footer { margin-top: auto; display: grid; gap: 8px; text-align: center; color: var(--muted); }
 
 /*
  * Pinned to the visible screen, so the page itself never scrolls: a phone that scrolls it to show the search box over the
@@ -108,8 +109,15 @@ body:has(#main:not([hidden])), body:has(#watch:not([hidden])) { overflow: hidden
 .page .wide { width: 100%; margin-bottom: 12px; }
 #unpair-confirm button { margin-right: 8px; }
 
-nav { display: grid; grid-template-columns: repeat(4, 1fr); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+/* The 3D car's own page, down to the tab bar. It cannot see the phone's rounded corners and clock from inside its frame. */
+#model-view { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding-top: env(safe-area-inset-top); }
+#model-view iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+#model-note { margin: 0 24px; text-align: center; }
+
+nav { display: grid; grid-template-columns: repeat(5, 1fr); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
 nav button { min-height: 56px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; }
+.visiting nav { grid-template-columns: repeat(2, 1fr); }
+.visiting nav button:not([data-tab="home"], [data-tab="model"]) { display: none; }
 nav button[aria-current="page"] { color: var(--primary); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }

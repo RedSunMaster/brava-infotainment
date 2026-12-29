@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { handle } from "./worker.mjs";
 import { sweep } from "./notices.mjs";
 
-const TYPES = { html: "text/html", js: "text/javascript", svg: "image/svg+xml", webmanifest: "application/manifest+json", glb: "model/gltf-binary", jpg: "image/jpeg", png: "image/png" };
+const TYPES = { html: "text/html", js: "text/javascript", svg: "image/svg+xml", webmanifest: "application/manifest+json", glb: "model/gltf-binary", css: "text/css", json: "application/json", webp: "image/webp", woff2: "font/woff2", jpg: "image/jpeg", png: "image/png" };
 
 /** The part of Cloudflare's D1 interface the worker uses. */
 export function memoryDb() {
@@ -36,9 +36,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 	setInterval(() => void sweep(env, Date.now()).catch(console.warn), 60000).unref();
 	createServer(async (req, res) => {
 		// The phone web app, if it has been built (Cloudflare serves these itself when deployed).
-		const name = new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
+		const name = new URL(req.url, "http://localhost").pathname.slice(1).replace(/(^|\/)$/, "$1index.html");
 		const file = new URL(`./public/${name}`, import.meta.url);
-		if (req.method === "GET" && /^[\w.-]+$/.test(name) && existsSync(file)) {
+		if (req.method === "GET" && /^[\w-][\w.-]*(\/[\w-][\w.-]*)*$/.test(name) && existsSync(file)) {
 			res.writeHead(200, { "content-type": TYPES[name.split(".").pop()] ?? "application/octet-stream" });
 			res.end(readFileSync(file));
 			return;
