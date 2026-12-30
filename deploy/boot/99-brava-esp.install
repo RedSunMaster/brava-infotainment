@@ -1,5 +1,8 @@
 #!/bin/sh
-# kernel-install plugin: a new kernel also goes to the EFI partition, where the car starts from.
-[ "$1" = add ] || exit 0
-/usr/local/bin/brava-esp-sync || true
+# kernel-install plugin, after the boot image has been made: a new kernel is tried at the next start (brava-boot-slots). When one is removed,
+# the newest of the others is looked at: it is nearly always the one that is started already, and then nothing happens.
+case "$1" in
+	add) /usr/local/bin/brava-boot-slots try "$2" ;;
+	remove) /usr/local/bin/brava-boot-slots try ;;
+esac
 exit 0

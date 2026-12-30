@@ -27,9 +27,28 @@ function load(path, stubs = {}, cache = new Map()) {
 
 const { byPreset, hideable, offlineBasemap, scaled } = load("lib/offlineStyle");
 const { tileAddress } = load("lib/offlineMaps");
-const { wantOffline, networkFailure, rootStyle, basemapFailed } = load("lib/mapSource", { "./mapStyle": { MAP_STYLE: "mapbox://styles/mapbox/standard", applyTerrain() {} } });
+const { wantOffline, networkFailure, rootStyle, basemapFailed, basemapTileUnder, mapDrawn } = load("lib/mapSource", { "./mapStyle": { MAP_STYLE: "mapbox://styles/mapbox/standard", applyTerrain() {} } });
 const pending = load("lib/explorePending", { "./exploration": load("lib/exploration") });
 const spec = require("mapbox-gl/dist/style-spec/index.cjs");
+
+test("the map counts as there once a piece of the basemap under the middle of the screen has come", () => {
+	const point = { x: 0.3, y: 0.4 };
+	const tile = (z, x = Math.floor(0.3 * 2 ** z), y = Math.floor(0.4 * 2 ** z)) => ({ tileID: { canonical: { z, x, y } } });
+	const basemap = { scope: "basemap" };
+	assert.equal(basemapTileUnder({ tile: tile(14), style: basemap }, point), true);
+	assert.equal(basemapTileUnder({ tile: tile(14, 1, 1), style: basemap }, point), false, "somewhere else");
+	assert.equal(basemapTileUnder({ tile: tile(14), style: { scope: "" } }, point), false, "traffic, hills or clouds");
+	assert.equal(basemapTileUnder({ tile: tile(2), style: basemap }, point), false, "from far out");
+	assert.equal(basemapTileUnder({ tile: tile(14), style: basemap, sourceDataType: "error" }, point), false, "failed");
+	assert.equal(basemapTileUnder({ style: basemap }, point), false);
+});
+
+test("a map of one colour is not drawn yet", () => {
+	const canvas = pixel => ({ width: 100, height: 200, getContext: () => ({ getParameter: () => "own", bindFramebuffer() {}, readPixels: (x, y, w, h, format, type, row) => { for (let i = 0; i < w; i++) row.set([pixel(i, y), 20, 40, 255], i * 4); } }) });
+	assert.equal(mapDrawn(canvas(() => 30)), false);
+	assert.equal(mapDrawn(canvas((x, y) => y > 100 ? x : 30)), false, "only the far half");
+	assert.equal(mapDrawn(canvas(x => x)), true);
+});
 
 test("tile addresses are read from bravamap://tiles/z/x/y.mvt and nothing else", () => {
 	assert.deepEqual(tileAddress("tiles", "/14/16247/10203.mvt"), [14, 16247, 10203]);

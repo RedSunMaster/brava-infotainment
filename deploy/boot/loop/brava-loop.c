@@ -38,6 +38,7 @@
 #define OLD_APP_S 9.0
 #define GIVE_UP_S 45.0
 #define PANEL_S 12.0
+#define INTRO_S 1.5
 #define BEGAN "/run/brava-loop-began" /* when the loop began, in seconds since the computer started */
 #define UP "/run/user/1000/brava-loop-up"
 #define BACK 0xff0a0705u
@@ -51,6 +52,7 @@ static struct wl_surface *surface;
 static struct buffer buffers[3];
 static uint32_t width, height;
 static bool configured, closed, waiting, shown;
+static int64_t last = -1; /* the picture sent last */
 static char up[256], opened[256], ready[256];
 
 static const uint32_t *held, **frames;
@@ -146,6 +148,9 @@ static void on_frame(void *data, struct wl_callback *cb, uint32_t t) {
 		shown = true;
 		int fd = open(up, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
 		if (fd >= 0) close(fd);
+		/* Until this file was there Plymouth's picture was sent instead of sway's (keep-panel-on.c). Once more, also if the loop is at rest:
+		 * Plymouth is ended in a moment, and its picture must be off the panel by then. */
+		last = -1;
 	}
 }
 static const struct wl_callback_listener frame_listener = { on_frame };
@@ -167,6 +172,14 @@ static void on_global(void *data, struct wl_registry *r, uint32_t name, const ch
 static void on_gone(void *data, struct wl_registry *r, uint32_t name) { (void)data; (void)r; (void)name; }
 static const struct wl_registry_listener registry_listener = { on_global, on_gone };
 
+/* The panel is sent a compressed copy of the picture, which is only made again when the driver knows of a change. This says that somebody is
+ * drawing in it: no copy from here on, until sway sends its first picture. (Plymouth's own drawing takes it back, so not before that ends.) */
+static uint32_t drawn_in;
+static void say_drawing(int card) {
+	struct drm_i915_gem_set_domain d = { .handle = drawn_in, .read_domains = I915_GEM_DOMAIN_WC, .write_domain = I915_GEM_DOMAIN_WC };
+	ioctl(card, DRM_IOCTL_I915_GEM_SET_DOMAIN, &d);
+}
+
 /* The picture Plymouth left on the panel, mapped to draw in; NULL if it is not one that can be drawn in just like that. The panel is mounted
  * on its side: its picture is pic_h wide and pic_w high. */
 static uint32_t *panel_picture(int card, uint32_t *stride, uint32_t *crtc, uint32_t *fb) {
@@ -183,10 +196,7 @@ static uint32_t *panel_picture(int card, uint32_t *stride, uint32_t *crtc, uint3
 		if (ioctl(card, DRM_IOCTL_MODE_MAP_DUMB, &m)) continue;
 		void *px = mmap(NULL, (size_t)f.pitches[0] * f.height, PROT_READ | PROT_WRITE, MAP_SHARED, card, (off_t)m.offset);
 		if (px == MAP_FAILED) continue;
-		/* The panel is sent a compressed copy of the picture, which is only made again when the driver knows of a change. This says that
-		 * somebody is drawing in it: no copy from here on, until sway sends its first picture. */
-		struct drm_i915_gem_set_domain d = { .handle = f.handles[0], .read_domains = I915_GEM_DOMAIN_WC, .write_domain = I915_GEM_DOMAIN_WC };
-		ioctl(card, DRM_IOCTL_I915_GEM_SET_DOMAIN, &d);
+		drawn_in = f.handles[0];
 		*stride = f.pitches[0] / 4; *crtc = c.crtc_id; *fb = c.fb_id;
 		return px;
 	}
@@ -210,27 +220,44 @@ static void copy_lines(uint32_t *px, uint32_t stride) {
 	}
 }
 
+/* Whether the panel shows the held picture, on which Plymouth's intro ends: a few thousand of its pixels are compared. Plymouth's pictures
+ * have fewer colours, so they are never quite the same. */
+static bool at_rest(const uint32_t *px, uint32_t stride) {
+	uint64_t off = 0, n = 0;
+	for (uint32_t from = 0; from < pic_w * rows; from += 397) {
+		if (held[from] == BACK) continue;
+		uint32_t is = px[(size_t)(from % pic_w) * stride + pic_h - 1 - top - from / pic_w], want = held[from];
+		for (int c = 0; c < 24; c += 8) off += (uint64_t)abs((int)(is >> c & 255) - (int)(want >> c & 255));
+		n += 3;
+	}
+	return n && off * 10 < n * 3; /* the last few pictures: under 0.2 a colour; the one half a second before: 0.9 */
+}
+
 static int panel(const char *path) {
 	bool good = load(path);
 	/* Opened while Plymouth still owns the display: whoever opens it when nobody does becomes its owner, and sway could not start. */
 	int card = open("/dev/dri/card1", O_RDWR | O_CLOEXEC);
 	if (card < 0) card = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
 	unlink(BEGAN);
+	uint32_t stride = 0, crtc = 0, fb = 0, *px = good && card >= 0 ? panel_picture(card, &stride, &crtc, &fb) : NULL;
+	/* The intro is played to its end, should the computer ever be quicker than that. */
+	for (double t = now(); px && now() - t < INTRO_S && !at_rest(px, stride); ) usleep(15000);
 	pid_t stop = fork();
 	if (!stop) { execl("/usr/bin/plymouth", "plymouth", "deactivate", (char *)NULL); _exit(127); }
 	if (stop > 0) waitpid(stop, NULL, 0);
 	if (card < 0 || !good) return 0;
+	/* Plymouth was not there after all, and opening it made this its owner. */
 	ioctl(card, DRM_IOCTL_DROP_MASTER, 0);
 	/* sway may start now. */
 	if (fork()) return 0;
 
-	uint32_t stride = 0, crtc = 0, fb = 0, *px = panel_picture(card, &stride, &crtc, &fb);
 	turned = malloc((size_t)pic_w * pic_h * 4);
 	from_x = malloc(pic_w * sizeof *from_x); to_x = calloc(pic_w, sizeof *to_x);
 	if (!px || !turned || !from_x || !to_x) { fprintf(stderr, "brava-loop: the picture on the panel cannot be drawn in\n"); return 0; }
 	for (size_t i = 0; i < (size_t)pic_w * pic_h; i++) turned[i] = BACK;
 	for (uint32_t y = 0; y < pic_w; y++) from_x[y] = pic_h;
 	turn(0, pic_w * rows, held);
+	say_drawing(card);
 	copy_lines(px, stride);
 
 	double began = now();
@@ -251,6 +278,7 @@ static int panel(const char *path) {
 				const uint32_t *p = frames[frame];
 				for (uint32_t runs = *p++; runs--; p += 2 + p[1]) turn(p[0], p[1], p + 2);
 			}
+			say_drawing(card);
 			copy_lines(px, stride);
 			last = frame;
 		}
@@ -294,7 +322,6 @@ int main(int argc, char **argv) {
 	if (closed || !configured || !make_buffers()) return 1;
 
 	double began = now(), loop = loop_began(), checked = 0, ready_at = 0, fade_at = 0;
-	int64_t last = -1;
 	while (!closed) {
 		double t = now();
 		if (!fade_at && t - checked > 0.05) {

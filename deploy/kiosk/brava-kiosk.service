@@ -33,5 +33,7 @@ Environment=LIBSEAT_BACKEND=logind
 # A bare name: sway has a file capability (cap_sys_nice), and for such programs only the system's own folder is searched.
 Environment=LD_PRELOAD=brava-keep-panel-on.so
 ExecStart=/usr/bin/sway -c /home/brava/.config/sway/brava-kiosk.conf
+# The app dies with sway. A dump of its memory takes a minute, and until then the next copy of it cannot start.
+LimitCORE=0
 Restart=on-failure
 RestartSec=2

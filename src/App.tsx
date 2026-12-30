@@ -440,8 +440,6 @@ export default function App() {
 	const { mapRef, mapLoaded, styleReady, mapShowing } = useMapbox(mapContainer, start);
 	// The car at its last place does not wait for every tile round it: over a slow connection that can take longer than the opening screen.
 	const carReady = mapLoaded || (start.known && styleReady);
-	// With a last place known the map opens there, so it can be shown while its far tiles are still coming.
-	const splashGone = useSplash(mapLoaded || (start.known && mapShowing));
 	// Explore mode: fog of war over everywhere this profile has not driven.
 	const { active: activeProfile, profiles, inService } = useProfiles();
 	// Service mode: an empty profile for the garage, with the distance it is driven logged from real fixes.
@@ -449,6 +447,9 @@ export default function App() {
 	// One game mode at a time. Fog of War was a switch before there were modes, so that switch carries over.
 	const [gameMode, setGameMode] = usePersistentState<GameMode>(GAME_MODE_KEY, initialGameMode((() => { try { return localStorage; } catch { return null; } })()), isGameMode);
 	const fogOn = gameMode === "fog";
+	// With a last place known the map opens there, so it can be shown while its far tiles are still coming. Not under fog or in the
+	// maze: those cover the map, and only go on once it has loaded.
+	const splashGone = useSplash(mapLoaded || (start.known && mapShowing && !fogOn && gameMode !== "pacman"));
 	const [mapLook, setMapLook] = usePersistentState<MapLook>(MAP_LOOK_KEY, "default", isMapLook);
 	// The style on the map, which the car matches.
 	const lookRef = useRef<MapLook>("default");
@@ -648,7 +649,7 @@ export default function App() {
 	);
 	fogPuckRef.current = puckPosition;
 
-	useMapStyle(mapRef, mapLoaded, period, weather, weatherAppearance, () => {
+	useMapStyle(mapRef, mapLoaded || mapShowing, period, weather, weatherAppearance, () => {
 		syncPuck(lastPosRef.current, lastBearingRef.current, lastSpeedRef.current);
 	}, lookRef.current, styleReady);
 	useLookLive(mapRef, lookRef.current, resolveWeather(weatherAppearance, weather).effect.rain?.intensity ?? 0, drives.trips, explore.drivenRoads);

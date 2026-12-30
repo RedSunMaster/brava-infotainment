@@ -1,6 +1,7 @@
 #!/usr/bin/bash
 # Trims the boot image to what the car uses and makes the graphics driver quicker to load. See ../brava.conf.
-check() { return 0; }
+# Only when brava.conf asks for it.
+check() { return 255; }
 depends() { return 0; }
 install() {
     # Never without the image's own folder: the lines below would then hit the running system.

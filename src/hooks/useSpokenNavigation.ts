@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { naturalVoice } from "../lib/naturalVoice";
 import { readAloudStatus, whyNoDirections, whySilent } from "../lib/readAloud";
 import { MUSIC_NETWORK_KEY } from "../lib/phoneSync";
+import { afterOpeningScreen } from "../lib/openingScreen";
 import { onNetwork } from "./usePhoneMusic";
 import { masterVolume, voiceLevels } from "./useMasterVolume";
 import { appScale } from "../lib/masterVolume";
@@ -112,14 +113,14 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 		naturalVoice.reload();
 		// Not while the map loads behind the opening screen: this reads 400 MB and keeps every processor core busy for a second or more.
 		// Anything spoken before then loads it at once.
-		const timer = window.setTimeout(() => naturalVoice.load(), 15_000);
+		const cancel = afterOpeningScreen(() => naturalVoice.load(), 1000, 15_000);
 		// Its files are too big for the phone's data, so they are fetched by themselves only on the Wi-Fi chosen for downloads.
 		const home = window.setInterval(() => {
 			const chosen = localStorage.getItem(MUSIC_NETWORK_KEY) ?? "";
 			if (naturalVoice.status !== "missing" || !chosen) return;
 			void onNetwork(chosen).then((there) => { if (there) naturalVoice.download(); }, (): void => undefined);
 		}, HOME_CHECK_MS);
-		return () => { window.clearTimeout(timer); window.clearInterval(home); };
+		return () => { cancel(); window.clearInterval(home); };
 	}, [engine]);
 
 	// Make the phrases for the next few manoeuvres ahead of time, nearest first, in both the
@@ -149,7 +150,8 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 		readAloudStatus.set(asked ? { text, phase: "preparing" } : null);
 		if (engine === "natural") {
 			naturalVoice.load();
-			if (asked && naturalVoice.status !== "ready") await naturalVoice.settled(WAIT_ASKED_MS);
+			// It may only just have been started. An instruction is given the same time for that as for being made.
+			if (naturalVoice.status !== "ready") await naturalVoice.settled(asked ? WAIT_ASKED_MS : systemVoice() ? WAIT_MS : WAIT_ALONE_MS);
 			if (token !== request.current) return;
 			if (naturalVoice.status === "ready") {
 				let release = (): void => undefined;

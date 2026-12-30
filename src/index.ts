@@ -261,7 +261,7 @@ ipcMain.on("splash-gone", (_event, why: unknown) => {
 		const open = runtimeFile("brava-open");
 		if (open) writeFileSync(open, "");
 	} catch { /* It goes by itself after a while. */ }
-	console.info(`[boot] opening screen fading (${why === "map" ? "map ready" : "deadline"}) ${Math.round(process.uptime() * 1000)} ms after the app started`);
+	console.info(`[boot] opening screen fading (${why === "map" ? "map ready" : why === "fault" ? "fault" : "deadline"}) ${Math.round(process.uptime() * 1000)} ms after the app started`);
 });
 
 // ── Spotify refresh token ─────────────────────────────────────────────────────

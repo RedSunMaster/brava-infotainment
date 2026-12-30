@@ -7,13 +7,15 @@ import { applyClouds, applyDetail, LOOK_EVENT, NIGHT_MAX_ZOOM, applyNight, apply
 import cloudsUrl from "../../public/textures/earth-clouds.webp";
 import lightsUrl from "../../public/textures/city-lights.webp";
 import { useThemeMode } from "../ThemeContext";
-import { MAP_SOURCE_EVENT, MapSourceSwitcher, offlineMapReady, offlineMapShown, readMapSourceSetting, rootStyle } from "../lib/mapSource";
+import { basemapTileUnder, type BasemapTileEvent, mapDrawn, MAP_SOURCE_EVENT, MapSourceSwitcher, offlineMapReady, offlineMapShown, readMapSourceSetting, rootStyle } from "../lib/mapSource";
 import { offlineBasemap } from "../lib/offlineStyle";
 
 /** How long after the style is in the rest of the app waits for the first view to be complete. */
 const MAX_LOAD_MS = 15_000;
-/** How long the opening screen stays after the map's style is in, so the first tiles are there when it goes. */
+/** How long the opening screen stays at least after the map's style is in, so the tiles round the car are there when it goes. */
 const SETTLE_MS = 1200;
+/** How long to look for the map in the picture once its data is there. Out in the country there may be next to nothing to see. */
+const MAX_DRAW_MS = 2500;
 
 export function useMapbox(container: React.RefObject<HTMLDivElement | null>, start: Start) {
 	const startRef = useRef(start);
@@ -21,7 +23,7 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 	const initialPeriod = useRef(period);
 	const mapRef = useRef<mapboxgl.Map | null>(null);
 	const [mapLoaded, setMapLoaded] = useState(false);
-	/** The style is in and the first tiles have had a moment to arrive: enough to open on, well before everything has loaded. */
+	/** The map under the middle of the screen is there and the tiles round it have had a moment: enough to open on, well before everything has loaded. */
 	const [mapShowing, setMapShowing] = useState(false);
 	// Mapbox has started, though the basemap may still be on its way (or never come): enough to show the car.
 	const [styleReady, setStyleReady] = useState(false);
@@ -48,6 +50,25 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 		mapRef.current.once("styledata", () => setStyleReady(true));
 		let loadLimit: number | undefined;
 		let settle: number | undefined;
+		// Set once a piece of the basemap itself (not traffic, hills or clouds) that lies under the middle of the screen has arrived.
+		let middleThere = false;
+		const onTile = (event: unknown) => {
+			if (!basemapTileUnder(event as BasemapTileEvent, mapboxgl.MercatorCoordinate.fromLngLat(mapRef.current!.getCenter()))) return;
+			middleThere = true;
+			mapRef.current!.off("sourcedata", onTile);
+		};
+		// The data is there up to a second before the graphics chip has drawn anything from it, so the picture itself is looked at.
+		let drawn = false, lookedAt = 0, lookingSince = 0;
+		const onRender = () => {
+			const now = performance.now();
+			if (!(middleThere || offlineMapShown()) || now - lookedAt < 100) return;
+			lookedAt = now;
+			lookingSince ||= now;
+			drawn = now - lookingSince > MAX_DRAW_MS || mapDrawn(mapRef.current!.getCanvas());
+			if (drawn) mapRef.current!.off("render", onRender);
+		};
+		mapRef.current.on("render", onRender);
+		mapRef.current.on("sourcedata", onTile);
 		mapRef.current.on("style.load", () => {
 			// Hills come from Mapbox. With no signal the Standard style may have failed to load, and Mapbox then refuses terrain
 			// (the switcher puts it back once Mapbox is reachable).
@@ -60,12 +81,12 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 			// "load" waits for every tile in view. Following a moving car over a slow connection there is always another one, so do not wait
 			// for ever. Last in here: with no basemap the calls above throw, and then the rest of the app has no map to work on yet.
 			loadLimit ??= window.setTimeout(() => setMapLoaded(true), MAX_LOAD_MS);
-			// Only with something to see: before the car has a network this runs without the basemap, and then "load" or the opening screen's
-			// own deadline decides.
+			// Only with something to see: without a network, or with a slow one, "load" or the opening screen's own deadline decides.
 			const showing = () => {
-				let there = offlineMapShown();
-				try { there ||= map.getConfigProperty("basemap", "lightPreset") != null; } catch { /* No basemap yet. */ }
-				if (there) setMapShowing(true); else settle = window.setTimeout(showing, 250);
+				if (drawn) { setMapShowing(true); return; }
+				settle = window.setTimeout(showing, 100);
+				// A map at rest draws nothing by itself.
+				map.triggerRepaint();
 			};
 			settle ??= window.setTimeout(showing, SETTLE_MS);
 		});

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ipcRenderer } from "electron";
 import { createProfile, deleteProfile, enterService, exitService, profilesBackup, restoreLostProfiles, restoreService, type ServiceBackup, SERVICE_PROFILE, switchProfile, updateProfile, type Profile, type ProfileState } from "../lib/profiles";
+import { endOpeningScreen } from "../lib/openingScreen";
 import { readVisit, SERVICE_LAST_KEY, type ServiceVisit } from "../lib/serviceMode";
 
 interface ProfileContextValue {
@@ -56,7 +57,7 @@ export function ProfileProvider({ children }: { children: React.ReactNode }) {
 		}
 	});
 	// The opening picture would otherwise stay over this for good: the app that takes it away is not started.
-	useEffect(() => { if (!initial) document.getElementById("splash")?.remove(); }, [initial]);
+	useEffect(() => { if (!initial) endOpeningScreen("fault"); }, [initial]);
 	if (!initial) return <main style={{ background: "#111", color: "white", padding: 48, fontSize: 26 }}>
 		<p>Could not check service mode. Driver profiles are locked until storage is available.</p>
 		<button style={{ fontSize: 26, padding: 24 }} onClick={() => window.location.reload()}>Try again</button>

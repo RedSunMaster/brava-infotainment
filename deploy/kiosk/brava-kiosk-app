@@ -28,8 +28,14 @@ go_back() {
 i=0
 while [ ! -S "${XDG_RUNTIME_DIR:-/run/user/1000}/bus" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
 
+# This is not ended together with sway. Without a screen the app cannot run, and a restarted sway starts this again.
+sway="$PPID"
+[ "$(cat "/proc/$sway/comm" 2>/dev/null)" = sway ] || sway=
+leave_without_sway() { [ -z "$sway" ] || kill -0 "$sway" 2>/dev/null || exit 0; }
+
 quick=0
 while true; do
+	leave_without_sway
 	whole "$LIVE" || go_back
 	build="$(readlink -f "$LIVE")"
 	begun="$(uptime_s)"
@@ -47,6 +53,7 @@ while true; do
 	done
 	wait "$app"
 	code=$?
+	leave_without_sway
 	if [ "$code" -ne 0 ] && [ $(($(uptime_s) - begun)) -lt 10 ]; then quick=$((quick + 1)); else quick=0; fi
 	if [ -n "$hung" ] || [ "$quick" -ge 3 ]; then go_back; quick=0; fi
 	sleep 1

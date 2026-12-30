@@ -4,19 +4,31 @@ import test from "node:test";
 import ts from "typescript";
 const source = readFileSync(new URL("../src/hooks/useSplash.ts", import.meta.url), "utf8");
 const js = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+const helper = ts.transpileModule(readFileSync(new URL("../src/lib/openingScreen.ts", import.meta.url), "utf8"), {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText;
+/** The shared part (src/lib/openingScreen.ts) with a pretend page and main process. */
+const opening = ({document = {getElementById: () => null}, window, sent = [], onTop = false}) => {
+ const module = {exports: {}};
+ const electron = {ipcRenderer: {sendSync: () => onTop, send: (...message) => sent.push(message)}};
+ new Function("require", "module", "exports", "window", "document", "requestAnimationFrame", "Event", helper)(() => electron, module, module.exports, window, document, fn => fn(), Event);
+ return module.exports;
+};
 test("splash has a deadline when the map never loads", () => {
  const effects = [];
  const timers = [];
  let gone = false;
- const splash = {querySelector: () => null, classList: {add: () => {}}, remove: () => {}};
+ const sent = [];
+ const splash = {style: {}, querySelector: () => null, classList: {add: () => {}}, remove: () => {}};
  const module = {exports: {}};
- const require = name => name === "react" ? {useEffect: fn => effects.push(fn), useState: () => [false, value => {gone = value;}]} : "loop";
- const window = {matchMedia: () => ({matches: true}), setTimeout: (fn, delay) => {timers.push({fn, delay}); return timers.length;}, clearTimeout: () => {}};
- new Function("require", "module", "exports", "window", "document", "performance", js)(require, module, module.exports, window, {getElementById: () => splash}, {now: () => 0});
+ const require = name => name === "react" ? {useEffect: fn => effects.push(fn), useState: () => [false, value => {gone = value;}]} : name.endsWith("openingScreen") ? opening({document, window, sent, onTop: true}) : "loop";
+ const document = {getElementById: () => splash};
+ const window = {dispatchEvent: () => {}, matchMedia: () => ({matches: true}), setTimeout: (fn, delay) => {timers.push({fn, delay}); return timers.length;}, clearTimeout: () => {}};
+ new Function("require", "module", "exports", "window", "document", "performance", js)(require, module, module.exports, window, document, {now: () => 0});
  module.exports.useSplash(false);
  effects[1]();
  assert.equal(timers[0].delay, 8000);
  timers[0].fn();
+ assert.deepEqual(sent, [["splash-gone", "deadline"]], "the boot animation over it is let go as well");
+ assert.equal(splash.style.display, "none");
  assert.equal(gone, false, "still fading: it can hide a countdown and take its taps");
  timers[1].fn();
  assert.equal(gone, true);
@@ -29,7 +41,7 @@ test("the still goes only once the loop has a frame to show, and comes back if t
  const video = {style: {}, setAttribute: () => {}, addEventListener: (name, fn) => {on[name] = fn;}, requestVideoFrameCallback: fn => {frame = fn;}, remove: () => {}, play: () => Promise.resolve(), paused: true, isConnected: true};
  const splash = {querySelector: () => null, appendChild: () => {}, classList: {add: () => {}}, remove: () => {}};
  const module = {exports: {}};
- const require = name => name === "react" ? {useEffect: fn => effects.push(fn), useState: () => [false, () => {}]} : "loop";
+ const require = name => name === "react" ? {useEffect: fn => effects.push(fn), useState: () => [false, () => {}]} : name.endsWith("openingScreen") ? opening({document, window}) : "loop";
  const window = {matchMedia: () => ({matches: false}), setTimeout: () => 1, clearTimeout: () => {}};
  const document = {getElementById: id => id === "splash" ? splash : still, createElement: () => video, addEventListener: () => {}, removeEventListener: () => {}};
  new Function("require", "module", "exports", "window", "document", "performance", js)(require, module, module.exports, window, document, {now: () => 0});
@@ -42,4 +54,29 @@ test("the still goes only once the loop has a frame to show, and comes back if t
  assert.equal(still.style.visibility, "hidden");
  on.error();
  assert.equal(still.style.visibility, "");
+});
+test("a screen shown instead of the app lets the boot animation go too", () => {
+ const sent = [];
+ let removed = false;
+ opening({document: {getElementById: () => ({remove: () => {removed = true;}})}, window: {dispatchEvent: () => {}}, sent}).endOpeningScreen("fault");
+ assert.equal(removed, true);
+ assert.deepEqual(sent, [["splash-gone", "fault"]]);
+ for (const file of ["components/ScreenErrorBoundary.tsx", "contexts/ProfileContext.tsx"]) assert.match(readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8"), /endOpeningScreen\("fault"\)/);
+});
+test("what waits for the opening screen runs shortly after it, or at its limit", () => {
+ const run = there => {
+  const timers = new Map();
+  let id = 0, gone;
+  const window = {setTimeout: (fn, delay) => {timers.set(++id, delay); return id;}, clearTimeout: timer => timers.delete(timer), addEventListener: (name, fn) => {gone = fn;}, removeEventListener: () => {}, dispatchEvent: () => gone()};
+  const page = opening({document: {getElementById: () => there ? {remove: () => {}} : null}, window});
+  const cancel = page.afterOpeningScreen(() => {}, 1000, 15000);
+  return {timers, page, cancel};
+ };
+ const {timers, page, cancel} = run(true);
+ assert.deepEqual([...timers.values()], [15000]);
+ page.removeOpeningScreen();
+ assert.deepEqual([...timers.values()], [1000]);
+ cancel();
+ assert.equal(timers.size, 0);
+ assert.deepEqual([...run(false).timers.values()], [1000], "already gone, as after a change of driver");
 });

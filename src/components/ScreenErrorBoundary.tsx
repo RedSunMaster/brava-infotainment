@@ -1,5 +1,6 @@
 import React from "react";
 import { ipcRenderer } from "electron";
+import { endOpeningScreen } from "../lib/openingScreen";
 import { RELOAD_AFTER_MS, recentReloads } from "../lib/screenRecovery";
 
 const RELOADS_KEY = "screen-reloads";
@@ -18,7 +19,7 @@ export default class ScreenErrorBoundary extends React.Component<{ children: Rea
 	componentDidCatch(error: unknown, info: React.ErrorInfo) {
 		ipcRenderer.send("screen:fault", `${error instanceof Error ? error.stack ?? error.message : String(error)}\n${info.componentStack ?? ""}`);
 		// The opening picture lies over everything, and what takes it away is gone with the app.
-		document.getElementById("splash")?.remove();
+		endOpeningScreen("fault");
 		const now = Date.now();
 		// Without a note of the reload it could go round for ever, so then it is left to the button.
 		try {

@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the kernel and boot image that this start was made with, once the app is up
+# A new one is only tried once (deploy/boot/brava-boot-slots); without this the next start is the old one again.
+After=brava-kiosk.service
+ConditionPathExists=/usr/local/bin/brava-boot-slots
+
+[Service]
+Type=exec
+Nice=10
+ExecStart=/bin/sh -c 'i=0; while [ ! -e /run/user/1000/brava-ready ]; do i=$((i + 1)); [ "$i" -lt 90 ] || exit 0; sleep 2; done; sleep 5; exec /usr/local/bin/brava-boot-slots good'

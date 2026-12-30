@@ -1,6 +1,6 @@
 /* The first of our own code to run when the car is switched on: paints the screen the animation's dark ground (#0a0705), which takes the Intel
- * logo off it about four seconds before Linux can, and then starts the kernel with this boot entry's own arguments. If the kernel cannot be
- * loaded it starts the one before it (brava-esp-sync keeps it as .prev). Built by ../install.sh; nothing but the UEFI firmware is used. */
+ * logo off it about four seconds before Linux can, and then starts the kernel with this boot entry's own arguments. Built by ../install.sh; nothing
+ * but the UEFI firmware is used. */
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 typedef void *handle;
 #define EFI __attribute__((ms_abi))
@@ -37,18 +37,29 @@ static guid GOP = { 0x9042a9de, 0x23dc, 0x4a38, { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 
 static guid IMAGE = { 0x5b1b31a1, 0x9562, 0x11d2, { 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 static guid PATH = { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
 
-/* Starts a file on the disk this program came from. Only comes back if that did not work. */
-static u64 start(boot_services *bs, handle self, loaded_image *me, const u16 *file, u32 size) {
-	u8 *disk, *path;
+/* The files' names are UTF-16. */
+static const u16 KERNEL[] = u"vmlinuz.efi";
+
+/* Starts the kernel in this program's own folder. Only comes back if that did not work; the firmware then goes on to the next boot entry. */
+static u64 start(boot_services *bs, handle self, loaded_image *me) {
+	u8 *disk, *path, *own = me->path;
 	loaded_image *it;
 	handle kernel;
-	u64 n = 0, i, e;
+	u64 n = 0, i, e, chars, folder = 0;
+	u16 *name;
+	/* This program's place on its disk: one piece of the kind "file path", 04 04. */
+	if (!own || own[0] != 4 || own[1] != 4) return 1ull << 63 | 14;
+	chars = ((own[2] | own[3] << 8) - 4) / 2;
+	for (i = 0; i < chars; i++) if (((u16 *)(own + 4))[i] == '\\') folder = i + 1;
 	if ((e = bs->protocol(me->device, &PATH, (void **)&disk))) return e;
 	while (disk[n] != 0x7f) n += disk[n + 2] | disk[n + 3] << 8;
+	u64 size = folder * 2 + sizeof KERNEL;
 	if ((e = bs->allocate(2, n + 4 + size + 4, (void **)&path))) return e;
 	for (i = 0; i < n; i++) path[i] = disk[i];
-	path[n] = 4; path[n + 1] = 4; path[n + 2] = (u8)(4 + size); path[n + 3] = 0; /* a file path */
-	for (i = 0; i < size; i++) path[n + 4 + i] = ((const u8 *)file)[i];
+	path[n] = 4; path[n + 1] = 4; path[n + 2] = (u8)(4 + size); path[n + 3] = (u8)((4 + size) >> 8);
+	name = (u16 *)(path + n + 4);
+	for (i = 0; i < folder; i++) name[i] = ((u16 *)(own + 4))[i];
+	for (i = 0; i < sizeof KERNEL / 2; i++) name[folder + i] = KERNEL[i];
 	n += 4 + size;
 	path[n] = 0x7f; path[n + 1] = 0xff; path[n + 2] = 4; path[n + 3] = 0; /* the end */
 	e = bs->load(0, self, path, 0, 0, &kernel);
@@ -60,8 +71,6 @@ static u64 start(boot_services *bs, handle self, loaded_image *me, const u16 *fi
 	return bs->start(kernel, 0, 0);
 }
 
-static const u16 KERNEL[] = u"\\EFI\\brava\\vmlinuz.efi", BEFORE[] = u"\\EFI\\brava\\vmlinuz.efi.prev";
-
 EFI u64 efi_main(handle self, system_table *st) {
 	boot_services *bs = st->boot;
 	loaded_image *me;
@@ -72,6 +81,5 @@ EFI u64 efi_main(handle self, system_table *st) {
 		screen->blt(screen, &ground, 0, 0, 0, 0, 0, screen->mode->info->width, screen->mode->info->height, 0);
 	}
 	if ((e = bs->protocol(self, &IMAGE, (void **)&me))) return e;
-	start(bs, self, me, KERNEL, sizeof KERNEL);
-	return start(bs, self, me, BEFORE, sizeof BEFORE);
+	return start(bs, self, me);
 }

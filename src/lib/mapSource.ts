@@ -89,6 +89,38 @@ export function basemapFailed(event: { style?: { scope?: string; _loaded?: boole
 	return event.style?.scope === "basemap" && event.style._loaded === false;
 }
 
+export interface BasemapTileEvent { tile?: { tileID?: { canonical?: { z: number; x: number; y: number } } }; style?: { scope?: string }; sourceDataType?: string }
+
+/**
+ * Whether a "sourcedata" event says that a piece of Mapbox's own map lying under a point (x and y from 0 to 1 across the world, as Mapbox
+ * has them) has arrived. Traffic, hills and clouds are not the map, and the tiles from far out have next to nothing on them up close.
+ */
+export function basemapTileUnder(event: BasemapTileEvent, point: { x: number; y: number }): boolean {
+	const at = event.tile?.tileID?.canonical;
+	if (!at || at.z < 11 || event.style?.scope !== "basemap" || event.sourceDataType === "error") return false;
+	return Math.floor(point.x * 2 ** at.z) === at.x && Math.floor(point.y * 2 ** at.z) === at.y;
+}
+
+/**
+ * Whether there is a map in the picture and not only its ground colour: many different colours along two lines across it. Only right in the
+ * map's "render" event, since the picture is gone from the drawing buffer afterwards.
+ */
+export function mapDrawn(canvas: HTMLCanvasElement): boolean {
+	const gl = canvas.getContext("webgl2");
+	if (!gl || !canvas.width) return true;
+	const row = new Uint8Array(canvas.width * 4);
+	const before = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+	gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+	const varied = [0.45, 0.65].every((up) => {
+		gl.readPixels(0, Math.round(canvas.height * up), canvas.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+		const colours = new Set<number>();
+		for (let i = 0; i < row.length && colours.size < 12; i += 4) colours.add(row[i] << 16 | row[i + 1] << 8 | row[i + 2]);
+		return colours.size >= 12;
+	});
+	gl.bindFramebuffer(gl.FRAMEBUFFER, before);
+	return varied;
+}
+
 /** Whether Mapbox answers at all (any answer counts: no signal is a failed request). */
 export async function mapboxReachable(timeoutMs = 4000): Promise<boolean> {
 	const reachable = await answers("https://api.mapbox.com/", timeoutMs);

@@ -1,0 +1,142 @@
+#!/bin/bash
+# Which kernel and boot image the car starts, and the way back when a new one does not work. There are two slots on the EFI partition,
+# /EFI/brava and /EFI/brava2, each with a kernel and a boot image. What works is never written over: something new goes into the other slot and
+# is started once (the firmware's BootNext). Only when the app's screen has come up is that slot made the first in the order. If it hangs or
+# crashes, the next start is the old one again, by itself.
+# This computer's firmware spoils every boot entry of the disk except the first in the order and the one started once (they turn into
+# "VenHw(...)"), so there is no use in a second entry to fall back on: the entry of the other slot is made when it is to be started.
+#   brava-boot-slots try [kernel version]   put that kernel (the newest) and its image in the other slot, and start it once at the next start
+#   brava-boot-slots good                   the start that is running works: keep it (brava-boot-good.service, once the app is up)
+#   brava-boot-slots back                   start the other slot at the next start, and keep that if it works
+#   brava-boot-slots                        what there is
+# The power goes with the ignition, so every file is whole on the disk before it is used, and the order changes in one step.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin LC_ALL=C
+# (The BRAVA_ names are for tools/boot-trace/test-boot-slots.sh.)
+BOOT="${BRAVA_BOOT:-/boot}" EFI="${BRAVA_EFI:-/boot/efi}" RUN="${BRAVA_RUN:-/run}" MODULES="${BRAVA_MODULES:-/lib/modules}" LABEL="Brava Kiosk"
+fail() { echo "brava-boot-slots: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+# One at a time.
+exec 9>"$RUN/brava-boot-slots.lock"
+flock -w 120 9 || fail "busy"
+
+running() { sed -n 's/.*initrd=\\EFI\\\([A-Za-z0-9-]*\)\\initramfs\.img.*/\1/p' "${BRAVA_CMDLINE:-/proc/cmdline}"; }
+order() { efibootmgr | sed -n 's/^BootOrder: //p'; }
+# The entries of a slot: numbers of ours that start a file in its folder.
+entries() { efibootmgr | grep -F "$(printf '%s\t' "$LABEL")" | grep -iE "\\\\EFI\\\\$1\\\\[a-z]+\.efi" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*.*/\1/p'; }
+# The slot that is started normally: that of the first entry in the order that is one of ours.
+normal() {
+	local n s
+	for n in $(order | tr ',' ' '); do for s in brava brava2; do
+		! entries "$s" | grep -qx "$n" || { echo "$s"; return; }
+	done; done
+}
+# Puts this entry in front of the rest of the order, in one write.
+in_front() {
+	local rest
+	rest="$(order | tr ',' '\n' | grep -vxF "$1" | paste -sd, || true)"
+	efibootmgr -o "$1${rest:+,$rest}" >/dev/null
+	order | grep -q "^$1" || fail "the order could not be changed: $(order)"
+}
+put() {
+	cp "$1" "$2.new"
+	sync -f "$2.new"
+	cmp "$1" "$2.new"
+	mv -fT "$2.new" "$2"
+	sync -f "$2"
+}
+# What the kernel is told. drm.edid_firmware and i915.vbt_firmware: see make-edid.py and make-vbt.py. The text console only on terminals 2 to 6
+# (Ctrl+Alt+F2...): on the first, the kiosk's, it now and then came up over the animation. After a kernel crash it starts again after 10 s.
+arguments() {
+	echo -n "root=UUID=$(findmnt -no UUID /) ro rootflags=subvol=root rhgb quiet splash loglevel=0 systemd.show_status=false rd.systemd.show_status=false"
+	echo -n " vt.global_cursor_default=0 plymouth.use-simpledrm=0 fbcon=vc:2-6 panic=10 systemd.unit=brava-kiosk.target"
+	[ ! -e /usr/lib/firmware/edid/brava.bin ] || echo -n " drm.edid_firmware=DP-1:edid/brava.bin"
+	[ ! -e /usr/lib/firmware/i915/brava-vbt.bin ] || echo -n " i915.vbt_firmware=i915/brava-vbt.bin"
+	echo -n " initrd=\\EFI\\$1\\initramfs.img"
+}
+
+whole() { [ -s "$EFI/EFI/$1/vmlinuz.efi" ] && [ -s "$EFI/EFI/$1/initramfs.img" ]; }
+# The slot to use when it is not known which one is started: the BIOS has lost our entries, or this is a new disk. Not the running one.
+any() {
+	case "$(running)" in brava) echo brava2 ;; brava2) echo brava ;; *) if [ "$1" = empty ] && whole brava; then echo brava2; else echo brava; fi ;; esac
+}
+
+# <slot> <the one that is started now, if any>: starts that slot once, at the next start.
+once() {
+	local n new loader=vmlinuz.efi disk part
+	[ ! -s "$EFI/EFI/$1/splash.efi" ] || loader=splash.efi
+	# Its entries from before, and those of ours that the firmware has spoiled.
+	for n in $(entries "$1") $(efibootmgr | grep -F "$(printf '%s\tVenHw(' "$LABEL")" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'); do efibootmgr -B -b "$n" >/dev/null; done
+	part="$(findmnt -no SOURCE "$EFI")"
+	disk="/dev/$(lsblk -no PKNAME "$part")"
+	efibootmgr -C -d "$disk" -p "$(cat "/sys/class/block/${part##*/}/partition")" -L "$LABEL" -l "\\EFI\\$1\\$loader" -u "$(arguments "$1")" >/dev/null 2>&1
+	new="$(entries "$1")"
+	[[ "$new" =~ ^[0-9A-Fa-f]{4}$ ]] || fail "the entry was not made"
+	[ -z "$2" ] || [ "$(order | cut -d, -f1)" = "$(entries "$2" | head -1)" ] || in_front "$(entries "$2" | head -1)"
+	sync
+	efibootmgr -n "$new" >/dev/null
+	sync
+}
+
+try() {
+	local K="${1:-}" now other files
+	mountpoint -q "$EFI" || fail "$EFI is not mounted"
+	[ -n "$K" ] || K="$(ls "$BOOT"/vmlinuz-* 2>/dev/null | grep -v rescue | sed 's|.*/vmlinuz-||' | sort -V | tail -1)"
+	[ -s "$BOOT/vmlinuz-$K" ] && [ -s "$BOOT/initramfs-$K.img" ] && [ -d "$MODULES/$K" ] || fail "kernel ${K:-?} has no boot image"
+	now="$(normal)"
+	if [ -n "$now" ] && cmp -s "$BOOT/vmlinuz-$K" "$EFI/EFI/$now/vmlinuz.efi" && cmp -s "$BOOT/initramfs-$K.img" "$EFI/EFI/$now/initramfs.img"; then
+		# Also when an update that was waiting for its trial has been taken back.
+		efibootmgr | grep -q '^BootNext' && efibootmgr -N >/dev/null
+		echo "$K is what is started already"
+		return
+	fi
+	# An image cut short by the power would not start.
+	files="$(lsinitrd "$BOOT/initramfs-$K.img" 2>/dev/null)" || fail "the boot image of $K is damaged"
+	grep -q 'usr/lib/systemd/systemd$' <<<"$files" || fail "the boot image of $K has no systemd"
+	grep -q '/i915\.ko' <<<"$files" || fail "the boot image of $K has no graphics driver"
+
+	case "$now" in brava) other=brava2 ;; brava2) other=brava ;; *) other="$(any empty)" ;; esac
+	# If that is the slot this start was made with, what is in it from now on has not been shown to work by this start.
+	touch "$RUN/brava-refilled-$other"
+	# Not started by anything while it is being filled.
+	! efibootmgr | grep -q '^BootNext' || efibootmgr -N >/dev/null
+	mkdir -p "$EFI/EFI/$other"
+	rm -f "${EFI:?}/EFI/$other/"*.new "${EFI:?}/EFI/$other/"*.prev
+	put "$BOOT/vmlinuz-$K" "$EFI/EFI/$other/vmlinuz.efi"
+	put "$BOOT/initramfs-$K.img" "$EFI/EFI/$other/initramfs.img"
+	if [ -s /usr/local/share/brava/splash.efi ]; then put /usr/local/share/brava/splash.efi "$EFI/EFI/$other/splash.efi"; else rm -f "$EFI/EFI/$other/splash.efi"; fi
+	once "$other" "$now"
+	echo "$K" >"$EFI/EFI/$other/version"
+	sync -f "$EFI/EFI/$other/version"
+	echo "$K is in $other and is tried at the next start${now:+; $now stays the normal one until that has worked}"
+}
+
+good() {
+	local now
+	now="$(running)"
+	[ -n "$now" ] && [ -n "$(entries "$now")" ] || return 0
+	[ "$(order | cut -d, -f1)" != "$(entries "$now" | head -1)" ] || return 0
+	[ ! -e "$RUN/brava-refilled-$now" ] || { echo "$now has been filled again since: that is tried first"; return 0; }
+	in_front "$(entries "$now" | head -1)"
+	echo "$now works and is the normal start from now on"
+}
+
+back() {
+	local now other K
+	now="$(normal)"
+	case "$now" in brava) other=brava2 ;; brava2) other=brava ;; *) other="$(any whole)" ;; esac
+	whole "$other" || fail "there is nothing in the slot $other"
+	# Without its drivers it would start, but have no sound, touch or Wi-Fi.
+	K="$(cat "$EFI/EFI/$other/version" 2>/dev/null || true)"
+	[ -z "$K" ] || [ -d "$MODULES/$K" ] || fail "kernel $K in $other is not installed any more"
+	once "$other" "$now"
+	echo "$other is started next, and is the normal start from then on if it works"
+}
+
+case "${1:-}" in
+	try) try "${2:-}" ;;
+	good) good ;;
+	back) back ;;
+	"") echo "running: $(running)"; echo "normal: $(normal)"; ls -l "$EFI"/EFI/brava "$EFI"/EFI/brava2 2>/dev/null; efibootmgr | cut -c1-110 ;;
+	*) sed -n '2,14p' "$0"; exit 2 ;;
+esac
