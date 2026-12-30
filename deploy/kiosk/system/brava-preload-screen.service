@@ -1,0 +1,11 @@
+[Unit]
+Description=Read the screen's files into memory
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/local/bin/brava-preload screen
+TimeoutStartSec=2

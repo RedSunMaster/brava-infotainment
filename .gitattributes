@@ -1,0 +1,3 @@
+deploy/kiosk/system/* text eol=lf
+deploy/boot/dracut/** text eol=lf
+tools/boot-trace/* text eol=lf

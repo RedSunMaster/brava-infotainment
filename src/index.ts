@@ -110,6 +110,8 @@ const createWindow = (): void => {
 		fullscreen: !previewMode,
 		resizable: true,
 		show: false,
+		// What the window shows until the page is painted: the opening screen's own colour. It is white unless set.
+		backgroundColor: "#0a0705",
 		title: previewMode ? "Brava Infotainment Preview" : "Brava Infotainment",
 		webPreferences: {
 			zoomFactor: previewMode ? preview.zoomFactor : 1,
@@ -240,10 +242,15 @@ ipcMain.on("app-quit", () => app.quit());
 // The early boot splash (deploy/boot) stays up until the app's own opening screen, which looks the same, is on the display; it
 // watches for this file.
 ipcMain.on("splash-shown", () => {
+	console.info(`[boot] opening screen painted ${Math.round(process.uptime() * 1000)} ms after the app started`);
 	try {
 		const dir = process.env.XDG_RUNTIME_DIR;
 		if (dir) writeFileSync(join(dir, "brava-ready"), String(Date.now()));
 	} catch { /* Not on the car computer. */ }
+});
+
+ipcMain.on("splash-gone", (_event, why: unknown) => {
+	console.info(`[boot] opening screen fading (${why === "map" ? "map ready" : "deadline"}) ${Math.round(process.uptime() * 1000)} ms after the app started`);
 });
 
 // ── Spotify refresh token ─────────────────────────────────────────────────────

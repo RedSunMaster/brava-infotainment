@@ -1,0 +1,9 @@
+[Unit]
+Description=End the boot animation once the kiosk has drawn
+After=brava-kiosk.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/brava-splash-release
+TimeoutStartSec=30

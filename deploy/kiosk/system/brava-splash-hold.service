@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the boot animation's picture on the screen while the kiosk starts
+# At the last moment before sway: the animation stands still from here until sway draws.
+After=plymouth-start.service systemd-user-sessions.service systemd-logind.service user@1000.service brava-preload-screen.service
+Before=brava-kiosk.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Lets go of the display without clearing it.
+ExecStart=-/usr/bin/plymouth deactivate
+TimeoutStartSec=5

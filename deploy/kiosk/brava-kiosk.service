@@ -1,7 +1,10 @@
 [Unit]
 Description=Brava kiosk (sway and the app)
-After=systemd-user-sessions.service plymouth-quit.service systemd-logind.service getty@tty1.service
-Wants=dbus.socket systemd-logind.service plymouth-quit.service
+# Only what sway really needs: the user's session bus and folder, and its files in memory. Nothing here may wait for the network.
+# The boot animation is not ended before this starts (that put the firmware's Intel logo back on the screen): it is held by
+# brava-splash-hold.service, and ended by brava-splash-release.service once sway has drawn.
+After=systemd-user-sessions.service systemd-logind.service user@1000.service brava-preload-screen.service brava-splash-hold.service getty@tty1.service
+Wants=dbus.socket systemd-logind.service user@1000.service brava-preload-screen.service brava-splash-hold.service brava-splash-release.service
 # Starting this on a running GNOME car stops GDM first; the normal boot never starts it.
 Conflicts=getty@tty1.service gdm.service
 
@@ -23,6 +26,9 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 Environment=XDG_SESSION_TYPE=wayland
 Environment=XDG_CURRENT_DESKTOP=sway
 Environment=LIBSEAT_BACKEND=logind
+# Keeps the panel on when sway takes over from the boot animation: see system/keep-panel-on.c. Without the file sway starts all the same.
+# A bare name: sway has a file capability (cap_sys_nice), and for such programs only the system's own folder is searched.
+Environment=LD_PRELOAD=brava-keep-panel-on.so
 ExecStart=/usr/bin/sway -c /home/brava/.config/sway/brava-kiosk.conf
 Restart=on-failure
 RestartSec=2

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Ends Plymouth after sway has its own picture up. While nobody else owns the display, ending it any earlier makes the kernel put back
+# what the firmware left there: the Intel logo.
+i=0
+while [ "$i" -lt 100 ]; do
+	pgrep -x swaybg >/dev/null && break
+	i=$((i + 1)); sleep 0.1
+done
+sleep 1
+exec /usr/bin/plymouth quit --retain-splash

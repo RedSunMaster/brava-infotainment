@@ -1,0 +1,12 @@
+[Unit]
+Description=Record what the panel shows while the car starts (test boots only)
+DefaultDependencies=no
+After=sys-kernel-debug.mount sys-kernel-tracing.mount
+Wants=sys-kernel-debug.mount sys-kernel-tracing.mount
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/brava-boot-trace.py
+
+[Install]
+WantedBy=sysinit.target

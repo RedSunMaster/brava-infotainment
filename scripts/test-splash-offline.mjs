@@ -21,3 +21,25 @@ test("splash has a deadline when the map never loads", () => {
  timers[1].fn();
  assert.equal(gone, true);
 });
+test("the still goes only once the loop has a frame to show, and comes back if the loop fails", () => {
+ const effects = [];
+ const on = {};
+ let frame;
+ const still = {style: {}};
+ const video = {style: {}, setAttribute: () => {}, addEventListener: (name, fn) => {on[name] = fn;}, requestVideoFrameCallback: fn => {frame = fn;}, remove: () => {}, play: () => Promise.resolve(), paused: true, isConnected: true};
+ const splash = {querySelector: () => null, appendChild: () => {}, classList: {add: () => {}}, remove: () => {}};
+ const module = {exports: {}};
+ const require = name => name === "react" ? {useEffect: fn => effects.push(fn), useState: () => [false, () => {}]} : "loop";
+ const window = {matchMedia: () => ({matches: false}), setTimeout: () => 1, clearTimeout: () => {}};
+ const document = {getElementById: id => id === "splash" ? splash : still, createElement: () => video, addEventListener: () => {}, removeEventListener: () => {}};
+ new Function("require", "module", "exports", "window", "document", "performance", js)(require, module, module.exports, window, document, {now: () => 0});
+ module.exports.useSplash(false);
+ effects[0]();
+ assert.equal(video.style.opacity, "0");
+ assert.notEqual(still.style.visibility, "hidden");
+ frame();
+ assert.equal(video.style.opacity, "1");
+ assert.equal(still.style.visibility, "hidden");
+ on.error();
+ assert.equal(still.style.visibility, "");
+});

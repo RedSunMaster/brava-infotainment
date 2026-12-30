@@ -110,7 +110,9 @@ export function useSpokenNavigation(steps: GuidanceStep[], distance: number | nu
 		if (engine !== "natural") return;
 		// Which voice is the driver's own choice, and this runs again when the driver changes.
 		naturalVoice.reload();
-		const timer = window.setTimeout(() => naturalVoice.load(), 2000);
+		// Not while the map loads behind the opening screen: this reads 400 MB and keeps every processor core busy for a second or more.
+		// Anything spoken before then loads it at once.
+		const timer = window.setTimeout(() => naturalVoice.load(), 15_000);
 		// Its files are too big for the phone's data, so they are fetched by themselves only on the Wi-Fi chosen for downloads.
 		const home = window.setInterval(() => {
 			const chosen = localStorage.getItem(MUSIC_NETWORK_KEY) ?? "";

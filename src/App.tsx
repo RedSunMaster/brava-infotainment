@@ -437,10 +437,11 @@ export default function App() {
 	const pendingDestRef = useRef<PendingDest | null>(null);
 	const showPreview = (next: PendingDest | null) => { pendingDestRef.current = next; setPendingDest(next); };
 
-	const { mapRef, mapLoaded, styleReady } = useMapbox(mapContainer, start);
+	const { mapRef, mapLoaded, styleReady, mapShowing } = useMapbox(mapContainer, start);
 	// The car at its last place does not wait for every tile round it: over a slow connection that can take longer than the opening screen.
 	const carReady = mapLoaded || (start.known && styleReady);
-	const splashGone = useSplash(mapLoaded);
+	// With a last place known the map opens there, so it can be shown while its far tiles are still coming.
+	const splashGone = useSplash(mapLoaded || (start.known && mapShowing));
 	// Explore mode: fog of war over everywhere this profile has not driven.
 	const { active: activeProfile, profiles, inService } = useProfiles();
 	// Service mode: an empty profile for the garage, with the distance it is driven logged from real fixes.

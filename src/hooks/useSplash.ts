@@ -25,8 +25,18 @@ export function useSplash(ready: boolean): boolean {
 		video.setAttribute("aria-hidden", "true");
 		video.style.opacity = "0";
 		video.src = loopUrl;
-		video.addEventListener("playing", () => { video.style.opacity = "1"; }, { once: true });
-		video.addEventListener("error", () => video.remove(), { once: true });
+		// The video is see-through, so over the still its glow would be added to the same glow underneath and the picture would jump
+		// brighter. The still goes in the same frame as the video's first one appears.
+		video.requestVideoFrameCallback(() => {
+			video.style.opacity = "1";
+			const still = document.getElementById("splash-logo");
+			if (still) still.style.visibility = "hidden";
+		});
+		video.addEventListener("error", () => {
+			video.remove();
+			const still = document.getElementById("splash-logo");
+			if (still) still.style.visibility = "";
+		}, { once: true });
 		splash.appendChild(video);
 		// Chromium will not start a video-only clip while the window is hidden (as it is for a moment at start-up), so try again
 		// whenever the page becomes visible. Until it plays, the identical still underneath is what shows.
@@ -42,6 +52,7 @@ export function useSplash(ready: boolean): boolean {
 		const timers: number[] = [];
 		timers.push(window.setTimeout(() => {
 			splash.classList.add("done");
+			try { require("electron").ipcRenderer.send("splash-gone", ready ? "map" : "deadline"); } catch { /* Not in Electron. */ }
 			timers.push(window.setTimeout(() => { splash.remove(); setGone(true); }, FADE_MS + 100));
 		}, Math.max(0, (ready ? MIN_SPLASH_MS : MAX_SPLASH_MS) - performance.now())));
 		return () => timers.forEach(timer => window.clearTimeout(timer));

@@ -12,6 +12,8 @@ import { offlineBasemap } from "../lib/offlineStyle";
 
 /** How long after the style is in the rest of the app waits for the first view to be complete. */
 const MAX_LOAD_MS = 15_000;
+/** How long the opening screen stays after the map's style is in, so the first tiles are there when it goes. */
+const SETTLE_MS = 1200;
 
 export function useMapbox(container: React.RefObject<HTMLDivElement | null>, start: Start) {
 	const startRef = useRef(start);
@@ -19,6 +21,8 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 	const initialPeriod = useRef(period);
 	const mapRef = useRef<mapboxgl.Map | null>(null);
 	const [mapLoaded, setMapLoaded] = useState(false);
+	/** The style is in and the first tiles have had a moment to arrive: enough to open on, well before everything has loaded. */
+	const [mapShowing, setMapShowing] = useState(false);
 	// Mapbox has started, though the basemap may still be on its way (or never come): enough to show the car.
 	const [styleReady, setStyleReady] = useState(false);
 
@@ -43,6 +47,7 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 		const switcher = new MapSourceSwitcher(mapRef.current, startOffline, config, offlineBasemap);
 		mapRef.current.once("styledata", () => setStyleReady(true));
 		let loadLimit: number | undefined;
+		let settle: number | undefined;
 		mapRef.current.on("style.load", () => {
 			// Hills come from Mapbox. With no signal the Standard style may have failed to load, and Mapbox then refuses terrain
 			// (the switcher puts it back once Mapbox is reachable).
@@ -55,6 +60,14 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 			// "load" waits for every tile in view. Following a moving car over a slow connection there is always another one, so do not wait
 			// for ever. Last in here: with no basemap the calls above throw, and then the rest of the app has no map to work on yet.
 			loadLimit ??= window.setTimeout(() => setMapLoaded(true), MAX_LOAD_MS);
+			// Only with something to see: before the car has a network this runs without the basemap, and then "load" or the opening screen's
+			// own deadline decides.
+			const showing = () => {
+				let there = offlineMapShown();
+				try { there ||= map.getConfigProperty("basemap", "lightPreset") != null; } catch { /* No basemap yet. */ }
+				if (there) setMapShowing(true); else settle = window.setTimeout(showing, 250);
+			};
+			settle ??= window.setTimeout(showing, SETTLE_MS);
 		});
 		// Live: the terminator creeps west a quarter of a degree a minute, so redraw the night side every minute, and straight away when the
 		// screen wakes up or the app comes back to the front (the clock may have jumped).
@@ -89,6 +102,7 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 			switcher.dispose();
 			window.clearInterval(nightTimer);
 			window.clearTimeout(loadLimit);
+			window.clearTimeout(settle);
 			document.removeEventListener("visibilitychange", onVisible);
 			window.removeEventListener("focus", onFocus);
 			window.removeEventListener(LOOK_EVENT, onLook);
@@ -101,5 +115,5 @@ export function useMapbox(container: React.RefObject<HTMLDivElement | null>, sta
 		};
 	}, []);
 
-	return { mapRef, mapLoaded, styleReady };
+	return { mapRef, mapLoaded, styleReady, mapShowing };
 }

@@ -1,0 +1,12 @@
+# A copy of Fedora's unit (systemd 262) without network.target and remote-fs.target in After=, which held the kiosk back until Wi-Fi was
+# set up. The car has only local accounts and disks. A drop-in cannot take an After= away, so this replaces the whole unit.
+[Unit]
+Description=Permit User Sessions
+Documentation=man:systemd-user-sessions.service(8)
+After=nss-user-lookup.target home.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-user-sessions start
+ExecStop=/usr/lib/systemd/systemd-user-sessions stop

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Reads files into memory so that sway and the app start as fast as they do the second time. Never fails the boot.
+case "$1" in
+screen)
+	cat /usr/lib64/libLLVM.so.* /usr/lib64/libgallium-*.so >/dev/null 2>&1 &
+	ldd /usr/bin/sway /usr/bin/swaybg 2>/dev/null | awk '/=> \//{print $3}' | sort -u | xargs cat /usr/bin/sway /usr/bin/swaybg >/dev/null 2>&1
+	wait
+	;;
+app)
+	cd /home/brava/brava-build/out/brava-infotainment-linux-x64 || exit 0
+	cat /home/brava/.local/share/brava/splash.png brava-infotainment icudtl.dat ./*.bin ./*.pak locales/en-GB.pak lib*.so resources/app.asar \
+		/usr/lib64/libgtk-3.so.0 >/dev/null 2>&1
+	;;
+esac
+exit 0

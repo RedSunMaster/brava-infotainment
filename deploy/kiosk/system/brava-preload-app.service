@@ -1,0 +1,15 @@
+[Unit]
+Description=Read the app's files into memory
+DefaultDependencies=no
+RequiresMountsFor=/home
+After=brava-preload-screen.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+# Nothing may be ordered after this one, so it can never hold up the start.
+Type=exec
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+ExecStart=-/usr/local/bin/brava-preload app

@@ -3,6 +3,8 @@
 # which the updater keeps as out/previous, so a bad update cannot leave the car without a screen.
 # The updater keeps the installed copy of this file (~/.local/bin) up to date.
 export ELECTRON_OZONE_PLATFORM_HINT=wayland
+# Chromium starts Vulkan before it draws anything, though the app does not use it, and reads every driver installed. Only the car's own.
+[ -e /usr/share/vulkan/icd.d/intel_icd.x86_64.json ] && export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json
 OUT="${BRAVA_OUT:-/home/brava/brava-build/out}"
 LIVE="$OUT/brava-infotainment-linux-x64"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/brava-update"
