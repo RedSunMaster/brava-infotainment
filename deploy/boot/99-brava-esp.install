@@ -1,0 +1,5 @@
+#!/bin/sh
+# kernel-install plugin: a new kernel also goes to the EFI partition, where the car starts from.
+[ "$1" = add ] || exit 0
+/usr/local/bin/brava-esp-sync || true
+exit 0

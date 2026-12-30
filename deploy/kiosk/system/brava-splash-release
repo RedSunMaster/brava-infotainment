@@ -1,10 +1,10 @@
 #!/bin/sh
-# Ends Plymouth after sway has its own picture up. While nobody else owns the display, ending it any earlier makes the kernel put back
-# what the firmware left there: the Intel logo.
+# Ends Plymouth once brava-loop has its picture on the screen (or after ten seconds without it). Plymouth's last picture is what the panel
+# shows until then: ended any earlier, it would be gone.
 i=0
 while [ "$i" -lt 100 ]; do
-	pgrep -x swaybg >/dev/null && break
+	[ -e /run/user/1000/brava-loop-up ] && break
 	i=$((i + 1)); sleep 0.1
 done
-sleep 1
+sleep 0.5
 exec /usr/bin/plymouth quit --retain-splash

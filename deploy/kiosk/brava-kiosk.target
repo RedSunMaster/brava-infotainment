@@ -2,5 +2,5 @@
 Description=Brava kiosk (used instead of graphical.target)
 Requires=multi-user.target
 After=multi-user.target
-Wants=brava-kiosk.service brava-held-picture.service brava-preload-screen.service brava-preload-app.service
+Wants=brava-kiosk.service brava-preload-screen.service brava-preload-app.service
 AllowIsolate=yes

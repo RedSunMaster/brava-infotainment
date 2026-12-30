@@ -1,9 +1,10 @@
 [Unit]
 Description=Brava kiosk (sway and the app)
-# Only what sway really needs: the user's session bus and folder, and its files in memory. Nothing here may wait for the network.
-# The boot animation is not ended before this starts (that put the firmware's Intel logo back on the screen): it is held by
-# brava-splash-hold.service, and ended by brava-splash-release.service once sway has drawn.
-After=systemd-user-sessions.service systemd-logind.service user@1000.service brava-preload-screen.service brava-splash-hold.service getty@tty1.service
+# Only what sway really needs: the user's folder and the login service. The user's session bus comes up beside it (0.7 s): brava-kiosk-app
+# waits for that. Nothing here may wait for the network.
+# The boot animation is not ended before this starts (that put the firmware's Intel logo back on the screen): brava-splash-hold.service
+# carries it on, and brava-splash-release.service ends it once sway has drawn.
+After=systemd-user-sessions.service systemd-logind.service user-runtime-dir@1000.service brava-preload-screen.service brava-splash-hold.service getty@tty1.service
 Wants=dbus.socket systemd-logind.service user@1000.service brava-preload-screen.service brava-splash-hold.service brava-splash-release.service
 # Starting this on a running GNOME car stops GDM first; the normal boot never starts it.
 Conflicts=getty@tty1.service gdm.service
@@ -24,6 +25,8 @@ UtmpMode=user
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 Environment=XDG_SESSION_TYPE=wayland
+# "light": the login itself does not wait for the user's service manager either (it is started anyway, see Wants).
+Environment=XDG_SESSION_CLASS=user-light
 Environment=XDG_CURRENT_DESKTOP=sway
 Environment=LIBSEAT_BACKEND=logind
 # Keeps the panel on when sway takes over from the boot animation: see system/keep-panel-on.c. Without the file sway starts all the same.

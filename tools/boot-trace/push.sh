@@ -1,4 +1,6 @@
 #!/bin/bash
-# From the PC: copies deploy/kiosk and what it needs to the car and installs it. Does not restart anything.
-cd "$(dirname "$0")/../.." && ssh car 'rm -rf ~/brava-boot-new && mkdir -p ~/brava-boot-new/boot' && scp -qr deploy/kiosk car:brava-boot-new/ && scp -q deploy/boot/held.bgrx.gz car:brava-boot-new/boot/ &&
-	ssh car 'chmod +x ~/brava-boot-new/kiosk/*.sh; ~/brava-boot-new/kiosk/install.sh 2>&1 | grep -v "\[wlr\]\|create backend"'
+# From the PC: copies the boot files to ~/brava-boot-new on the car and installs the kiosk's part. Does not restart anything.
+set -e
+cd "$(dirname "$0")/../../deploy"
+tar cz kiosk boot/loop boot/dracut boot/*.gz boot/*.py boot/*.sh boot/brava-esp-sync boot/99-brava-esp.install boot/efi boot/plymouth/brava.* boot/plymouth/intro-*.png 2>/dev/null |
+	ssh car 'mkdir -p ~/brava-boot-new && tar xzm -C ~/brava-boot-new && chmod +x ~/brava-boot-new/*/*.sh && ~/brava-boot-new/kiosk/install.sh 2>&1 | grep -v "\[wlr\]\|create backend"'

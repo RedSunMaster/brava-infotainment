@@ -249,7 +249,18 @@ ipcMain.on("splash-shown", () => {
 	} catch { /* Not on the car computer. */ }
 });
 
+// On the car the boot animation itself (deploy/boot/loop) lies over the app until the map is ready. It is told here that it can go, and
+// while it is up the app's own opening screen is not needed.
+const runtimeFile = (name: string) => process.env.XDG_RUNTIME_DIR ? join(process.env.XDG_RUNTIME_DIR, name) : undefined;
+ipcMain.on("splash-covered", (event) => {
+	const up = runtimeFile("brava-loop-up");
+	event.returnValue = !!up && existsSync(up);
+});
 ipcMain.on("splash-gone", (_event, why: unknown) => {
+	try {
+		const open = runtimeFile("brava-open");
+		if (open) writeFileSync(open, "");
+	} catch { /* It goes by itself after a while. */ }
 	console.info(`[boot] opening screen fading (${why === "map" ? "map ready" : "deadline"}) ${Math.round(process.uptime() * 1000)} ms after the app started`);
 });
 

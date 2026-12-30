@@ -11,6 +11,6 @@ for _ in $(seq 30); do
 done
 [ -n "${ID:-}" ] && [ "$ID" != "$OLD" ] || { echo "the car did not come back in time" >&2; exit 1; }
 ssh car "for i in \$(seq 30); do sudo grep -q $ID /var/log/brava-boot-trace.txt && break; sleep 1; done
-sudo cat /var/log/brava-boot-trace.txt; systemd-analyze | head -1
-echo \"opening screen painted at \$(date -d @\$(stat -c %.3Y /run/user/1000/brava-ready) +%s.%3N | awk -v b=\$(awk '/btime/{print \$2}' /proc/stat) '{printf \"%.1f\", \$1-b}') s\"
+sudo cat /var/log/brava-boot-trace.txt | awk '\$2 != \"crc\" || \$1 < 10.5'
+systemd-analyze | head -1
 journalctl -b --no-pager -o short-monotonic -u brava-kiosk.service -u brava-splash-hold.service -u user@1000.service | grep -E 'Started|Finished|Starting|Failed' | cut -c1-120"

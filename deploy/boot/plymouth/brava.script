@@ -1,64 +1,60 @@
-# FIAT Brava boot splash: the Matrice animation (amber LED dot-matrix), played once at 24 fps, then held on its last frame for as long as
-# boot takes. The early desktop splash and the app's opening screen open on that same last frame, so the hand-over cannot be seen.
-# Frames come from tools/make-brand.mjs: portrait-0001..0062.png and landscape-0001..0062.png (transparent, full canvas).
-#
-# Only the frame on screen is kept in memory (each is loaded when it is due), so the animation costs one frame's worth of memory, not 62.
-# The screen changes shape during boot (the firmware's framebuffer first, then the real graphics driver takes over), so the layout and
-# the frame set are worked out again whenever the size changes; the animation carries on from where it was.
+# FIAT Brava boot splash: the intro of the Matrice animation (amber LED dot-matrix) at 24 fps, then its last frame, at rest, until sway has
+# drawn. deploy/boot/loop/brava-loop.c opens on that same picture and carries the animation on until the map is ready. Not one pass of the
+# loop in between: Plymouth is stopped in the middle of it, which freezes the picture (and once made Plymouth crash).
+# Frames come from tools/make-boot-frames.py: already turned for the panel, which is mounted on its side, and cut to the part that is lit.
 
 # Same colour as the app's opening screen (#0a0705).
 Window.SetBackgroundTopColor(0.0392, 0.0275, 0.0196);
 Window.SetBackgroundBottomColor(0.0392, 0.0275, 0.0196);
 
-FRAMES = 62;          # the last one is the held end
-TICKS_PER_FRAME = 50 / 24;   # Plymouth calls refresh about 50 times a second; the animation is 24 fps
+INTRO = 62;           # its last frame is the held one
+FPS = 24;
+TICKS_PER_FRAME = 50 / FPS;   # only used until Plymouth has told the time
+LEFT = 382;           # where the cut starts on the 1920 pixels of the whole picture
+WHOLE = 1920;
 
 digits[0] = "0"; digits[1] = "1"; digits[2] = "2"; digits[3] = "3"; digits[4] = "4";
 digits[5] = "5"; digits[6] = "6"; digits[7] = "7"; digits[8] = "8"; digits[9] = "9";
 
-fun frame_name(prefix, n) {
+fun frame_name(n) {
 	tens = Math.Int(n / 10);
-	return prefix + "-00" + digits[tens] + digits[n - tens * 10] + ".png";
+	return "intro-00" + digits[tens] + digits[n - tens * 10] + ".png";
 }
 
 splash = Sprite();
 splash.SetZ(10);
 
 state = [];
-state.width = 0;
-state.height = 0;
-state.prefix = "portrait";
-state.tick = 0;
 state.shown = 0;      # the frame number on screen (0 = none yet)
+state.now = 0;        # seconds since Plymouth started; Plymouth tells it many times a second
+state.start = 0;      # the same, when the first frame was shown
+state.tick = 0;
 
 fun show(n) {
-	source = Image(frame_name(state.prefix, n));
-	# Fit the whole picture inside the screen without changing its shape (native size when the screen is 1080x1920 / 1920x1080).
-	scale = Math.Min(state.width / source.GetWidth(), state.height / source.GetHeight());
-	if (scale == 1) shown = source;
-	else shown = source.Scale(source.GetWidth() * scale, source.GetHeight() * scale);
-	splash.SetImage(shown);
-	splash.SetPosition((state.width - shown.GetWidth()) / 2, (state.height - shown.GetHeight()) / 2, 10);
+	source = Image(frame_name(n));
+	if (!source) return;
+	splash.SetImage(source);
+	splash.SetPosition((Window.GetWidth() - WHOLE) / 2 + LEFT, (Window.GetHeight() - source.GetHeight()) / 2, 10);
 	state.shown = n;
 }
 
-fun refresh() {
-	screen_w = Window.GetWidth();
-	screen_h = Window.GetHeight();
-	changed = 0;
-	if (screen_w != state.width || screen_h != state.height) {
-		state.width = screen_w;
-		state.height = screen_h;
-		# The monitor is mounted on its side; on a landscape screen use the frames already turned a quarter turn clockwise
-		# (Plymouth's runtime Rotate would cut the ends off).
-		if (screen_w > screen_h) state.prefix = "landscape";
-		else state.prefix = "portrait";
-		changed = 1;
-	}
+fun progress(time, part) {
+	state.now = time;
+}
+Plymouth.SetBootProgressFunction(progress);
 
-	n = Math.Min(FRAMES, Math.Int(state.tick / TICKS_PER_FRAME) + 1);
+# By the clock and not by counting calls: when the computer is busy a frame is left out instead of the whole animation running slow.
+fun refresh() {
 	state.tick++;
-	if (changed || n != state.shown) show(n);
+	# The time is not told yet at the first frame: from then on, as if it had been.
+	if (state.start == 0 && state.now > 0) {
+		state.start = state.now;
+		if (state.shown > 1) state.start -= (state.shown - 1) / FPS;
+	}
+	if (state.start > 0) n = Math.Int((state.now - state.start) * FPS) + 1;
+	else n = Math.Int(state.tick / TICKS_PER_FRAME) + 1;
+	if (n > INTRO) n = INTRO;
+	if (n < 1) n = 1;
+	if (n > state.shown) show(n);
 }
 Plymouth.SetRefreshFunction(refresh);
-refresh();

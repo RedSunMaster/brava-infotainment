@@ -1,0 +1,29 @@
+#!/bin/sh
+# Keeps the copy of the kernel and the boot image that the car starts from (on the EFI partition, /EFI/brava) the same as the newest ones in
+# /boot. Runs after every kernel update (99-brava-esp.install) and at the end of install.sh.
+#
+# The car's power can go at any moment, so a file is whole and on the disk before it takes the old one's name, and the one before it is kept
+# as .prev. The partition may not be mounted (it is not waited for at boot), and must then be left alone.
+set -eu
+BOOT="${BRAVA_BOOT:-/boot}"
+EFI="${BRAVA_EFI:-/boot/efi}"
+ESP="$EFI/EFI/brava"
+mountpoint -q "$EFI" || { echo "brava-esp-sync: $EFI is not mounted" >&2; exit 1; }
+K="$(ls "$BOOT"/vmlinuz-* 2>/dev/null | grep -v rescue | sed 's|.*/vmlinuz-||' | sort -V | tail -1)"
+[ -n "$K" ] && [ -s "$BOOT/initramfs-$K.img" ] || { echo "brava-esp-sync: no boot image for ${K:-any kernel} yet"; exit 0; }
+mkdir -p "$ESP"
+# A copy that a power cut left half written is written over: cp starts it again.
+put() {
+	cp "$1" "$2.new"
+	sync -f "$2.new"
+	cmp "$1" "$2.new"
+	mv -fT "$2.new" "$2"
+	sync -f "$ESP"
+}
+for pair in "initramfs-$K.img:initramfs.img" "vmlinuz-$K:vmlinuz.efi"; do
+	from="$BOOT/${pair%%:*}" to="$ESP/${pair##*:}"
+	cmp -s "$from" "$to" && continue
+	[ -s "$to" ] && put "$to" "$to.prev"
+	put "$from" "$to"
+	echo "brava-esp-sync: updated ${pair##*:} -> $K"
+done

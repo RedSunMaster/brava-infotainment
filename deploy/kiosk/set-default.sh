@@ -1,35 +1,41 @@
 #!/bin/bash
-# Makes the kiosk the default boot. GNOME stays available: the existing "Brava Direct" (GNOME, direct) and "Fedora" (GRUB)
-# entries remain behind it in the boot order. Run on the car; needs the direct-boot entry set up and passwordless sudo.
-#
-# Back to GNOME for one boot (over SSH):  sudo efibootmgr -n <Brava Direct number> && sudo reboot
-# Back to GNOME for good:                 sudo efibootmgr -o <Brava Direct number>,<rest>   (or run: set-default.sh --undo)
+# Makes the kiosk what the car starts, with the arguments the boot animation needs. Run on the car after install.sh and ../boot/install.sh.
+# The working entry is only taken away once the new one is in front of it, so a power cut never leaves the car without one.
+#   set-default.sh            make or renew the entry
+#   set-default.sh --undo     take it away: the car then starts the next entry in the order
 set -euo pipefail
 LABEL="Brava Kiosk"
-ARGS="$(sed 's/^BOOT_IMAGE=[^ ]* //' /proc/cmdline | sed 's/ initrd=[^ ]*//; s/ systemd\.unit=[^ ]*//')"
+LOADER='\EFI\brava\vmlinuz.efi'
+[ ! -e /boot/efi/EFI/brava/splash.efi ] || LOADER='\EFI\brava\splash.efi'
 
-entry_of() { sudo efibootmgr | sed -n "s/^Boot\([0-9A-Fa-f]\{4\}\)\* $1\b.*/\1/p" | head -1; }
+# drm.edid_firmware and i915.vbt_firmware: see ../boot/make-edid.py and make-vbt.py. loglevel=0 and the like keep text off the screen.
+ROOT="$(findmnt -no UUID /)"
+ARGS="root=UUID=$ROOT ro rootflags=subvol=root rhgb quiet splash loglevel=0 systemd.show_status=false rd.systemd.show_status=false"
+ARGS="$ARGS vt.global_cursor_default=0 plymouth.use-simpledrm=0 systemd.unit=brava-kiosk.target"
+# The kernel's text console only on terminals 2 to 6 (Ctrl+Alt+F2...). On the first, the kiosk's, it now and then came up over the animation.
+ARGS="$ARGS fbcon=vc:2-6"
+[ ! -e /usr/lib/firmware/edid/brava.bin ] || ARGS="$ARGS drm.edid_firmware=DP-1:edid/brava.bin"
+[ ! -e /usr/lib/firmware/i915/brava-vbt.bin ] || ARGS="$ARGS i915.vbt_firmware=i915/brava-vbt.bin"
+
+entries() { sudo efibootmgr | sed -n "s/^Boot\([0-9A-Fa-f]\{4\}\)\* $LABEL\t.*/\1/p"; }
 order() { sudo efibootmgr | sed -n 's/^BootOrder: //p'; }
+without() { tr ',' '\n' | grep -vxF "$1" | paste -sd, || true; }
 
+OLD="$(entries)"
 if [ "${1:-}" = "--undo" ]; then
-	K="$(entry_of "$LABEL")"
-	REST="$(order | tr ',' '\n' | grep -v -x "${K:-none}" | paste -sd,)"
-	sudo efibootmgr -o "$REST" | grep BootOrder
-	[ -n "$K" ] && sudo efibootmgr -B -b "$K" >/dev/null && echo "removed Boot$K"
+	REST="$(order | without "${OLD:-none}")"
+	[ -n "$REST" ] || { echo "there is nothing else to start: left as it is" >&2; exit 1; }
+	sudo efibootmgr -o "$REST" | grep ^BootOrder
+	for n in $OLD; do sudo efibootmgr -B -b "$n" >/dev/null; echo "removed Boot$n"; done
 	exit 0
 fi
 
-# Remove old kiosk entries (including the one-time test entry), then create the real one.
-for L in "Brava Kiosk Test" "$LABEL"; do
-	for n in $(sudo efibootmgr | sed -n "s/^Boot\([0-9A-Fa-f]\{4\}\)\* $L\b.*/\1/p"); do sudo efibootmgr -B -b "$n" >/dev/null; done
-done
-sudo efibootmgr -N >/dev/null 2>&1 || true   # drop any pending BootNext
-
-BEFORE="$(order)"
-sudo efibootmgr --create --disk /dev/sda --part 1 --label "$LABEL" --loader '\EFI\brava\vmlinuz.efi' \
-	--unicode "$ARGS systemd.unit=brava-kiosk.target initrd=\\EFI\\brava\\initramfs.img" >/dev/null
-K="$(entry_of "$LABEL")"
-# New entry first, then everything that was there before, in its old order.
-REST="$(echo "$BEFORE" | tr ',' '\n' | grep -v -x "$K" | paste -sd,)"
-sudo efibootmgr -o "$K,$REST" | grep BootOrder
-echo "Kiosk is the default (Boot$K). GNOME entries are still in the order behind it."
+sudo test -s "/boot/efi$(echo "$LOADER" | tr '\\' /)" && sudo test -s /boot/efi/EFI/brava/initramfs.img || { echo "the kernel or boot image is not on the EFI partition" >&2; exit 1; }
+sudo efibootmgr -C -d /dev/sda -p 1 -L "$LABEL" -l "$LOADER" -u "$ARGS initrd=\\EFI\\brava\\initramfs.img" >/dev/null
+NEW="$(comm -13 <(echo "$OLD" | sort) <(entries | sort))"
+[ "$(echo "$NEW" | grep -c .)" = 1 ] || { echo "the new entry was not made: nothing changed" >&2; exit 1; }
+REST="$(order | without "$OLD" | without "$NEW")"
+sudo efibootmgr -o "$NEW${OLD:+,$(echo "$OLD" | paste -sd,)}${REST:+,$REST}" >/dev/null
+order | grep -q "^$NEW" || { echo "the new entry is not first: the old one is still there" >&2; exit 1; }
+for n in $OLD; do sudo efibootmgr -B -b "$n" >/dev/null; done
+sudo efibootmgr | grep -E "^BootOrder|$LABEL" | cut -c1-120

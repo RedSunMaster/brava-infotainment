@@ -1,3 +1,9 @@
 deploy/kiosk/system/* text eol=lf
 deploy/boot/dracut/** text eol=lf
 tools/boot-trace/* text eol=lf
+deploy/boot/efi/* text eol=lf
+deploy/boot/loop/* text eol=lf
+deploy/boot/brava-esp-sync text eol=lf
+deploy/boot/99-brava-esp.install text eol=lf
+deploy/boot/make-edid.py text eol=lf
+deploy/boot/make-vbt.py text eol=lf

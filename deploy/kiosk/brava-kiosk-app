@@ -24,6 +24,10 @@ go_back() {
 	sync
 }
 
+# The kiosk starts before the user's session bus is there, which the app needs for sound and Bluetooth. It is a matter of a second.
+i=0
+while [ ! -S "${XDG_RUNTIME_DIR:-/run/user/1000}/bus" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
+
 quick=0
 while true; do
 	whole "$LIVE" || go_back

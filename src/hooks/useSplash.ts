@@ -6,6 +6,11 @@ const MIN_SPLASH_MS = 2400;
 const FADE_MS = 1100;
 const MAX_SPLASH_MS = 8000;
 
+/** Whether the car's boot animation is still on the screen, over this whole window. */
+function covered(): boolean {
+	try { return require("electron").ipcRenderer.sendSync("splash-covered") === true; } catch { return false; }
+}
+
 /**
  * Runs the opening screen (the Matrice end frame in index.html, the same picture the boot splash ends on): starts its gentle loop video
  * on top of the still, then fades it out when the map is ready or the deadline is reached.
@@ -16,7 +21,7 @@ export function useSplash(ready: boolean): boolean {
 	// made visible once it is actually playing; with reduced motion asked for, the still simply stays.
 	useEffect(() => {
 		const splash = document.getElementById("splash");
-		if (!splash || splash.querySelector("video")) return;
+		if (!splash || splash.querySelector("video") || covered()) return;
 		if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 		const video = document.createElement("video");
 		video.muted = true;
@@ -51,8 +56,14 @@ export function useSplash(ready: boolean): boolean {
 		if (!splash) return;
 		const timers: number[] = [];
 		timers.push(window.setTimeout(() => {
+			const tell = () => { try { require("electron").ipcRenderer.send("splash-gone", ready ? "map" : "deadline"); } catch { /* Not in Electron. */ } };
+			if (covered()) {
+				// Out of the way at once, unseen; the animation on top fades once the map behind it has been drawn.
+				splash.style.transition = "none";
+				splash.style.display = "none";
+				requestAnimationFrame(() => requestAnimationFrame(tell));
+			} else tell();
 			splash.classList.add("done");
-			try { require("electron").ipcRenderer.send("splash-gone", ready ? "map" : "deadline"); } catch { /* Not in Electron. */ }
 			timers.push(window.setTimeout(() => { splash.remove(); setGone(true); }, FADE_MS + 100));
 		}, Math.max(0, (ready ? MIN_SPLASH_MS : MAX_SPLASH_MS) - performance.now())));
 		return () => timers.forEach(timer => window.clearTimeout(timer));

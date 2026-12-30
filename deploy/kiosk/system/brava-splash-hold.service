@@ -1,12 +1,14 @@
 [Unit]
-Description=Keep the boot animation's picture on the screen while the kiosk starts
-# At the last moment before sway: the animation stands still from here until sway draws.
-After=plymouth-start.service systemd-user-sessions.service systemd-logind.service user@1000.service brava-preload-screen.service
+Description=Carry the boot animation on by itself while the kiosk starts
+# At the last moment before sway. Plymouth lets go of the display without clearing it, and brava-loop goes on drawing in its last picture.
+After=plymouth-start.service systemd-user-sessions.service systemd-logind.service user-runtime-dir@1000.service brava-preload-screen.service
 Before=brava-kiosk.service
 
 [Service]
-Type=oneshot
+Type=forking
 RemainAfterExit=yes
-# Lets go of the display without clearing it.
-ExecStart=-/usr/bin/plymouth deactivate
+# Beside the slices of the services and of the user, so that the animation stays smooth whatever they do. It needs a few percent.
+Slice=-.slice
+CPUWeight=2000
+ExecStart=/bin/sh -c '/usr/local/bin/brava-loop --panel /usr/local/share/brava/loop.bin || exec /usr/bin/plymouth deactivate'
 TimeoutStartSec=5

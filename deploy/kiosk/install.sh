@@ -17,6 +17,7 @@ S=/etc/systemd/system
 for f in brava-kiosk.service brava-kiosk.target; do put 644 "$HERE/$f" "$S/$f"; done
 for f in "$HERE"/system/*.service; do put 644 "$f" "$S/$(basename "$f")"; done
 for f in brava-preload brava-splash-release; do put 755 "$HERE/system/$f" "/usr/local/bin/$f"; done
+for f in preload-screen.list preload-app.list; do put 644 "$HERE/system/$f" "/usr/local/share/brava/$f"; done
 # Only for computers that measure their boot in the TPM, which this one does not. It never runs, but made the kiosk wait for the network drives.
 [ -L "$S/systemd-pcrphase.service" ] || sudo ln -s /dev/null "$S/systemd-pcrphase.service"
 # Tried on another program first, so a bad build of it can never keep sway from starting. The set-user-ID bit is what allows a library to be
@@ -26,7 +27,20 @@ if gcc -shared -fPIC -O2 -Wall -o "$SO" "$HERE/system/keep-panel-on.c" && [ -z "
 	put 4644 "$SO" /usr/lib64/brava-keep-panel-on.so
 fi
 rm -f "$SO"
-put 644 "$HERE/../boot/held.bgrx.gz" /usr/local/share/brava/held.bgrx.gz
+# The player that carries the animation on (needs gcc, wayland-devel and wayland-protocols-devel).
+B="$(mktemp -d)"
+XML="$HERE/../boot/loop/wlr-layer-shell-unstable-v1.xml" XDG=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+if wayland-scanner client-header "$XML" "$B/layer-shell.h" && wayland-scanner private-code "$XML" "$B/layer-shell.c" &&
+	wayland-scanner private-code "$XDG" "$B/xdg-shell.c" &&
+	gcc -O3 -Wall -I"$B" -o "$B/brava-loop" "$HERE/../boot/loop/brava-loop.c" "$B/layer-shell.c" "$B/xdg-shell.c" -lwayland-client; then
+	zcat "$HERE/../boot/loop.bin.gz" >"$B/loop.bin"
+	put 644 "$B/loop.bin" /usr/local/share/brava/loop.bin
+	put 755 "$B/brava-loop" /usr/local/bin/brava-loop
+else
+	echo "The animation player could not be built: the app's own opening screen is shown instead." >&2
+fi
+rm -r "$B"
+put 644 "$HERE/system/user-slice.conf" "$S/user.slice.d/brava.conf"
 for u in plymouth-quit plymouth-quit-wait; do put 644 "$HERE/system/plymouth-quit.conf" "$S/$u.service.d/brava.conf"; done
 
 # The boot must not wait for /boot and the EFI partition, or stop when a power cut has damaged one of them.

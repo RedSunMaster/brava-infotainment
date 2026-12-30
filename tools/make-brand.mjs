@@ -1,7 +1,7 @@
 // Builds every picture of the Brava start-up from the Matrice pack (Design/Brava-Matrice, made by its source/make_matrice.py), so the
 // boot animation, the early desktop splash and the app's opening screen all end on the same picture.
-//   deploy/boot/plymouth/portrait-0001..0062.png   Plymouth animation for an upright screen (1080x1920, transparent)
-//   deploy/boot/plymouth/landscape-0001..0062.png  the same turned a quarter turn clockwise, for the panel's raw landscape framebuffer
+//   deploy/boot/plymouth/portrait-0001..0062.png   the boot animation (1080x1920, transparent). Not used as they are: afterwards run
+//                                                  tools/make-boot-frames.py, which makes what the car plays out of them
 //                                                  (frame 62 is the held end; the pack's frames 62-72 are all identical to it)
 //   deploy/boot/brand/matrice-portrait.png         the held end on its own (transparent), kept as the brand master
 //   deploy/boot/splash.png                         the early desktop splash: the held end on the background colour
@@ -25,13 +25,10 @@ if (process.argv[1] && process.argv[1].endsWith("make-brand.mjs")) {
 	const meta = await sharp(held).metadata();
 	assert.equal(`${meta.width}x${meta.height}`, "1080x1920", "the Matrice held end should be 1080x1920");
 
-	// Plymouth: clear out old pictures, then the two frame sets.
+	// Clear out old pictures, then the frames.
 	const ply = "deploy/boot/plymouth";
 	for (const name of await readdir(ply)) if (name.endsWith(".png")) await rm(join(ply, name));
-	for (let i = 1; i <= FRAMES; i++) {
-		await copyFile(join(PACK, "boot", `frame-${pad(i)}.png`), join(ply, `portrait-${pad(i)}.png`));
-		await copyFile(join(PACK, "boot-clockwise", `frame-${pad(i)}.png`), join(ply, `landscape-${pad(i)}.png`));
-	}
+	for (let i = 1; i <= FRAMES; i++) await copyFile(join(PACK, "boot", `frame-${pad(i)}.png`), join(ply, `portrait-${pad(i)}.png`));
 	const last = await readFile(join(ply, `portrait-${pad(FRAMES)}.png`));
 	assert.ok(last.equals(await readFile(held)), `frame ${FRAMES} should be the held end`);
 
@@ -56,5 +53,5 @@ if (process.argv[1] && process.argv[1].endsWith("make-brand.mjs")) {
 	html = html.replace(/#060a14|#0a0705/g, BACKGROUND);
 	if (crlf) html = html.replace(/\n/g, "\r\n");
 	await writeFile("src/index.html", html);
-	console.log(`written: ${FRAMES} portrait + ${FRAMES} landscape Plymouth frames, deploy/boot/splash.png, src/assets/boot/matrice-loop.webm, src/index.html splash`);
+	console.log(`written: ${FRAMES} boot frames (now run tools/make-boot-frames.py), deploy/boot/splash.png, src/assets/boot/matrice-loop.webm, src/index.html splash`);
 }

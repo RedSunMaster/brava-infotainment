@@ -66,8 +66,31 @@ for event in ("intel_pipe_enable", "intel_pipe_disable"):
 if "--crc" in sys.argv:
     threading.Thread(target=crc, daemon=True).start()
 
-seen = None
+MARKS = {
+    "/run/brava-loop-began": "the loop is drawn straight on the panel",
+    "/run/user/1000/brava-loop-up": "the loop is drawn by sway",
+    "/run/user/1000/brava-ready": "the app's opening screen is painted",
+    "/run/user/1000/brava-open": "the app's map can be seen",
+}
+
+
+def load():
+    """Seconds all four threads together were busy, and seconds something waited for the disk."""
+    ticks = [int(v) for v in open("/proc/stat").readline().split()[1:9]]
+    disk = re.search(r"some .*total=(\d+)", open("/proc/pressure/io").read())
+    return (sum(ticks) - ticks[3] - ticks[4]) / os.sysconf("SC_CLK_TCK"), int(disk[1]) / 1e6
+
+
+seen, marked, at, before = None, set(), now(), load()
 while now() < end:
+    for path, text in MARKS.items():
+        if path not in marked and os.path.exists(path):
+            marked.add(path)
+            lines.append((now(), text))
+    if now() - at >= 1:
+        t, busy = now(), load()
+        lines.append((t, f"load: processor {100 * (busy[0] - before[0]) / (t - at) / os.cpu_count():.0f}%, waiting for the disk {100 * (busy[1] - before[1]) / (t - at):.0f}%"))
+        at, before = t, busy
     try:
         with open(D + "/state") as f:
             state = f.read()

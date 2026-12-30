@@ -1,15 +1,13 @@
 #!/bin/sh
-# Reads files into memory so that sway and the app start as fast as they do the second time. Never fails the boot.
-case "$1" in
-screen)
-	cat /usr/lib64/libLLVM.so.* /usr/lib64/libgallium-*.so >/dev/null 2>&1 &
-	ldd /usr/bin/sway /usr/bin/swaybg 2>/dev/null | awk '/=> \//{print $3}' | sort -u | xargs cat /usr/bin/sway /usr/bin/swaybg >/dev/null 2>&1
-	wait
-	;;
-app)
-	cd /home/brava/brava-build/out/brava-infotainment-linux-x64 || exit 0
-	cat /home/brava/.local/share/brava/splash.png brava-infotainment icudtl.dat ./*.bin ./*.pak locales/en-GB.pak lib*.so resources/app.asar \
-		/usr/lib64/libgtk-3.so.0 >/dev/null 2>&1
-	;;
-esac
+# Reads files into memory in the order in which they are needed, so that sway and the app start as fast as they do the second time: otherwise
+# each waits for the disk hundreds of times, and at boot in a queue with everybody else. Never fails the boot.
+#   brava-preload screen|app
+# The lists (preload-screen.list, preload-app.list) hold what they were seen to open, with * for version numbers. To make them again, see
+# tools/boot-trace/opened-files.py. A line that fits nothing any more is passed over.
+# First what the boot animation itself still has to read, now that it runs from the real disk.
+[ "$1" = screen ] && cat /usr/share/plymouth/themes/brava/intro-*.png >/dev/null 2>&1
+IFS='
+'
+# Four at a time: the disk is quicker when it is asked for several things at once.
+printf '%s\0' $(cat "/usr/local/share/brava/preload-$1.list") | xargs -0 -n 24 -P 4 cat >/dev/null 2>&1
 exit 0
